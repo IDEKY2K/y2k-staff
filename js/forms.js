@@ -1,0 +1,329 @@
+/* Shared forms, loaded the first time one is opened: time off, sickness, allowances, and editing a
+ * person's profile (which writes to the same directory records the current directory uses). */
+(function () {
+  'use strict';
+  var Y = window.Y2K, esc = Y.esc;
+  var SKILLS = ['First Aid', 'Fire Marshal'];
+  var DOCS = [
+    ['documents_folder_url', 'Employee folder'], ['new_starter_checklist_url', 'New starter checklist'],
+    ['signed_contract_url', 'Signed contract'], ['right_to_work_url', 'Right to work']
+  ];
+
+  function busy(f, on) { Array.prototype.forEach.call(f.querySelectorAll('button'), function (b) { b.disabled = on; }); }
+  function people(sel) {
+    var list = Y.state().employees.filter(Y.live).sort(Y.byName);
+    return '<option value="">Choose…</option>' + list.map(function (p) {
+      return '<option value="' + esc(p.id) + '"' + (p.id === sel ? ' selected' : '') + '>' + esc(Y.name(p) + (p.location ? ' · ' + p.location : '')) + '</option>';
+    }).join('');
+  }
+  function typeOptions(sel) {
+    return Object.keys(Y.TYPES).map(function (k) { return '<option value="' + k + '"' + (k === (sel || 'holiday') ? ' selected' : '') + '>' + esc(Y.TYPES[k].label) + '</option>'; }).join('');
+  }
+
+  /* ---------- time off a manager books (approved straight away) ---------- */
+  function holiday(h, done) {
+    var editing = !!h.id;
+    Y.dialog('<form method="dialog" class="formgrid"><h2>' + (editing ? 'Time off' : 'Add time off') + '</h2>' +
+      '<label>Who<select name="who" required>' + people(h.employee_id) + '</select></label>' +
+      '<label>Kind<select name="type">' + typeOptions(h.type) + '</select></label>' +
+      '<div class="two"><label>First day<input type="date" name="a" required value="' + esc(h.start_date || '') + '"></label>' +
+      '<label>Last day<input type="date" name="b" required value="' + esc(h.end_date || h.start_date || '') + '"></label></div>' +
+      '<label>Days<input type="number" name="days" min="0" max="366" step="0.5" required value="' + esc(h.days != null ? Y.num(h.days) : '') + '"><small class="muted hint-days"></small></label>' +
+      '<label><span>Note <small class="muted">(optional)</small></span><textarea name="note" rows="2" maxlength="300">' + esc(h.note || '') + '</textarea></label>' +
+      '<p class="hint" aria-live="polite"></p><p class="err" role="alert"></p>' +
+      '<div class="actions">' + (editing ? '<button class="btn danger-text" type="button" data-x="cancel-hol">Cancel this booking</button><span class="grow"></span>' : '') +
+      '<button class="btn" value="close" formnovalidate>Close</button><button class="btn primary" type="submit">Save</button></div></form>', function (d) {
+      var f = d.querySelector('form'), err = f.querySelector('.err'), hint = f.querySelector('.hint'), touched = editing;
+      function paint() {
+        var p = Y.state().byId[f.who.value], t = f.type.value;
+        f.querySelector('.hint-days').textContent = t === 'holiday' ? 'Comes out of their allowance. Worked out from their usual days; change it for half days.' : 'Recorded for the rota. It doesn’t come out of their allowance.';
+        var bits = [];
+        if (p && f.a.value && f.b.value && Y.isRetail(p) && Y.blackoutDays(f.a.value, f.b.value)) bits.push('This is in the shops’ Christmas blackout (' + Y.blackoutLabel() + ').');
+        if (p && f.a.value && f.b.value && Y.usualDays(p)) {
+          var bh = []; for (var x = f.a.value; x <= f.b.value && bh.length < 10; x = Y.addDays(x, 1)) if (Y.bankHoliday(x)) bh.push(Y.niceDay(x));
+          if (bh.length) bits.push('Bank holiday' + (bh.length > 1 ? 's' : '') + ' in these dates (' + bh.join(', ') + ') aren’t counted.');
+        }
+        hint.textContent = bits.join(' ');
+      }
+      function auto() {
+        if (f.a.value && (!f.b.value || f.b.value < f.a.value)) f.b.value = f.a.value;
+        if (!touched && f.a.value && f.b.value) f.days.value = Y.autoDays(Y.state().byId[f.who.value], f.a.value, f.b.value);
+        paint();
+      }
+      [f.a, f.b, f.who, f.type].forEach(function (x) { x.addEventListener('change', auto); });
+      f.days.addEventListener('input', function () { touched = true; });
+      auto();
+      f.addEventListener('submit', function (e) {
+        if (e.submitter && e.submitter.value === 'close') return;
+        e.preventDefault(); err.textContent = ''; busy(f, true);
+        Y.api('holiday_save', { id: h.id || null, employee_id: f.who.value, type: f.type.value, start_date: f.a.value, end_date: f.b.value, days: Number(f.days.value), note: f.note.value })
+          .then(function (r) { d.close(); Y.toast(editing ? 'Updated' : 'Added'); done(r.holiday); })
+          .catch(function (x) { busy(f, false); err.textContent = x.message; });
+      });
+      var c = f.querySelector('[data-x="cancel-hol"]');
+      if (c) c.onclick = function () {
+        if (!window.confirm('Cancel this booking? Any days it used go back on their allowance.')) return;
+        busy(f, true);
+        Y.api('holiday_cancel', { id: h.id }).then(function () { d.close(); Y.toast('Cancelled'); done(null); })
+          .catch(function (x) { busy(f, false); err.textContent = x.message; });
+      };
+    });
+  }
+
+  /* ---------- sickness: dates only, never the reason ---------- */
+  function sick(k, done) {
+    var editing = !!k.id, t = Y.today();
+    Y.dialog('<form method="dialog" class="formgrid"><h2>' + (editing ? 'Sickness' : 'Add sick day') + '</h2>' +
+      '<label>Who<select name="who" required>' + people(k.employee_id) + '</select></label>' +
+      '<div class="two"><label>First day<input type="date" name="a" required value="' + esc(k.start_date || t) + '"></label>' +
+      '<label>Last day<input type="date" name="b" value="' + esc(k.end_date || (editing ? '' : k.start_date || t)) + '"></label></div>' +
+      '<small class="muted">Leave the last day empty if they’re still off.</small>' +
+      '<label class="check"><input type="checkbox" name="fit"' + (k.fit_note ? ' checked' : '') + '> Fit note received <small class="muted">(needed after 7 days off)</small></label>' +
+      '<label class="check"><input type="checkbox" name="rtw"' + (k.rtw_done ? ' checked' : '') + '> Back-to-work chat done</label>' +
+      '<p class="muted small">Only the dates are kept here, never the reason. Sickness isn’t holiday: it never comes out of their allowance.</p>' +
+      '<p class="err" role="alert"></p>' +
+      '<div class="actions">' + (editing ? '<button class="btn danger-text" type="button" data-x="del">Remove</button><span class="grow"></span>' : '') +
+      '<button class="btn" value="close" formnovalidate>Close</button><button class="btn primary" type="submit">Save</button></div></form>', function (d) {
+      var f = d.querySelector('form'), err = f.querySelector('.err');
+      f.addEventListener('submit', function (e) {
+        if (e.submitter && e.submitter.value === 'close') return;
+        e.preventDefault(); err.textContent = ''; busy(f, true);
+        Y.api('sick_save', { id: k.id || null, employee_id: f.who.value, start_date: f.a.value, end_date: f.b.value || null, fit_note: f.fit.checked, rtw_done: f.rtw.checked })
+          .then(function (r) { d.close(); Y.toast(editing ? 'Updated' : 'Sick day added'); done(r.sickness); })
+          .catch(function (x) { busy(f, false); err.textContent = x.message; });
+      });
+      var del = f.querySelector('[data-x="del"]');
+      if (del) del.onclick = function () {
+        if (!window.confirm('Remove this sick record?')) return;
+        busy(f, true);
+        Y.api('sick_delete', { id: k.id }).then(function () { d.close(); Y.toast('Removed'); done(null); })
+          .catch(function (x) { busy(f, false); err.textContent = x.message; });
+      };
+    });
+  }
+
+  /* ---------- a year's allowance ---------- */
+  // data: { employee_id, year, allowance, used }
+  function allowance(a, done) {
+    var p = Y.state().byId[a.employee_id], pol = Y.state().policy, dpw = Y.daysPerWeek(p);
+    var suggest = dpw ? Math.min(pol.ft_days || 28, Math.ceil((pol.ft_days || 28) * dpw / (pol.ft_days_per_week || 5) * 2) / 2) : null;
+    Y.dialog('<form method="dialog" class="formgrid"><h2>' + esc(Y.name(p)) + '’s holiday in ' + a.year + '</h2>' +
+      '<p class="muted small">' + esc([p.job_title, p.working_pattern, dpw ? Y.num(dpw) + ' days a week' : ''].filter(Boolean).join(' · ')) + '. Used so far: ' + Y.num(a.used || 0) + ' days.</p>' +
+      '<label>Allowance for ' + a.year + ' (days)<input type="number" name="days" min="0" max="60" step="0.5" value="' + (a.allowance == null ? '' : Y.num(a.allowance)) + '">' +
+      '<small class="muted">Full time is ' + (pol.ft_days || 28) + ' days, bank holidays included. Part time is worked out from days a week and rounded up to a half day. Leave empty if not set.</small></label>' +
+      (suggest != null ? '<p><button class="btn small" type="button" data-x="use">Use the policy: ' + suggest + ' days</button></p>' : '<p class="muted small">Set their days a week in their profile and the policy can work this out.</p>') +
+      '<p class="err" role="alert"></p>' +
+      '<div class="actions"><button class="btn" value="close" formnovalidate>Close</button><button class="btn primary" type="submit">Save</button></div></form>', function (d) {
+      var f = d.querySelector('form'), err = f.querySelector('.err');
+      var use = f.querySelector('[data-x="use"]'); if (use) use.onclick = function () { f.days.value = suggest; };
+      f.addEventListener('submit', function (e) {
+        if (e.submitter && e.submitter.value === 'close') return;
+        e.preventDefault(); busy(f, true);
+        Y.api('allowance_save', { employee_id: a.employee_id, year: a.year, days: f.days.value === '' ? null : Number(f.days.value) })
+          .then(function () { d.close(); Y.toast('Allowance saved'); done(true); })
+          .catch(function (x) { busy(f, false); err.textContent = x.message; });
+      });
+    });
+  }
+
+  /* ---------- a person's profile: edit, or add someone new ---------- */
+  // r: { employee, history, work }. done(result of get) after saving, or done(null) on cancel.
+  function person(r, done) {
+    var e = r.employee || {}, isNew = !e.id, st = Y.state();
+    var w = r.work || {};
+    var uniq = function (k) { return st.employees.map(function (x) { return x[k]; }).filter(Boolean).filter(function (x, i, a) { return a.indexOf(x) === i; }).sort(); };
+    var stores = st.stores.map(function (x) { return x.name; });
+    var dl = function (id, list) { return '<datalist id="' + id + '">' + list.map(function (x) { return '<option>' + esc(x) + '</option>'; }).join('') + '</datalist>'; };
+    var inp = function (k, label, type, extra) { return '<label>' + esc(label) + '<input name="' + k + '" type="' + (type || 'text') + '" value="' + esc(e[k] == null ? '' : e[k]) + '"' + (extra || '') + '></label>'; };
+    var sel = function (k, label, opts, blank) {
+      var cur = e[k] == null ? '' : String(e[k]);
+      if (cur && opts.indexOf(cur) < 0) opts = opts.concat([cur]);
+      return '<label>' + esc(label) + '<select name="' + k + '"><option value="">' + esc(blank || '—') + '</option>' +
+        opts.map(function (o) { return '<option' + (o === cur ? ' selected' : '') + '>' + esc(o) + '</option>'; }).join('') + '</select></label>';
+    };
+    var days = []; for (var i = 1; i <= 31; i++) days.push(i);
+    var usual = w.usual_days || [];
+    var otherSkills = (e.skills || []).filter(function (x) { return SKILLS.indexOf(x) < 0; });
+    var html = '<form class="pform" autocomplete="off">' +
+      '<div class="head">' + Y.avatar(isNew ? null : e, true) + '<div><span class="eyebrow">' + (isNew ? 'New person' : 'Editing') + '</span><h2>' + esc(isNew ? 'Add someone' : Y.name(e)) + '</h2>' +
+      (!isNew ? '<div class="photo-acts"><button class="btn small" type="button" data-f="photo">' + (e.photo_path ? 'Change photo' : 'Add photo') + '</button>' +
+        (e.photo_path ? '<button class="btn small ghost" type="button" data-f="nophoto">Remove photo</button>' : '') + '<input type="file" accept="image/jpeg,image/png,image/webp" hidden></div>'
+        : '<div class="muted small">Save first, then you can add a photo.</div>') + '</div></div>' +
+      '<fieldset><legend>Name and role</legend><div class="fgrid">' +
+      inp('full_name', 'Full name *', 'text', ' required maxlength="120"') + inp('preferred_name', 'Preferred name') +
+      inp('pronouns', 'Pronouns', 'text', ' list="f-pro"') + inp('job_title', 'Job title', 'text', ' list="f-titles"') +
+      inp('function', 'Function', 'text', ' list="f-fn"') + inp('sub_function', 'Sub function', 'text', ' list="f-sub"') +
+      sel('location', 'Store or office', stores, 'Choose…') + sel('role_status', 'Role', ['Filled', 'Hiring'], 'Filled') +
+      '<div class="full"><span class="flabel">Also works at</span><div class="checks">' + stores.map(function (x) {
+        return '<label class="check"><input type="checkbox" name="also" value="' + esc(x) + '"' + ((e.additional_locations || []).indexOf(x) >= 0 ? ' checked' : '') + '> ' + esc(x) + '</label>';
+      }).join('') + '</div></div>' +
+      '<div class="full"><span class="flabel">Line managers</span><div class="mgrs" data-ids="' + esc((e.line_manager_ids || []).join(',')) + '"></div></div>' +
+      '</div></fieldset>' +
+      '<fieldset><legend>Employment</legend><div class="fgrid">' +
+      inp('start_date', 'Start date', 'date') + sel('employment_type', 'Contract', ['Permanent', 'Fixed-term contract', 'Temporary']) +
+      sel('working_pattern', 'Working pattern', ['Full-time', 'Part-time']) +
+      '<label>Days a week<input name="dpw" type="number" min="0.5" max="7" step="0.5" value="' + esc(w.days_per_week != null ? Y.num(w.days_per_week) : '') + '" placeholder="' + esc(e.working_pattern === 'Full-time' ? String(st.policy.ft_days_per_week || 5) : '') + '"></label>' +
+      '<div class="full"><span class="flabel">Usual days <small class="muted">(office staff: shows them as in on rotas. Shop staff: leave empty, the rota says when.)</small></span><div class="checks days7">' +
+      [1, 2, 3, 4, 5, 6, 0].map(function (dd) { return '<label class="check"><input type="checkbox" name="ud" value="' + dd + '"' + (usual.indexOf(dd) >= 0 ? ' checked' : '') + '> ' + Y.DAY3[dd] + '</label>'; }).join('') + '</div></div>' +
+      inp('probation_end_date', 'Probation ends', 'date') + inp('last_role_change_date', 'Last role change', 'date') +
+      '<div class="full"><span class="flabel">Skills and training</span><div class="checks">' + SKILLS.map(function (x) {
+        return '<label class="check"><input type="checkbox" name="skill" value="' + esc(x) + '"' + ((e.skills || []).indexOf(x) >= 0 ? ' checked' : '') + '> ' + esc(x) + '</label>';
+      }).join('') + '</div></div>' +
+      '<label class="full">Other skills <small class="muted">(separate with commas)</small><input name="skills_other" value="' + esc(otherSkills.join(', ')) + '"></label>' +
+      '<label class="check full"><input type="checkbox" name="old_profile"' + (e.old_profile ? ' checked' : '') + '> Old profile (hasn’t done the new starter form yet)</label>' +
+      '</div></fieldset>' +
+      '<fieldset><legend>Contact</legend><div class="fgrid">' +
+      inp('work_email', 'Work email', 'email') + inp('personal_mobile', 'Personal mobile', 'tel') + inp('personal_email', 'Personal email', 'email') +
+      '<label>Birthday<span class="bday"><select name="birthday_day" aria-label="Day"><option value="">Day</option>' + days.map(function (x) { return '<option' + (+e.birthday_day === x ? ' selected' : '') + '>' + x + '</option>'; }).join('') + '</select>' +
+      '<select name="birthday_month" aria-label="Month"><option value="">Month</option>' + Y.MONTHS.map(function (m, k) { return '<option value="' + (k + 1) + '"' + (+e.birthday_month === k + 1 ? ' selected' : '') + '>' + m + '</option>'; }).join('') + '</select></span></label>' +
+      inp('date_of_birth', 'Date of birth', 'date') +
+      inp('emergency_contact_name', 'Emergency contact') + inp('emergency_contact_relationship', 'Relationship') + inp('emergency_contact_number', 'Their number', 'tel') +
+      '</div></fieldset>' +
+      '<fieldset><legend>Documents <small class="muted">(links to files kept in Zite or OneDrive)</small></legend><div class="fgrid">' +
+      DOCS.map(function (x) { return '<label class="full">' + esc(x[1]) + '<input name="' + x[0] + '" type="url" placeholder="https://…" value="' + esc(e[x[0]] || '') + '"></label>'; }).join('') +
+      '</div></fieldset>' +
+      '<p class="err" role="alert"></p>' +
+      '<div class="pform-foot"><span class="grow"></span><button class="btn" type="button" data-f="cancel">Cancel</button><button class="btn primary" type="submit">' + (isNew ? 'Add to directory' : 'Save changes') + '</button></div>' +
+      dl('f-pro', ['she/her', 'he/him', 'they/them']) + dl('f-titles', uniq('job_title')) + dl('f-fn', uniq('function')) + dl('f-sub', uniq('sub_function')) +
+      '</form>';
+    var body = document.getElementById('panel-body');
+    body.innerHTML = html;
+    document.getElementById('panel').hidden = false; document.getElementById('scrim').hidden = false;
+    document.getElementById('panel').scrollTop = 0;
+    var f = body.querySelector('form'), err = f.querySelector('.err'), mg = f.querySelector('.mgrs');
+    managers(mg, e.id);
+    f.addEventListener('input', function () { Y.setPanelDirty(true); });
+    f.addEventListener('change', function () { Y.setPanelDirty(true); });
+    f.querySelector('[data-f="cancel"]').onclick = function () {
+      if (!window.confirm('Discard your changes?')) return;
+      Y.setPanelDirty(false); done(null);
+    };
+    var ph = f.querySelector('[data-f="photo"]');
+    if (ph) {
+      var file = f.querySelector('input[type=file]');
+      ph.onclick = function () { file.click(); };
+      file.onchange = function () { if (file.files[0]) photo(e, file.files[0], ph, function (res) { Y.mergeEmployee(res.employee); r.employee = res.employee; Y.toast('Photo saved'); refreshHead(); }); };
+    }
+    var rm = f.querySelector('[data-f="nophoto"]');
+    if (rm) rm.onclick = function () {
+      if (!window.confirm('Remove this photo?')) return;
+      rm.disabled = true;
+      Y.api('emp_photo_set', { id: e.id, path: null }).then(function (res) { Y.mergeEmployee(res.employee); r.employee = res.employee; Y.toast('Photo removed'); refreshHead(); })
+        .catch(function (x) { rm.disabled = false; Y.toast(x.message); });
+    };
+    function refreshHead() {
+      var av = f.querySelector('.head .av'); if (av) av.outerHTML = Y.avatar(r.employee, true);
+      var acts = f.querySelector('.photo-acts');
+      if (acts) {
+        acts.querySelector('[data-f="photo"]').textContent = r.employee.photo_path ? 'Change photo' : 'Add photo';
+        var x = acts.querySelector('[data-f="nophoto"]'); if (x && !r.employee.photo_path) x.remove();
+      }
+    }
+    f.addEventListener('submit', function (ev) {
+      ev.preventDefault(); err.textContent = '';
+      var v = function (k) { return f.elements[k] ? f.elements[k].value.trim() : ''; };
+      var data = {};
+      ['full_name', 'preferred_name', 'pronouns', 'job_title', 'function', 'sub_function', 'location', 'role_status', 'start_date', 'employment_type', 'working_pattern',
+        'probation_end_date', 'last_role_change_date', 'work_email', 'personal_mobile', 'personal_email', 'date_of_birth',
+        'emergency_contact_name', 'emergency_contact_relationship', 'emergency_contact_number'].concat(DOCS.map(function (x) { return x[0]; }))
+        .forEach(function (k) { data[k] = v(k); });
+      if (!data.role_status) data.role_status = 'Filled';
+      data.birthday_day = v('birthday_day'); data.birthday_month = v('birthday_month');
+      if (data.date_of_birth) { data.birthday_day = String(+data.date_of_birth.slice(8, 10)); data.birthday_month = String(+data.date_of_birth.slice(5, 7)); }
+      data.additional_locations = [].map.call(f.querySelectorAll('input[name="also"]:checked'), function (x) { return x.value; }).filter(function (x) { return x !== data.location; });
+      var sk = [].map.call(f.querySelectorAll('input[name="skill"]:checked'), function (x) { return x.value; });
+      v('skills_other').split(',').forEach(function (x) { x = x.trim(); if (x && sk.indexOf(x) < 0) sk.push(x); });
+      data.skills = sk;
+      data.old_profile = f.elements.old_profile.checked;
+      data.line_manager_ids = (mg.getAttribute('data-ids') || '').split(',').filter(Boolean);
+      if (!data.full_name) { err.textContent = 'Full name is required.'; f.elements.full_name.focus(); return; }
+      if (!!data.birthday_day !== !!data.birthday_month) { err.textContent = 'Pick both the day and month of their birthday, or neither.'; return; }
+      var bad = DOCS.filter(function (x) { return data[x[0]] && !/^https:\/\//i.test(data[x[0]]); })[0];
+      if (bad) { err.textContent = bad[1] + ' must be a link starting with https://'; return; }
+      var ud = [].map.call(f.querySelectorAll('input[name="ud"]:checked'), function (x) { return +x.value; }).sort();
+      var dpw = v('dpw');
+      var workChanged = String(w.days_per_week == null ? '' : Y.num(w.days_per_week)) !== dpw || JSON.stringify((w.usual_days || []).slice().sort()) !== JSON.stringify(ud);
+      busy(f, true);
+      Y.api('emp_save', { id: e.id || undefined, employee: data }).then(function (res) {
+        if (!workChanged) return res;
+        return Y.api('work_save', { employee_id: res.employee.id, days_per_week: dpw === '' ? null : Number(dpw), usual_days: ud.length ? ud : null }).then(function (wr) {
+          Y.setWork(wr.work);
+          res.work = (wr.work || []).filter(function (x) { return x.employee_id === res.employee.id; })[0] || null;
+          return res;
+        });
+      }).then(function (res) {
+        Y.setPanelDirty(false);
+        if (!isNew) Y.toast('Saved');
+        done(res);
+      }).catch(function (x) { busy(f, false); err.textContent = x.message; });
+    });
+    var firstInput = f.querySelector('input[name="full_name"]'); if (isNew && firstInput) firstInput.focus();
+  }
+
+  // Line managers: chips you can remove, and a search box to add more.
+  function managers(box, selfId) {
+    var st = Y.state();
+    var options = st.employees.filter(function (x) { return x.id !== selfId && Y.live(x) && !/sales assistant|stock coordinator|restocker|grader/i.test(x.job_title || ''); }).sort(Y.byName);
+    function draw() {
+      var ids = (box.getAttribute('data-ids') || '').split(',').filter(Boolean);
+      box.innerHTML = ids.map(function (id) {
+        var m = st.byId[id];
+        return '<span class="mgr-chip">' + esc(m ? Y.name(m) : 'Unknown') + '<button type="button" data-rm="' + esc(id) + '" aria-label="Remove">×</button></span>';
+      }).join('') + '<span class="mgr-add"><input type="text" placeholder="' + (ids.length ? 'Add another…' : 'Search for a manager…') + '" aria-label="Add a line manager" autocomplete="off"><ul class="mgr-list" hidden></ul></span>';
+      var q = box.querySelector('input'), list = box.querySelector('ul'), hits = [], on = 0;
+      function show() {
+        var t = q.value.trim().toLowerCase();
+        if (!t) { list.hidden = true; return; }
+        hits = options.filter(function (o) { return ids.indexOf(o.id) < 0 && [o.full_name, o.preferred_name, o.job_title, o.location].join(' ').toLowerCase().indexOf(t) >= 0; }).slice(0, 7);
+        on = Math.min(on, Math.max(0, hits.length - 1));
+        list.innerHTML = hits.length ? hits.map(function (o, i) { return '<li data-id="' + esc(o.id) + '"' + (i === on ? ' class="on"' : '') + '>' + esc(Y.name(o)) + '<small>' + esc([o.job_title, o.location].filter(Boolean).join(' · ')) + '</small></li>'; }).join('') : '<li class="none">No match</li>';
+        list.hidden = false;
+      }
+      function add(id) { box.setAttribute('data-ids', ids.concat([id]).join(',')); Y.setPanelDirty(true); draw(); box.querySelector('input').focus(); }
+      q.oninput = function () { on = 0; show(); };
+      q.onblur = function () { setTimeout(function () { list.hidden = true; }, 150); };
+      q.onkeydown = function (ev) {
+        if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') { ev.preventDefault(); if (hits.length) { on = (on + (ev.key === 'ArrowDown' ? 1 : hits.length - 1)) % hits.length; show(); } }
+        else if (ev.key === 'Enter') { ev.preventDefault(); if (hits[on]) add(hits[on].id); }
+      };
+      list.onmousedown = function (ev) { var li = ev.target.closest('[data-id]'); if (li) { ev.preventDefault(); add(li.getAttribute('data-id')); } };
+      box.onclick = function (ev) {
+        var b = ev.target.closest('[data-rm]'); if (!b) return;
+        box.setAttribute('data-ids', ids.filter(function (x) { return x !== b.getAttribute('data-rm'); }).join(',')); Y.setPanelDirty(true); draw();
+      };
+    }
+    draw();
+  }
+
+  // Photos are shrunk on the phone or laptop to 400px before uploading, so they load fast and the store stays small.
+  function photo(e, file, btn, then) {
+    var label = btn.textContent; btn.disabled = true; btn.textContent = 'Uploading…';
+    shrink(file).then(function (blob) {
+      if (!blob) throw new Error('Pick a JPG, PNG or WebP photo.');
+      return Y.api('emp_photo_url', { id: e.id, type: 'image/jpeg' }).then(function (u) {
+        return fetch(u.signedUrl, { method: 'PUT', headers: { 'Content-Type': 'image/jpeg', 'x-upsert': 'false' }, body: blob }).then(function (res) {
+          if (!res.ok) throw new Error('The photo didn’t upload. Try again.');
+          return Y.api('emp_photo_set', { id: e.id, path: u.path });
+        });
+      });
+    }).then(function (res) { btn.disabled = false; btn.textContent = label; then(res); })
+      .catch(function (x) { btn.disabled = false; btn.textContent = label; Y.toast(x.message); });
+  }
+  function shrink(file) {
+    return new Promise(function (resolve) {
+      if (!/^image\/(jpeg|png|webp)$/.test(file.type)) return resolve(null);
+      var img = new Image(), url = URL.createObjectURL(file);
+      img.onload = function () {
+        var max = 400, k = Math.min(1, max / Math.max(img.width, img.height));
+        var c = document.createElement('canvas'); c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+        c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+        URL.revokeObjectURL(url);
+        c.toBlob(function (b) { resolve(b); }, 'image/jpeg', 0.85);
+      };
+      img.onerror = function () { URL.revokeObjectURL(url); resolve(null); };
+      img.src = url;
+    });
+  }
+
+  Y.forms = { holiday: holiday, sick: sick, allowance: allowance, person: person };
+})();

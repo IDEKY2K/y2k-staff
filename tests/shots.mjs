@@ -32,6 +32,15 @@ for (const [n, loc] of [['Ivy Grant', 'Notting Hill'], ['Jo Lane', 'Notting Hill
 if (process.env.PEOPLE_JSON) { people.length = 0; people.push(...JSON.parse(fs.readFileSync(process.env.PEOPLE_JSON, 'utf8'))); }
 people.push({ id: id(50), employee_id: 'Y2K-050', full_name: null, job_title: 'Store Manager', location: 'Brighton', line_manager_ids: [id(1)], role_status: 'Hiring', active: true });
 people.push({ id: id(51), employee_id: 'Y2K-051', full_name: 'Hal Price', job_title: 'Sales Assistant', location: 'Leeds', line_manager_ids: [id(6)], role_status: 'Filled', active: false });
+// a few more made-up details, so the grid and profile have something in them
+people.forEach((p, i) => {
+  if (!p.full_name) return;
+  p.working_pattern = p.working_pattern || (i % 3 === 0 ? 'Part-time' : 'Full-time');
+  p.employment_type = p.employment_type || 'Permanent';
+  p.function = p.function || (/Store|Sales|Supervisor/.test(p.job_title) ? 'Retail' : 'Head Office');
+  p.pronouns = p.pronouns || (i % 4 === 1 ? 'they/them' : null);
+  p.birthday_day = (i * 7) % 28 + 1; p.birthday_month = (i % 12) + 1;
+});
 
 
 const pad = (n) => String(n).padStart(2, '0');
@@ -45,9 +54,10 @@ const store = (n) => stores.find((s) => s.name === n).id;
 
 // Rotas: one per shop, plus made-up teams.
 people.push({ id: id(60), employee_id: 'Y2K-060', full_name: 'Mo Khan', preferred_name: null, job_title: 'Social Media Coordinator', location: 'Cricklewood', additional_locations: ['Notting Hill'], line_manager_ids: [id(1)], role_status: 'Filled', active: true });
-const groups = stores.filter((x) => x.kind === 'store').map((x, i) => ({ id: id(950 + i), name: x.name, kind: 'shop', store_id: x.id, member_ids: [], sort: i, rota_mode: 'shifts' }))
-  .concat([{ id: id(990), name: 'Stock team', kind: 'team', store_id: store('Cricklewood'), member_ids: [id(1), id(2)], sort: 101, rota_mode: 'days' },
-    { id: id(991), name: 'Marketing', kind: 'team', store_id: store('Cricklewood'), member_ids: [id(60)], sort: 102, rota_mode: 'none' }]);
+const groups = stores.filter((x) => x.kind === 'store').map((x, i) => ({ id: id(950 + i), name: x.name, kind: 'shop', store_id: x.id, member_ids: [], include_ids: [], exclude_ids: [], active: true, sort: i, rota_mode: 'shifts' }))
+  .concat([{ id: id(990), name: 'Stock team', kind: 'team', store_id: store('Cricklewood'), member_ids: [id(1), id(2)], include_ids: [], exclude_ids: [], active: true, sort: 101, rota_mode: 'days' },
+    { id: id(991), name: 'Marketing', kind: 'team', store_id: store('Cricklewood'), member_ids: [id(60), id(2)], include_ids: [], exclude_ids: [], active: true, sort: 102, rota_mode: 'none' }]);
+const archived = [{ id: id(992), name: 'Pop-up shop team', kind: 'team', store_id: null, member_ids: [id(7)], include_ids: [], exclude_ids: [], active: false, sort: 103, rota_mode: 'none' }];
 // Optional local, uncommitted groups list to go with PEOPLE_JSON.
 if (process.env.GROUPS_JSON) { const keep = groups.filter((g) => g.kind === 'shop'); groups.length = 0; groups.push(...keep, ...JSON.parse(fs.readFileSync(process.env.GROUPS_JSON, 'utf8'))); }
 const gid = (n) => groups.find((g) => g.name === n).id;
@@ -100,16 +110,28 @@ async function run(mode, viewport, name, steps) {
   const errors = [];
   let shifts = seedShifts(), periods = [], setups = {}, n = 0;
   const yr = Number(month.slice(0, 4));
-  let hols = [{ id: id(7001), employee_id: id(4), start_date: month + '-15', end_date: month + '-17', days: 3, status: 'approved' },
-    { id: id(7002), employee_id: id(1), start_date: month + '-22', end_date: month + '-23', days: 2, status: 'approved' },
-    { id: id(7003), employee_id: id(8), start_date: month + '-16', end_date: month + '-18', days: 3, status: 'requested', note: 'Family wedding, flights booked', requested_at: now.toISOString() },
-    { id: id(7004), employee_id: id(2), start_date: month + '-22', end_date: month + '-24', days: 3, status: 'requested', note: null, requested_at: now.toISOString() }];
-  let sick = [{ id: id(7101), employee_id: id(8), start_date: month + '-09', end_date: month + '-09', fit_note: false }];
-  const allow = [{ employee_id: id(4), days: 28 }, { employee_id: id(1), days: 28 }];
+  const ago = (days) => new Date(Date.now() - days * 864e5).toISOString();
+  let hols = [{ id: id(7001), employee_id: id(4), start_date: month + '-15', end_date: month + '-17', days: 3, status: 'approved', type: 'holiday' },
+    { id: id(7002), employee_id: id(1), start_date: month + '-22', end_date: month + '-23', days: 2, status: 'approved', type: 'holiday' },
+    { id: id(7005), employee_id: id(60), start_date: month + '-03', end_date: month + '-03', days: 1, status: 'approved', type: 'medical' },
+    { id: id(7006), employee_id: id(9), start_date: month + '-04', end_date: month + '-04', days: 1, status: 'approved', type: 'day_off' },
+    { id: id(7003), employee_id: id(8), start_date: month + '-16', end_date: month + '-18', days: 3, status: 'requested', type: 'holiday', note: 'Family wedding, flights booked', requested_at: ago(9) },
+    { id: id(7004), employee_id: id(2), start_date: month + '-22', end_date: month + '-24', days: 3, status: 'requested', type: 'holiday', note: null, requested_at: ago(1) }];
+  const recent = [{ id: id(7007), employee_id: id(10), start_date: month + '-19', end_date: month + '-20', days: 2, status: 'declined', type: 'holiday', requested_at: ago(20), decided_at: ago(18), decided_by: 'Admin', decision_note: 'Two people are already off at the shop that weekend.' },
+    { id: id(7001), employee_id: id(4), start_date: month + '-15', end_date: month + '-17', days: 3, status: 'approved', type: 'holiday', requested_at: ago(30), decided_at: ago(28), decided_by: 'Admin', decision_note: null }];
+  let sick = [{ id: id(7101), employee_id: id(8), start_date: month + '-09', end_date: month + '-09', fit_note: false, rtw_done: false },
+    { id: id(7102), employee_id: id(5), start_date: addD(month + '-01', -40), end_date: addD(month + '-01', -31), fit_note: true, rtw_done: true }];
+  const allow = [{ employee_id: id(4), days: 28, updated_by: 'Admin' }, { employee_id: id(1), days: 28, updated_by: 'Policy (full time)' }, { employee_id: id(8), days: 14, updated_by: 'Policy (2.5 days a week)' }];
+  let work = [{ employee_id: id(60), days_per_week: 3, usual_days: [1, 2, 3] }, { employee_id: id(8), days_per_week: 2.5, usual_days: null }];
+  let policy = { ft_days: 28, ft_days_per_week: 5, deadline_day: 10, blackout_from: '12-20', blackout_to: '01-07', max_off_store: 1, max_off_retail: 1, decide_within_days: 7, office_bank_holidays: false };
+  let bankHols = [{ date: month + '-25', name: 'Christmas Day' }, { date: month + '-28', name: 'Boxing Day (substitute day)' }, { date: (yr + 1) + '-01-01', name: 'New Year’s Day' }];
+  let grps = groups.map((g) => ({ ...g })).concat(archived.map((g) => ({ ...g })));
+  const history = [{ changed_by: 'Admin', changed_at: ago(3), action: 'edit', fields: ['job_title', 'location'] }, { changed_by: 'HR', changed_at: ago(60), action: 'added', fields: ['full_name'] }];
   const appr = () => hols.filter((h) => h.status === 'approved');
   const enrich = (list) => list.map((r) => ({ ...r, allowance: (allow.find((a) => a.employee_id === r.employee_id) || {}).days ?? null,
-    used: appr().filter((h) => h.employee_id === r.employee_id).reduce((t, h) => t + h.days, 0),
-    shift_days: new Set(shifts.filter((x) => x.employee_id === r.employee_id && x.shift_date >= r.start_date && x.shift_date <= r.end_date).map((x) => x.shift_date)).size }));
+    used: appr().filter((h) => h.employee_id === r.employee_id && (h.type || 'holiday') === 'holiday').reduce((t, h) => t + h.days, 0),
+    shift_days: new Set(shifts.filter((x) => x.employee_id === r.employee_id && x.shift_date >= r.start_date && x.shift_date <= r.end_date).map((x) => x.shift_date)).size,
+    others: hols.filter((x) => x.id !== r.id && x.employee_id !== r.employee_id && ['approved', 'requested'].includes(x.status) && x.start_date <= r.end_date && x.end_date >= r.start_date) }));
   const pend = (from, to) => enrich(hols.filter((h) => h.status === 'requested' && (!from || h.end_date >= from) && (!to || h.start_date <= to)));
   page.on('pageerror', (e) => errors.push(name + ': ' + e.message));
   page.on('console', (m) => { if (m.type() === 'error') errors.push(name + ': ' + m.text()); });
@@ -120,9 +142,45 @@ async function run(mode, viewport, name, steps) {
     const ok = (j) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(j) });
     if (b.action === 'status') return ok({ lock_set: mode !== 'setup' });
     if (b.action === 'unlock' || b.action === 'setup') return ok({ token: 'test-token', expires_at: '2030-01-01T00:00:00Z' });
-    if (b.action === 'bootstrap') return ok({ employees: people, stores, groups, me_id: id(4) });
-    if (b.action === 'get') return ok({ employee: { ...people.find((p) => p.id === b.id), employment_type: 'Permanent', working_pattern: 'Full-time', personal_mobile: '07000 000000', emergency_contact_name: 'Sam Example', emergency_contact_relationship: 'Sibling', skills: ['First Aid'] } });
-    if (b.action === 'store_save') return ok({ stores });
+    if (b.action === 'bootstrap') return ok({ employees: people, stores, groups: grps.filter((g) => g.active !== false), me_id: id(4), policy, bank_holidays: bankHols, work, pending_count: hols.filter((h) => h.status === 'requested').length });
+    const full = (p) => ({ ...p, personal_mobile: '07000 000000', emergency_contact_name: 'Sam Example', emergency_contact_relationship: 'Sibling', skills: ['First Aid'] });
+    if (b.action === 'get') return ok({ employee: full(people.find((p) => p.id === b.id)), history, work: work.find((w) => w.employee_id === b.id) || null });
+    if (b.action === 'people_grid') return ok({ employees: people.map(full) });
+    if (b.action === 'emp_save') {
+      if (process.env.DUMP) console.log('emp_save', JSON.stringify(b));
+      let p = people.find((x) => x.id === b.id);
+      if (!p) { p = { id: id(800 + n++), employee_id: 'Y2K-' + (100 + n), active: true, role_status: 'Filled', line_manager_ids: [] }; people.push(p); }
+      Object.assign(p, b.employee);
+      return ok({ employee: full(p), history: [{ changed_by: 'Admin', changed_at: new Date().toISOString(), action: b.id ? 'edit' : 'added', fields: Object.keys(b.employee) }].concat(history), work: work.find((w) => w.employee_id === p.id) || null });
+    }
+    if (b.action === 'work_save') { work = work.filter((w) => w.employee_id !== b.employee_id).concat([{ employee_id: b.employee_id, days_per_week: b.days_per_week, usual_days: b.usual_days }]); return ok({ work }); }
+    if (b.action === 'groups_all') return ok({ groups: grps });
+    if (b.action === 'group_save') {
+      if (process.env.DUMP) console.log('group_save', JSON.stringify(b));
+      let g = grps.find((x) => x.id === b.id);
+      if (!g) { g = { id: id(980 + n++), kind: 'team', store_id: null, member_ids: [], include_ids: [], exclude_ids: [], active: true, sort: 200 }; grps.push(g); }
+      Object.assign(g, { name: b.name, rota_mode: b.rota_mode }, b.member_ids ? { member_ids: b.member_ids } : {}, b.include_ids ? { include_ids: b.include_ids, exclude_ids: b.exclude_ids } : {}, b.active !== undefined ? { active: b.active } : {});
+      return ok({ groups: grps });
+    }
+    if (b.action === 'policy_save') { policy = { ...policy, ...b.policy }; return ok({ policy }); }
+    if (b.action === 'bank_holidays') {
+      if (b.add) bankHols = bankHols.filter((x) => x.date !== b.date).concat([{ date: b.date, name: b.name }]).sort((x, y) => x.date < y.date ? -1 : 1);
+      if (b.remove) bankHols = bankHols.filter((x) => x.date !== b.date);
+      return ok({ bank_holidays: bankHols });
+    }
+    if (b.action === 'allowances_apply') return ok({ filled: 5, skipped: [id(9)] });
+    if (b.action === 'calendar_get') {
+      const inR = (h) => h.start_date <= b.to && (h.end_date || b.to) >= b.from;
+      return ok({ from: b.from, to: b.to, shifts: shifts.filter((x) => x.shift_date >= b.from && x.shift_date <= b.to), periods: periods.concat([{ id: id(8999), group_id: gid('Notting Hill'), start_date: firstMonday(mStart), end_date: addD(firstMonday(nextMonthStart(month)), -1), status: 'draft' }]).filter(inR),
+        holidays: appr().filter(inR), sickness: sick.filter(inR), requests: hols.filter((h) => h.status === 'requested' && inR(h)) });
+    }
+    if (b.action === 'rota_board') {
+      const st = firstMonday(b.month + '-01'), en = addD(firstMonday(nextMonthStart(b.month)), -1);
+      return ok({ month: b.month, periods: [{ id: id(8990), group_id: gid('Notting Hill'), start_date: st, end_date: en, status: 'draft' }, { id: id(8991), group_id: gid('Stock team'), start_date: st, end_date: en, status: 'published' }],
+        counts: { [gid('Notting Hill')]: 64, [gid('Stock team')]: 40 }, default_period: { start_date: st, end_date: en } });
+    }
+    if (b.action === 'emp_photo_url') return ok({ path: b.id + '/x.jpg', signedUrl: 'https://xotyvlaeuyujoqrtdxiy.supabase.co/storage/v1/object/upload/sign/x' });
+    if (b.action === 'store_save') { const st = stores.find((x) => x.id === b.id); Object.assign(st, { kind: b.kind, address: b.address, postcode: b.postcode, opening_hours: b.opening_hours }); return ok({ stores }); }
     if (b.action === 'rota_get') {
       const ms = b.month + '-01', nms = nextMonthStart(b.month);
       const p = periods.find((x) => x.group_id === b.group_id && x.start_date >= addD(ms, -10) && x.start_date < addD(nms, -10)) ||
@@ -144,38 +202,39 @@ async function run(mode, viewport, name, steps) {
     }
     if (b.action === 'setup_save') { setups[b.group_id] = b.setup; if (process.env.DUMP) console.log('setup_save tool:', b.setup && b.setup.tool, 'keys:', Object.keys(b.setup || {}).join(',')); return ok({ ok: true }); }
     if (b.action === 'rota_publish') { let p = periods.find((x) => x.id === b.period_id); if (!p) { p = { id: b.period_id, group_id: gid('Notting Hill'), start_date: firstMonday(mStart), end_date: addD(firstMonday(nextMonthStart(month)), -1) }; periods.push(p); } p.status = b.publish ? 'published' : 'draft'; return ok({ period: p }); }
-    if (b.action === 'holidays_get') return ok({ year: b.year, holidays: appr().filter((h) => h.start_date.slice(0, 4) <= String(b.year) && h.end_date.slice(0, 4) >= String(b.year)), sickness: sick, allowances: allow, pending: pend(null, null) });
+    if (b.action === 'holidays_get') return ok({ year: b.year, holidays: appr().filter((h) => h.start_date.slice(0, 4) <= String(b.year) && h.end_date.slice(0, 4) >= String(b.year)), sickness: sick, allowances: allow, pending: pend(null, null), recent });
     if (b.action === 'me_get') {
       const nh = { group_id: gid('Notting Hill'), start_date: firstMonday(mStart), end_date: addD(firstMonday(nextMonthStart(month)), -1) };
       return ok({ employee: people.find((x) => x.id === b.employee_id), year: b.year, allowance: (allow.find((a) => a.employee_id === b.employee_id) || {}).days ?? null,
         holidays: hols.filter((h) => h.employee_id === b.employee_id && h.status !== 'cancelled'), sickness: sick.filter((k) => k.employee_id === b.employee_id),
-        shifts: shifts.filter((x) => x.employee_id === b.employee_id && x.shift_date >= b.from && x.shift_date <= b.to), published: [nh].concat(periods.filter((x) => x.status === 'published')) });
+        shifts: shifts.filter((x) => x.employee_id === b.employee_id && x.shift_date >= b.from && x.shift_date <= b.to), published: [nh].concat(periods.filter((x) => x.status === 'published')),
+        peers_off: hols.filter((h) => (b.peer_ids || []).includes(h.employee_id) && ['approved', 'requested'].includes(h.status)).map((h) => ({ start_date: h.start_date, end_date: h.end_date, status: h.status, type: h.type })) });
     }
     if (b.action === 'holiday_request') {
       if (process.env.DUMP) console.log('holiday_request', JSON.stringify(b));
-      const h = { id: id(7400 + n++), employee_id: b.employee_id, start_date: b.start_date, end_date: b.end_date, days: b.days, note: b.note || null, status: 'requested', requested_at: new Date().toISOString() };
+      const h = { id: id(7400 + n++), employee_id: b.employee_id, start_date: b.start_date, end_date: b.end_date, days: b.days, note: b.note || null, type: b.type || 'holiday', status: 'requested', requested_at: new Date().toISOString() };
       hols.push(h); return ok({ holiday: h });
     }
     if (b.action === 'holiday_decide') {
       if (process.env.DUMP) console.log('holiday_decide', JSON.stringify(b));
-      const h = hols.find((x) => x.id === b.id); h.status = b.approve ? 'approved' : 'declined'; return ok({ holiday: h });
+      const h = hols.find((x) => x.id === b.id); h.status = b.approve ? 'approved' : 'declined'; h.decision_note = b.note || null; return ok({ holiday: h });
     }
     if (b.action === 'holiday_save') {
       if (process.env.DUMP) console.log('holiday_save', JSON.stringify(b));
-      const h = { id: b.id || id(7200 + n++), employee_id: b.employee_id, start_date: b.start_date, end_date: b.end_date, days: b.days, status: 'approved' };
+      const h = { id: b.id || id(7200 + n++), employee_id: b.employee_id, start_date: b.start_date, end_date: b.end_date, days: b.days, type: b.type || 'holiday', note: b.note || null, status: 'approved' };
       hols = hols.filter((x) => x.id !== h.id).concat([h]); return ok({ holiday: h });
     }
     if (b.action === 'holiday_cancel') { hols = hols.filter((x) => x.id !== b.id); return ok({ ok: true }); }
-    if (b.action === 'sick_save') { const k = { id: b.id || id(7300 + n++), employee_id: b.employee_id, start_date: b.start_date, end_date: b.end_date, fit_note: b.fit_note }; sick = sick.filter((x) => x.id !== k.id).concat([k]); return ok({ sickness: k }); }
+    if (b.action === 'sick_save') { const k = { id: b.id || id(7300 + n++), employee_id: b.employee_id, start_date: b.start_date, end_date: b.end_date, fit_note: b.fit_note, rtw_done: !!b.rtw_done }; sick = sick.filter((x) => x.id !== k.id).concat([k]); return ok({ sickness: k }); }
     if (b.action === 'sick_delete') { sick = sick.filter((x) => x.id !== b.id); return ok({ ok: true }); }
     if (b.action === 'allowance_save') { if (process.env.DUMP) console.log('allowance_save', JSON.stringify(b)); return ok({ ok: true }); }
     if (b.action === 'person_rota') return ok({ shifts: shifts.filter((x) => x.employee_id === b.employee_id && x.shift_date >= b.from && x.shift_date <= b.to).sort((a, c) => a.shift_date < c.shift_date ? -1 : 1) });
     return ok({ ok: true });
   });
   await page.goto(base + '/');
-  await steps(page);
+  try { await steps(page); } catch (e) { errors.push(name + ' (step failed): ' + e.message.split('\n')[0]); }
   await page.waitForTimeout(400);
-  await page.screenshot({ path: `${out}/${name}.png`, fullPage: /^(5|10)/.test(name) });
+  await page.screenshot({ path: `${out}/${name}.png`, fullPage: /^(5|10|2[0-5])/.test(name) && !/form|reason|edit|add|leave/.test(name) });
   await browser.close();
   return errors;
 }
@@ -185,8 +244,8 @@ const toPeople = async (p) => { await unlock(p); await p.click('[data-tab="peopl
 const B = (p) => p.frameLocator('iframe.builder');
 const toRota = async (p, groupName = 'Notting Hill') => {
   await unlock(p); await p.click('[data-tab="rota"]'); await p.waitForSelector('#r-group');
-  await p.selectOption('#r-group', { label: groupName });
-  if (groupName === 'Stock team') await p.waitForSelector('table.days, .empty-note');
+  await p.selectOption('#r-group', gid(groupName));
+  if (groupName === 'Stock team' || groupName === 'Marketing') await p.waitForSelector('table.days, .empty-note');
   else await B(p).locator('#results').waitFor();
   await p.waitForTimeout(300);
 };
@@ -208,7 +267,7 @@ all.push(...await run('setup', desk, '1-setup', async (p) => {
 }));
 all.push(...await run('unlock', desk, '2-people', toPeople));
 all.push(...await run('unlock', desk, '3-profile', async (p) => { await toPeople(p); await p.click('text=Cam Patel'); await p.waitForSelector('#p-rota table, #p-rota p'); }));
-all.push(...await run('unlock', desk, '4-admin', async (p) => { await unlock(p); await p.click('[data-tab="admin"]'); await p.waitForSelector('#stores tr'); }));
+all.push(...await run('unlock', desk, '4-admin', async (p) => { await unlock(p); await p.click('[data-tab="admin"]'); await p.waitForSelector('.alist li'); }));
 all.push(...await run('unlock', desk, '5-rota-saved', (p) => toRota(p)));
 all.push(...await run('unlock', desk, '5a-rota-edit', async (p) => { await toRota(p); await edit(p); }));
 all.push(...await run('unlock', desk, '5b-stock-days', (p) => toRota(p, 'Stock team')));
@@ -254,9 +313,10 @@ all.push(...await run('unlock', desk, '5i-planner-typed', async (p) => {
 all.push(...await run('unlock', desk, '5j-planner-view', async (p) => {
   await toPlanner(p); await p.click('[data-act="done"]'); await B(p).locator('#grid table.rota').first().waitFor(); await p.waitForTimeout(400);
 }));
-all.push(...await run('unlock', desk, '10-holiday', async (p) => { await unlock(p); await p.click('[data-tab="holiday"]'); await p.waitForSelector('table.hol'); }));
+const toCalendar = async (p) => { await unlock(p); await p.click('[data-tab="holiday"]'); await p.waitForSelector('#h-body .card, #h-body .empty-note'); await p.click('[data-view="calendar"]'); await p.waitForSelector('table.hol'); };
+all.push(...await run('unlock', desk, '10-holiday', toCalendar));
 all.push(...await run('unlock', desk, '10b-holiday-add', async (p) => {
-  await unlock(p); await p.click('[data-tab="holiday"]'); await p.waitForSelector('table.hol');
+  await toCalendar(p);
   await p.locator('table.hol td button[data-new]').nth(40).click(); await p.waitForSelector('dialog[open]');
   await p.locator('dialog input[name="b"]').fill(month + '-12'); await p.locator('dialog input[name="b"]').dispatchEvent('change');
   await p.click('dialog [type=submit]'); await p.waitForTimeout(500);
@@ -264,7 +324,7 @@ all.push(...await run('unlock', desk, '10b-holiday-add', async (p) => {
 all.push(...await run('unlock', phone, '6-phone-people', toPeople));
 all.push(...await run('unlock', phone, '7-phone-profile', async (p) => { await toPeople(p); await p.click('text=Dani Okoro'); await p.waitForSelector('#p-rota table, #p-rota p'); }));
 all.push(...await run('unlock', phone, '8-phone-rota', (p) => toRota(p)));
-all.push(...await run('unlock', phone, '11-phone-holiday', async (p) => { await unlock(p); await p.click('[data-tab="holiday"]'); await p.waitForSelector('table.hol'); }));
+all.push(...await run('unlock', phone, '11-phone-holiday', toCalendar));
 all.push(...await run('unlock', desk, '9-name-opens-profile', async (p) => { await toRota(p); await B(p).locator('a.plink').first().click(); await p.waitForSelector('.head'); }));
 // My page and holiday requests
 all.push(...await run('unlock', desk, '12-my-page', async (p) => { await unlock(p); await p.waitForSelector('.me-days'); }));
@@ -294,4 +354,55 @@ all.push(...await run('unlock', desk, '5l-rota-approve', async (p) => {
   if (await p.locator('#rota-reqs .req').count()) throw new Error('request still showing after approve');
 }));
 all.push(...await run('unlock', desk, '5m-stock-request', (p) => toRota(p, 'Stock team')));
+// v2: people grid, org chart and profile editing
+const toView = async (p, v, sel) => { await toPeople(p); await p.click('[data-view="' + v + '"]'); await p.waitForSelector(sel); await p.waitForTimeout(200); };
+all.push(...await run('unlock', desk, '20-people-grid', (p) => toView(p, 'grid', 'table.dir')));
+all.push(...await run('unlock', desk, '20b-grid-edit', async (p) => {
+  await toView(p, 'grid', 'table.dir'); await p.locator('table.dir td.edit[data-key="job_title"]').nth(1).click(); await p.waitForSelector('table.dir td.edit input');
+  await p.locator('table.dir td.edit input').fill('Senior Sales Assistant'); await p.keyboard.press('Enter'); await p.waitForTimeout(400);
+  if (!(await p.locator('table.dir').innerText()).includes('Senior Sales Assistant')) throw new Error('grid edit not shown');
+  await p.click('[data-x="cols"]'); await p.waitForSelector('.colmenu:not([hidden])');
+}));
+all.push(...await run('unlock', desk, '21-org-chart', (p) => toView(p, 'org', '.org')));
+all.push(...await run('unlock', desk, '21b-org-expanded', async (p) => { await toView(p, 'org', '.org'); await p.click('[data-orgall="open"]'); await p.waitForTimeout(300); }));
+all.push(...await run('unlock', desk, '22-profile-edit', async (p) => {
+  await toPeople(p); await p.click('text=Cam Patel'); await p.waitForSelector('[data-p="edit"]'); await p.click('[data-p="edit"]'); await p.waitForSelector('.pform');
+  await p.locator('.mgrs input').fill('Eli'); await p.waitForSelector('.mgr-list li[data-id]');
+}));
+all.push(...await run('unlock', desk, '22b-profile-saved', async (p) => {
+  await toPeople(p); await p.click('text=Cam Patel'); await p.waitForSelector('[data-p="edit"]'); await p.click('[data-p="edit"]'); await p.waitForSelector('.pform');
+  await p.fill('.pform input[name="preferred_name"]', 'Cammy'); await p.check('.pform input[name="ud"][value="1"]');
+  await p.click('.pform [type=submit]'); await p.waitForSelector('[data-p="edit"]'); await p.waitForTimeout(300);
+  if (!(await p.locator('#panel').innerText()).includes('Cammy')) throw new Error('profile save not shown');
+}));
+all.push(...await run('unlock', desk, '22c-add-person', async (p) => { await toPeople(p); await p.click('#padd'); await p.waitForSelector('.pform'); }));
+// v2: company calendar and office teams
+const toOverview = async (p) => { await unlock(p); await p.click('[data-tab="rota"]'); await p.waitForSelector('table.ov'); await p.waitForTimeout(300); };
+all.push(...await run('unlock', desk, '23-rota-everyone-week', toOverview));
+all.push(...await run('unlock', desk, '23b-rota-everyone-month', async (p) => { await toOverview(p); await p.click('[data-m="month"]'); await p.waitForSelector('.ov-wrap.month'); await p.waitForTimeout(300); }));
+all.push(...await run('unlock', desk, '23c-rota-head-office', async (p) => { await toOverview(p); await p.selectOption('#r-group', 'office'); await p.waitForSelector('table.ov'); await p.waitForTimeout(300); }));
+all.push(...await run('unlock', desk, '23d-marketing-time-off', (p) => toRota(p, 'Marketing')));
+all.push(...await run('unlock', phone, '23e-phone-rota-everyone', toOverview));
+// v2: time off views
+const toTimeOff = async (p, v) => { await unlock(p); await p.click('[data-tab="holiday"]'); await p.waitForSelector('#h-body .card, #h-body .empty-note'); if (v) { await p.click('[data-view="' + v + '"]'); await p.waitForTimeout(300); } };
+all.push(...await run('unlock', desk, '24-time-off-requests', (p) => toTimeOff(p)));
+all.push(...await run('unlock', desk, '24b-decline-reason', async (p) => {
+  await toTimeOff(p); await p.locator('.card.reqs [data-decide$=":0"]').first().click(); await p.waitForSelector('dialog[open] textarea');
+  await p.fill('dialog[open] textarea', 'Someone else at the shop is already off then.');
+}));
+all.push(...await run('unlock', desk, '24c-balances', (p) => toTimeOff(p, 'balances')));
+all.push(...await run('unlock', desk, '24d-sickness', (p) => toTimeOff(p, 'sickness')));
+all.push(...await run('unlock', desk, '24e-person-time-off', async (p) => { await unlock(p); await p.evaluate(() => { location.hash = '#holiday?view=calendar&person=' + '00000000-0000-4000-8000-000000000004'; }); await p.waitForSelector('.person-card'); await p.waitForTimeout(300); }));
+all.push(...await run('unlock', desk, '24f-add-other-leave', async (p) => { await toCalendar(p); await p.click('#h-add'); await p.waitForSelector('dialog[open]'); await p.selectOption('dialog select[name="type"]', 'medical').catch(() => {}); }));
+// v2: admin
+const toAdmin = async (p, sec, sel) => { await unlock(p); await p.click('[data-tab="admin"]'); await p.waitForSelector('.admin-nav'); if (sec) await p.click('[data-sec="' + sec + '"]'); await p.waitForSelector(sel || '.admin-body .card'); await p.waitForTimeout(200); };
+all.push(...await run('unlock', desk, '25b-admin-team-form', async (p) => { await toAdmin(p, null, '.alist li'); await p.locator('[data-edit="' + gid('Marketing') + '"]').click(); await p.waitForSelector('dialog[open] .gform'); }));
+all.push(...await run('unlock', desk, '25c-admin-shop-form', async (p) => { await toAdmin(p, null, '.alist li'); await p.locator('[data-edit="' + gid('Notting Hill') + '"]').click(); await p.waitForSelector('dialog[open] .gform'); }));
+all.push(...await run('unlock', desk, '25d-admin-shops', (p) => toAdmin(p, 'shops', '.alist li')));
+all.push(...await run('unlock', desk, '25e-admin-store-form', async (p) => { await toAdmin(p, 'shops', '.alist li'); await p.locator('[data-store]').nth(2).click(); await p.waitForSelector('dialog[open] .hours'); await p.fill('dialog input[name="o_mon"]', '11:00'); await p.fill('dialog input[name="c_mon"]', '19:00'); await p.click('dialog [data-x="copy"]'); }));
+all.push(...await run('unlock', desk, '25f-admin-rules', (p) => toAdmin(p, 'rules', '#pol')));
+all.push(...await run('unlock', desk, '25g-admin-bank', (p) => toAdmin(p, 'bank', '#bh-add')));
+all.push(...await run('unlock', desk, '25h-admin-work', (p) => toAdmin(p, 'work', 'table.wp')));
+all.push(...await run('unlock', phone, '25i-phone-admin', (p) => toAdmin(p, null, '.alist li')));
+all.push(...await run('unlock', phone, '25j-phone-grid', (p) => toView(p, 'grid', 'table.dir')));
 console.log(all.length ? 'ERRORS:\n' + all.join('\n') : 'no page errors');

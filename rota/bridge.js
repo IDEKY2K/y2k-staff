@@ -93,12 +93,12 @@
     }).filter(Boolean);
   }
 
-  // Holidays and sick days from the Holiday tab, as the Builder's own Holiday / Unavailable requests.
+  // Holidays (Holiday) and other leave or sick days (Unavailable) from Time off, as the Builder's own requests.
   function addBooked() {
     var nameOf = {}; staff.forEach(function (p) { nameOf[p.id] = p.name; });
     (ctx.timeOff || []).forEach(function (x) {
       var who = nameOf[x.employee_id]; if (!who) return;
-      requests.push({ who: who, type: x.kind === 'sick' ? 'Unavailable' : 'Holiday', date: x.start_date, end: x.end_date === x.start_date ? '' : x.end_date, booked: true });
+      requests.push({ who: who, type: x.kind === 'sick' || (x.type && x.type !== 'holiday') ? 'Unavailable' : 'Holiday', date: x.start_date, end: x.end_date === x.start_date ? '' : x.end_date, booked: true });
     });
   }
   function weeksOf(p) { return Math.max(1, Math.min(6, Math.round((Date.parse(p.end_date) - Date.parse(p.start_date)) / 864e5 / 7 + 1 / 7))); }

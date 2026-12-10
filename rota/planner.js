@@ -4,7 +4,7 @@
 const $=id=>document.getElementById(id);
 const DAYS=["Mon","Tue","Wed","Thu","Fri","Sat","Sun"];
 let READONLY=false;
-const OFF=new Set(["","off","o","-","x","rest","h","hol","holiday","leave"]);   // non-working cell values
+const OFF=new Set(["","off","o","-","x","rest","h","hol","holiday","leave","sick","bh"]);   // non-working cell values
 const isWork=v=>{v=(v||"").trim().toLowerCase();return v!==""&&!OFF.has(v);};
 const isHol =v=>{v=(v||"").trim().toLowerCase();return v==="h"||v==="hol"||v==="holiday";};
 

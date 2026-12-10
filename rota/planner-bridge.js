@@ -95,7 +95,7 @@
     return skipped;
   }
 
-  // Holidays and sick days from the Holiday tab show in empty cells as H / Sick.
+  // Holidays, other leave and sick days from Time off show in empty cells as H / Leave / Sick.
   function markBooked() {
     booked = {};
     var row = {}; S.staff.forEach(function (p) { if (p.id) row[p.id] = p; });
@@ -103,7 +103,7 @@
     (ctx.timeOff || []).forEach(function (x) {
       var p = row[x.employee_id]; if (!p) return;
       for (var d = parseISO(x.start_date); d <= parseISO(x.end_date); d = addDays(d, 1)) {
-        var o = Math.round((d - start) / 864e5), k = p.id + '|' + iso(d), v = x.kind === 'sick' ? 'Sick' : 'H';
+        var o = Math.round((d - start) / 864e5), k = p.id + '|' + iso(d), v = x.kind === 'sick' ? 'Sick' : !x.type || x.type === 'holiday' ? 'H' : 'Leave';
         if (o >= 0 && o < N() && !p.shifts[o]) { p.shifts[o] = v; booked[k] = v; }
       }
     });
