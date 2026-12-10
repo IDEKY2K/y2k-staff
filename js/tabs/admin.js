@@ -8,7 +8,7 @@
     view.innerHTML =
       '<div class="card"><h2>Store locations</h2>' +
       '<p class="muted">Clock-in checks that a phone is within this distance of the store. The easiest way to set a pin is to stand in the store and press “Use my location”. Clock-ins outside the radius are allowed but flagged.</p>' +
-      '<table class="grid" style="margin-top:12px"><thead><tr><th>Store</th><th>Latitude</th><th>Longitude</th><th>Radius (m)</th><th></th></tr></thead><tbody id="stores"></tbody></table></div>' +
+      '<table class="grid" style="margin-top:12px"><thead><tr><th>Store</th><th>Type</th><th>Latitude</th><th>Longitude</th><th>Radius (m)</th><th></th></tr></thead><tbody id="stores"></tbody></table></div>' +
       '<div class="card"><h2>Change passcode</h2>' +
       '<p class="muted">At least 16 characters, with upper and lower case letters, a number and a symbol. Changing it locks every other device.</p>' +
       '<form id="cp" class="formgrid" style="margin-top:12px" autocomplete="off">' +
@@ -37,7 +37,9 @@
     var body = view.querySelector('#stores');
     body.innerHTML = Y.state().stores.map(function (s) {
       var id = Y.esc(s.id);
+      var kinds = [['store', 'Shop'], ['head_office', 'Head office'], ['wholesale', 'Wholesale / office']];
       return '<tr data-id="' + id + '"><td><b>' + Y.esc(s.name) + '</b></td>' +
+        '<td><select aria-label="Location type" data-k="kind">' + kinds.map(function (k) { return '<option value="' + k[0] + '"' + (s.kind === k[0] ? ' selected' : '') + '>' + k[1] + '</option>'; }).join('') + '</select></td>' +
         '<td><input inputmode="decimal" aria-label="Latitude" data-k="lat" value="' + Y.esc(val(s.lat)) + '" placeholder="51.5"></td>' +
         '<td><input inputmode="decimal" aria-label="Longitude" data-k="lng" value="' + Y.esc(val(s.lng)) + '" placeholder="-0.1"></td>' +
         '<td><input inputmode="numeric" aria-label="Radius in metres" data-k="radius_m" value="' + Y.esc(val(s.radius_m)) + '"></td>' +
@@ -61,7 +63,7 @@
         return;
       }
       b.disabled = true;
-      Y.api('store_save', { id: tr.getAttribute('data-id'), lat: get('lat').value.trim(), lng: get('lng').value.trim(), radius_m: get('radius_m').value.trim() })
+      Y.api('store_save', { id: tr.getAttribute('data-id'), lat: get('lat').value.trim(), lng: get('lng').value.trim(), radius_m: get('radius_m').value.trim(), kind: get('kind').value })
         .then(function (r) { Y.setStores(r.stores); paintStores(view); Y.toast('Saved'); })
         .catch(function (x) { b.disabled = false; Y.toast(x.message); });
     };

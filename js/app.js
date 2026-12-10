@@ -12,7 +12,7 @@
   // Tabs in build order. "phase" marks the ones still to come.
   var TABS = [
     { id: 'people', label: 'People' },
-    { id: 'rota', label: 'Rota', phase: 2 },
+    { id: 'rota', label: 'Rota' },
     { id: 'holiday', label: 'Holiday', phase: 3 },
     { id: 'clock', label: 'Clock in', phase: 5 },
     { id: 'timesheets', label: 'Timesheets', phase: 5 },
@@ -161,7 +161,7 @@
     return u && /^https:\/\//i.test(u) ? '<a href="' + esc(u) + '" target="_blank" rel="noopener noreferrer">' + esc(label) + '</a>' : '';
   }
 
-  // Opens a person's profile. Used by People now, and by the rota from phase 2.
+  // Opens a person's profile. Used by People and by names on the rota.
   function showPerson(id) {
     var p = state.byId[id];
     openPanel('<div class="loading">Loading…</div>');
@@ -201,14 +201,39 @@
           ['Signed contract', urlLink(e.signed_contract_url, 'Open')],
           ['Right to work', urlLink(e.right_to_work_url, 'Open')]
         ]) + '</section>' +
-        '<section class="sect"><h3>Rota</h3><p class="muted">This person’s rota will show here from phase 2.</p></section>' +
+        '<section class="sect"><h3>Rota</h3><div id="p-rota" class="muted">Loading…</div></section>' +
         '<p class="muted" style="margin-top:22px;font-size:12.5px">Profiles are edited in the current directory for now.</p>'
       );
+      personRota(e);
     }).catch(function (err) {
       openPanel('<p class="err">' + esc(err.message) + '</p>' + (p ? '<p>' + esc(name(p)) + '</p>' : ''));
     });
   }
+  // The last week and the next five, from every store's rota, each linking back to that rota.
+  function personRota(e) {
+    var day = function (n) { var d = new Date(); d.setDate(d.getDate() + n); return d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2); };
+    var today = day(0);
+    api('person_rota', { employee_id: e.id, from: day(-7), to: day(35) }).then(function (r) {
+      var box = $('p-rota'); if (!box) return;
+      var storeName = function (id) { var st = state.stores.filter(function (x) { return x.id === id; })[0]; return st ? st.name : ''; };
+      var list = r.shifts || [];
+      var home = state.stores.filter(function (x) { return x.name === e.location; })[0];
+      var open = '<a class="btn small" href="#rota?store=' + esc(home ? home.id : '') + '&month=' + today.slice(0, 7) + '">Open ' + esc(home ? home.name : '') + ' rota</a>';
+      if (!list.length) { box.innerHTML = 'No shifts in the last week or the next five.' + (home ? '<p>' + open + '</p>' : ''); return; }
+      box.className = '';
+      box.innerHTML = '<table class="grid prota"><tbody>' + list.map(function (sh) {
+        var d = new Date(sh.shift_date + 'T00:00:00');
+        var hrs = Math.max(0, (toMin(sh.end_time) - toMin(sh.start_time) - (sh.break_minutes || 0)) / 60);
+        return '<tr class="' + (sh.shift_date < today ? 'past' : sh.shift_date === today ? 'now' : '') + '"><td>' + esc(d.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })) + '</td>' +
+          '<td class="mono">' + esc(sh.start_time.slice(0, 5) + '–' + sh.end_time.slice(0, 5)) + '</td><td class="mono">' + (Math.round(hrs * 100) / 100) + 'h</td>' +
+          '<td><a href="#rota?store=' + esc(sh.store_id) + '&month=' + sh.shift_date.slice(0, 7) + '">' + esc(storeName(sh.store_id)) + '</a></td></tr>';
+      }).join('') + '</tbody></table>' + (home ? '<p>' + open + '</p>' : '');
+    }).catch(function () { var box = $('p-rota'); if (box) box.textContent = 'Couldn’t load the rota.'; });
+  }
+  function toMin(t) { var x = String(t).split(':'); return +x[0] * 60 + +x[1]; }
   document.addEventListener('click', function (e) {
+    var a = e.target.closest && e.target.closest('#panel a[href^="#rota"]');
+    if (a) closePanel();
     var b = e.target.closest && e.target.closest('[data-person]');
     if (b) { e.preventDefault(); showPerson(b.getAttribute('data-person')); }
   });
@@ -238,7 +263,7 @@
 
   function route() {
     if ($('app').hidden) return;
-    var id = (location.hash || '#people').slice(1);
+    var id = (location.hash || '#people').slice(1).split('?')[0];
     var tab = TABS.filter(function (t) { return t.id === id; })[0] || TABS[0];
     paintTabs(tab.id);
     var view = $('view');
