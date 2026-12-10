@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Y2K Staff</title>
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#5b3fd6">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%235b3fd6'/%3E%3Ctext x='16' y='21' font-family='Arial' font-weight='700' font-size='13' fill='white' text-anchor='middle'%3EY2K%3C/text%3E%3C/svg%3E">
+<link rel="stylesheet" href="/css/app.css">
+</head>
+<body>
+<!-- Lock screen: one-time setup, or unlock. Phase 4 replaces this with per-person logins. -->
+<section id="gate" class="gate" hidden>
+  <form id="gate-form" class="gate-card" autocomplete="off">
+    <div class="brand"><span class="logo">Y2K</span><span>Staff</span></div>
+    <h1 id="gate-title">Unlock</h1>
+    <p id="gate-help" class="muted"></p>
+    <label id="dir-wrap" hidden>Your current directory passcode
+      <input id="dir-pass" type="password" autocomplete="current-password">
+    </label>
+    <label><span id="pass-label">Passcode</span>
+      <input id="pass" type="password" autocomplete="current-password" required>
+    </label>
+    <label id="pass2-wrap" hidden>Type it again
+      <input id="pass2" type="password" autocomplete="new-password">
+    </label>
+    <ul id="rules" class="rules" hidden>
+      <li data-rule="len">At least 16 characters</li>
+      <li data-rule="case">Upper and lower case letters</li>
+      <li data-rule="num">At least one number</li>
+      <li data-rule="sym">At least one symbol</li>
+      <li data-rule="match">Both entries match</li>
+    </ul>
+    <p id="gate-err" class="err" role="alert"></p>
+    <button id="gate-btn" class="btn primary" type="submit">Unlock</button>
+  </form>
+</section>
+
+<div id="app" hidden>
+  <header class="top">
+    <div class="brand"><span class="logo">Y2K</span><span>Staff</span></div>
+    <nav id="tabs" class="tabs" aria-label="Sections"></nav>
+    <button id="lock-btn" class="btn ghost small" type="button" title="Lock">Lock</button>
+  </header>
+  <main id="view" class="view" tabindex="-1"></main>
+</div>
+
+<aside id="panel" class="panel" hidden aria-label="Profile">
+  <div class="panel-inner">
+    <button id="panel-close" class="btn ghost small panel-close" type="button" aria-label="Close">Close</button>
+    <div id="panel-body"></div>
+  </div>
+</aside>
+<div id="scrim" class="scrim" hidden></div>
+<div id="toast" class="toast" role="status" hidden></div>
+
+<script src="/js/app.js" defer></script>
+</body>
+</html>
