@@ -171,7 +171,7 @@ async function bootstrap() {
   const [emps, stores, groups] = await Promise.all([
     db.from("employees").select(LIST_COLS).order("full_name"),
     db.from("staff_stores").select(STORE_COLS).order("sort"),
-    db.from("rota_groups").select("id,name,kind,store_id,member_ids,sort").eq("active", true).order("sort"),
+    db.from("rota_groups").select("id,name,kind,store_id,member_ids,sort,rota_mode").eq("active", true).order("sort"),
   ]);
   if (emps.error) throw emps.error;
   if (stores.error) throw stores.error;
@@ -216,7 +216,7 @@ async function saveStore(body: any) {
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const UUID = /^[0-9a-f-]{36}$/i;
 const SHIFT_COLS = "id,group_id,store_id,employee_id,shift_date,start_time,end_time,break_minutes,note,updated_at";
-const GROUP_COLS = "id,name,kind,store_id,member_ids,sort";
+const GROUP_COLS = "id,name,kind,store_id,member_ids,sort,rota_mode";
 const PERIOD_COLS = "id,group_id,start_date,end_date,status,published_at,published_by,saved_at";
 
 function isoDate(d: Date) { return d.toISOString().slice(0, 10); }
@@ -251,12 +251,13 @@ async function periodFor(group_id: string, month: string) {
 async function rotaGet(body: any) {
   const g = await groupOf(String(body.group_id || ""));
   const period = await periodFor(g.id, String(body.month || ""));
-  const [shifts, setup] = await Promise.all([
+  const [shifts, setup, off] = await Promise.all([
     db.from("rota_shifts").select(SHIFT_COLS).eq("group_id", g.id).gte("shift_date", period.start_date).lte("shift_date", period.end_date).order("shift_date").limit(5000),
     db.from("rota_groups").select("setup").eq("id", g.id).single(),
+    timeOff(period.start_date, period.end_date),
   ]);
   if (shifts.error) throw shifts.error;
-  return { group: g, period, shifts: shifts.data || [], setup: setup.data?.setup || null };
+  return { group: g, period, shifts: shifts.data || [], setup: setup.data?.setup || null, ...off };
 }
 
 // Save the whole period: replaces this rota's shifts between the dates (and the old dates if they moved).
@@ -336,6 +337,117 @@ async function rotaPublish(body: any) {
   return { period: data };
 }
 
+/* ---------- holidays and sickness (phase 3) ----------
+ * Entered by Sameer for now (phase 4 adds requests from staff). Holidays are approved bookings;
+ * sickness keeps dates only (no medical details). Allowances are days per calendar year. */
+const HOL_COLS = "id,employee_id,start_date,end_date,days,status";
+const SICK_COLS = "id,employee_id,start_date,end_date,fit_note";
+
+// Approved holidays and sickness that touch the dates, for showing on rotas.
+async function timeOff(from: string, to: string) {
+  const [h, s] = await Promise.all([
+    db.from("holiday_bookings").select(HOL_COLS).eq("status", "approved").lte("start_date", to).gte("end_date", from).limit(2000),
+    db.from("sickness_records").select(SICK_COLS).lte("start_date", to).or(`end_date.is.null,end_date.gte.${from}`).limit(2000),
+  ]);
+  if (h.error) throw h.error;
+  if (s.error) throw s.error;
+  return { holidays: h.data || [], sickness: s.data || [] };
+}
+
+async function holidaysGet(body: any) {
+  const year = Number(body.year);
+  if (!Number.isInteger(year) || year < 2024 || year > 2100) throw new Http(400, "Bad year.");
+  const from = `${year}-01-01`, to = `${year}-12-31`;
+  const [off, allow] = await Promise.all([
+    timeOff(from, to),
+    db.from("holiday_allowances").select("employee_id,days").eq("year", year),
+  ]);
+  if (allow.error) throw allow.error;
+  return { year, ...off, allowances: allow.data || [] };
+}
+
+async function personExists(id: string) {
+  if (!UUID.test(id)) throw new Http(400, "Choose a person.");
+  const { data } = await db.from("employees").select("id").eq("id", id).maybeSingle();
+  if (!data) throw new Http(404, "That person isn't in the directory.");
+}
+function dateRange(body: any, endOptional = false) {
+  const start_date = String(body.start_date || ""), end_date = body.end_date ? String(body.end_date) : "";
+  if (!DATE.test(start_date)) throw new Http(400, "Choose the first day.");
+  if (!end_date && endOptional) return { start_date, end_date: null };
+  if (!DATE.test(end_date) || end_date < start_date) throw new Http(400, "The last day must be on or after the first day.");
+  if ((Date.parse(end_date) - Date.parse(start_date)) / 864e5 > 366) throw new Http(400, "That's more than a year.");
+  return { start_date, end_date };
+}
+
+async function holidaySave(body: any) {
+  const employee_id = String(body.employee_id || "");
+  await personExists(employee_id);
+  const { start_date, end_date } = dateRange(body);
+  const days = Number(body.days);
+  if (!(days >= 0 && days <= 366) || Math.round(days * 2) !== days * 2) throw new Http(400, "Days must be a whole or half number.");
+  const id = body.id ? String(body.id) : null;
+  if (id && !UUID.test(id)) throw new Http(400, "Bad holiday.");
+  let clash = db.from("holiday_bookings").select("id").eq("employee_id", employee_id).eq("status", "approved")
+    .lte("start_date", end_date).gte("end_date", start_date).limit(1);
+  if (id) clash = clash.neq("id", id);
+  const { data: c } = await clash;
+  if (c && c.length) throw new Http(409, "They already have holiday booked on some of those days.");
+  const row = { employee_id, start_date, end_date, days, status: "approved", decided_by: ADMIN_LABEL, decided_at: new Date().toISOString() };
+  const res = id
+    ? await db.from("holiday_bookings").update(row).eq("id", id).select(HOL_COLS).single()
+    : await db.from("holiday_bookings").insert({ ...row, created_by: ADMIN_LABEL }).select(HOL_COLS).single();
+  if (res.error) throw res.error;
+  await audit(id ? "holiday changed" : "holiday added", "holiday_bookings", res.data.id, ["start_date", "end_date", "days"]);
+  return { holiday: res.data };
+}
+
+async function holidayCancel(body: any) {
+  const id = String(body.id || "");
+  if (!UUID.test(id)) throw new Http(400, "Bad holiday.");
+  const { error } = await db.from("holiday_bookings").update({ status: "cancelled", decided_by: ADMIN_LABEL, decided_at: new Date().toISOString() }).eq("id", id);
+  if (error) throw error;
+  await audit("holiday cancelled", "holiday_bookings", id, ["status"]);
+  return { ok: true };
+}
+
+async function sickSave(body: any) {
+  const employee_id = String(body.employee_id || "");
+  await personExists(employee_id);
+  const { start_date, end_date } = dateRange(body, true);
+  const id = body.id ? String(body.id) : null;
+  if (id && !UUID.test(id)) throw new Http(400, "Bad record.");
+  const row = { employee_id, start_date, end_date, fit_note: !!body.fit_note };
+  const res = id
+    ? await db.from("sickness_records").update(row).eq("id", id).select(SICK_COLS).single()
+    : await db.from("sickness_records").insert({ ...row, created_by: ADMIN_LABEL }).select(SICK_COLS).single();
+  if (res.error) throw res.error;
+  await audit(id ? "sickness changed" : "sickness added", "sickness_records", res.data.id, ["start_date", "end_date", "fit_note"]);
+  return { sickness: res.data };
+}
+
+async function sickDelete(body: any) {
+  const id = String(body.id || "");
+  if (!UUID.test(id)) throw new Http(400, "Bad record.");
+  const { error } = await db.from("sickness_records").delete().eq("id", id);
+  if (error) throw error;
+  await audit("sickness removed", "sickness_records", id, null);
+  return { ok: true };
+}
+
+async function allowanceSave(body: any) {
+  const employee_id = String(body.employee_id || "");
+  await personExists(employee_id);
+  const year = Number(body.year);
+  if (!Number.isInteger(year) || year < 2024 || year > 2100) throw new Http(400, "Bad year.");
+  const days = body.days === "" || body.days == null ? null : Number(body.days);
+  if (days != null && !(days >= 0 && days <= 60 && Math.round(days * 2) === days * 2)) throw new Http(400, "Allowance must be 0 to 60 days, in halves.");
+  const { error } = await db.from("holiday_allowances").upsert({ employee_id, year, days, basis: "days", updated_by: ADMIN_LABEL, updated_at: new Date().toISOString() }, { onConflict: "employee_id,year" });
+  if (error) throw error;
+  await audit("allowance set", "holiday_allowances", employee_id, [String(year)]);
+  return { ok: true };
+}
+
 async function personRota(body: any) {
   const id = String(body.employee_id || ""), from = String(body.from || ""), to = String(body.to || "");
   if (!UUID.test(id) || !DATE.test(from) || !DATE.test(to)) throw new Http(400, "Bad request.");
@@ -368,6 +480,12 @@ Deno.serve(async (req) => {
         case "setup_save": out = await setupSave(body); break;
         case "rota_publish": out = await rotaPublish(body); break;
         case "person_rota": out = await personRota(body); break;
+        case "holidays_get": out = await holidaysGet(body); break;
+        case "holiday_save": out = await holidaySave(body); break;
+        case "holiday_cancel": out = await holidayCancel(body); break;
+        case "sick_save": out = await sickSave(body); break;
+        case "sick_delete": out = await sickDelete(body); break;
+        case "allowance_save": out = await allowanceSave(body); break;
         case "lock": await db.from("staff_sessions").delete().eq("token_hash", tokenHash); out = { ok: true }; break;
         default: throw new Http(400, "Unknown action.");
       }

@@ -4,7 +4,7 @@
 (function () {
   'use strict';
   var host = window.parent && window.parent.Y2K && window.parent.Y2K.rotaHost;
-  var ctx = null, loading = true, orig = {};
+  var ctx = null, loading = true, orig = {}, booked = {};
   // messages show in the app, not inside the frame
   if (host) window.toast = function (msg) { host.toast(msg); };
 
@@ -45,6 +45,7 @@
       for (var o = 0; o < n; o++) {
         var v = (p.shifts[o] || '').trim(); if (!v) continue;
         var d = dateAt(o), t = times(v), was = orig[p.id + '|' + d];
+        if (booked[p.id + '|' + d] === v) continue;   // from the Holiday tab, not part of the rota
         if (!t) { extra.push({ e: p.id, d: d, t: v.slice(0, 40) }); continue; }
         var span = t.b - t.a, keep = was && was.text === v;
         var brk = keep && was.brk != null ? was.brk : breakMins(span / 60, S.brk || 0);
@@ -94,6 +95,20 @@
     return skipped;
   }
 
+  // Holidays and sick days from the Holiday tab show in empty cells as H / Sick.
+  function markBooked() {
+    booked = {};
+    var row = {}; S.staff.forEach(function (p) { if (p.id) row[p.id] = p; });
+    var start = parseISO(S.start);
+    (ctx.timeOff || []).forEach(function (x) {
+      var p = row[x.employee_id]; if (!p) return;
+      for (var d = parseISO(x.start_date); d <= parseISO(x.end_date); d = addDays(d, 1)) {
+        var o = Math.round((d - start) / 864e5), k = p.id + '|' + iso(d), v = x.kind === 'sick' ? 'Sick' : 'H';
+        if (o >= 0 && o < N() && !p.shifts[o]) { p.shifts[o] = v; booked[k] = v; }
+      }
+    });
+  }
+
   window.Y2KP = {
     save: save,
     changed: function () { if (!loading) setDirty(true); if (host) host.resize(); },
@@ -106,7 +121,7 @@
       orig = {}; remember(d.shifts);
       syncControls(); buildGrid();
       loading = false; setDirty(true);
-      toast(d.shifts.length - skipped + ' shifts loaded. Check them, then press Save rota');
+      toast(d.shifts.length - skipped + ' shifts loaded. Check them, then press Save');
     }
   };
 
@@ -121,15 +136,16 @@
       checks: Object.assign(dc, pl.checks || {}),
       staff: ctx.members.map(function (m) { return { id: m.id, name: m.name, shifts: [] }; })
     };
-    fill(ctx.shifts, ctx.readonly && ctx.period.status !== 'published' ? [] : pl.extra);
+    fill(ctx.shifts, pl.extra);
+    markBooked();
     remember(ctx.shifts);
     if (ctx.readonly) document.body.classList.add('readonly');
     syncControls(); buildGrid();
     var empty = !ctx.shifts.length && !S.staff.some(function (p) { return p.shifts.some(Boolean); });
     if (empty) {
       var n = document.createElement('div'); n.className = 'emptynote';
-      n.textContent = ctx.readonly ? 'This rota hasn’t been published yet.'
-        : 'Nothing saved for these weeks yet. Type each person’s shifts in the grid (like 9-5 or 10:30-19:00), then press Save rota. Or use Upload above.';
+      n.textContent = ctx.readonly ? 'Nothing on this rota yet. Press Edit rota to fill it in.'
+        : 'Nothing saved for these weeks yet. Type each person’s shifts in the grid (like 9-5 or 10:30-19:00), then press Save. Or use Upload above.';
       $('grid').parentNode.insertBefore(n, $('grid'));
     }
     if (!S.staff.length) toast('Nobody is on this rota yet. Add people to it in the directory.');

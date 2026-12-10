@@ -173,7 +173,7 @@ $("weeks").onchange=()=>{S.weeks=+$("weeks").value;resize();buildGrid();schedule
 $("brk").oninput=()=>{S.brk=Math.max(0,+$("brk").value||0);validate();};
 $("start").onchange=()=>{const v=$("start").value;if(!v)return;const d=parseISO(v),back=(d.getDay()+6)%7;if(back){d.setDate(d.getDate()-back);}S.start=iso(d);$("start").value=S.start;buildGrid();scheduleSave();if(back)toast("Weeks start Monday — set to w/c "+fmt(d));};
 $("print").onclick=()=>window.print();
-$("clear").onclick=()=>{if(!confirm("Clear every shift on this rota? Nothing is saved until you press Save rota."))return;S.staff.forEach(p=>{p.shifts=Array(N()).fill("");});buildGrid();scheduleSave();};
+$("clear").onclick=()=>{if(!confirm("Clear every shift on this rota? Nothing is saved until you press Save."))return;S.staff.forEach(p=>{p.shifts=Array(N()).fill("");});buildGrid();scheduleSave();};
 
 /* ---- events: constraint toggles ---- */
 function wireCheck(key,cbId,valId){

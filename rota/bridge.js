@@ -44,7 +44,8 @@
     var cfg = currentCfg();
     var idOf = {}; staff.forEach(function (p) { idOf[p.name] = p.id; });
     cfg.staff = staff.map(function (p) { return Object.assign({}, p); });
-    cfg.requests = requests.map(function (r) { return Object.assign({}, r, { whoId: idOf[r.who] || null }); });
+    // holidays and sick days booked in the Holiday tab are shown, not kept in the setup
+    cfg.requests = requests.filter(function (r) { return !r.booked; }).map(function (r) { return Object.assign({}, r, { whoId: idOf[r.who] || null }); });
     cfg.coverShifts = coverShifts.map(function (c) { return Object.assign({}, c); });
     delete cfg.settings.store; delete cfg.settings.startDate; delete cfg.settings.weeks;
     // keep what the Planner saved for this rota
@@ -92,6 +93,14 @@
     }).filter(Boolean);
   }
 
+  // Holidays and sick days from the Holiday tab, as the Builder's own Holiday / Unavailable requests.
+  function addBooked() {
+    var nameOf = {}; staff.forEach(function (p) { nameOf[p.id] = p.name; });
+    (ctx.timeOff || []).forEach(function (x) {
+      var who = nameOf[x.employee_id]; if (!who) return;
+      requests.push({ who: who, type: x.kind === 'sick' ? 'Unavailable' : 'Holiday', date: x.start_date, end: x.end_date === x.start_date ? '' : x.end_date, booked: true });
+    });
+  }
   function weeksOf(p) { return Math.max(1, Math.min(6, Math.round((Date.parse(p.end_date) - Date.parse(p.start_date)) / 864e5 / 7 + 1 / 7))); }
   function showButtons(on) {
     ['regenerate', 'printBtn', 'csvBtn', 'xlsxBtn', 'undoBtn', 'delMode'].forEach(function (id) { var b = $(id); if (b) b.style.display = on ? '' : 'none'; });
@@ -192,7 +201,7 @@
       renderReq();
       var skipped = loadShifts(d.shifts);
       setDirty(true); saveState();
-      toast(d.shifts.length - skipped + ' shifts loaded. Check them, then press Save rota');
+      toast(d.shifts.length - skipped + ' shifts loaded. Check them, then press Save');
     }
   };
 
@@ -203,6 +212,7 @@
     if (ctx.setup) applyConfig(JSON.parse(JSON.stringify(ctx.setup)));
     staff = mergeStaff(ctx.setup && ctx.setup.staff);
     requests = remapRequests(ctx.setup && ctx.setup.requests);
+    addBooked();
     coverShifts = (ctx.setup && ctx.setup.coverShifts) || [];
     $('store').value = ctx.group.name;
     $('startDate').value = ctx.period.start_date;
@@ -213,7 +223,7 @@
     loadShifts(ctx.shifts);
     if (!ctx.shifts.length) {
       var n = document.createElement('div'); n.className = 'emptynote';
-      n.textContent = ctx.readonly ? 'This rota hasn’t been published yet.'
+      n.textContent = ctx.readonly ? 'Nothing on this rota yet. Press Edit rota to build it.'
         : 'Nothing saved for these weeks yet. Open “Set up and build”, check the team and what each day needs, then press Build rota. Or use Upload above.';
       $('results').prepend(n);
     }

@@ -44,8 +44,10 @@ const mEnd = isoD(new Date(Date.UTC(now.getFullYear(), now.getMonth() + 1, 0)));
 const store = (n) => stores.find((s) => s.name === n).id;
 
 // Rotas: one per shop, plus made-up teams.
-const groups = stores.filter((x) => x.kind === 'store').map((x, i) => ({ id: id(950 + i), name: x.name, kind: 'shop', store_id: x.id, member_ids: [], sort: i }))
-  .concat([{ id: id(990), name: 'Stock team', kind: 'team', store_id: store('Cricklewood'), member_ids: [id(1), id(2)], sort: 101 }]);
+people.push({ id: id(60), employee_id: 'Y2K-060', full_name: 'Mo Khan', preferred_name: null, job_title: 'Social Media Coordinator', location: 'Cricklewood', additional_locations: ['Notting Hill'], line_manager_ids: [id(1)], role_status: 'Filled', active: true });
+const groups = stores.filter((x) => x.kind === 'store').map((x, i) => ({ id: id(950 + i), name: x.name, kind: 'shop', store_id: x.id, member_ids: [], sort: i, rota_mode: 'shifts' }))
+  .concat([{ id: id(990), name: 'Stock team', kind: 'team', store_id: store('Cricklewood'), member_ids: [id(1), id(2)], sort: 101, rota_mode: 'days' },
+    { id: id(991), name: 'Marketing', kind: 'team', store_id: store('Cricklewood'), member_ids: [id(60)], sort: 102, rota_mode: 'none' }]);
 // Optional local, uncommitted groups list to go with PEOPLE_JSON.
 if (process.env.GROUPS_JSON) { const keep = groups.filter((g) => g.kind === 'shop'); groups.length = 0; groups.push(...keep, ...JSON.parse(fs.readFileSync(process.env.GROUPS_JSON, 'utf8'))); }
 const gid = (n) => groups.find((g) => g.name === n).id;
@@ -97,6 +99,11 @@ async function run(mode, viewport, name, steps) {
   const page = await browser.newPage({ viewport });
   const errors = [];
   let shifts = seedShifts(), periods = [], setups = {}, n = 0;
+  const yr = Number(month.slice(0, 4));
+  let hols = [{ id: id(7001), employee_id: id(4), start_date: month + '-15', end_date: month + '-17', days: 3, status: 'approved' },
+    { id: id(7002), employee_id: id(1), start_date: month + '-22', end_date: month + '-23', days: 2, status: 'approved' }];
+  let sick = [{ id: id(7101), employee_id: id(8), start_date: month + '-09', end_date: month + '-09', fit_note: false }];
+  const allow = [{ employee_id: id(4), days: 28 }, { employee_id: id(1), days: 28 }];
   page.on('pageerror', (e) => errors.push(name + ': ' + e.message));
   page.on('console', (m) => { if (m.type() === 'error') errors.push(name + ': ' + m.text()); });
   page.on('dialog', (d) => d.accept());
@@ -113,7 +120,8 @@ async function run(mode, viewport, name, steps) {
       const ms = b.month + '-01', nms = nextMonthStart(b.month);
       const p = periods.find((x) => x.group_id === b.group_id && x.start_date >= addD(ms, -10) && x.start_date < addD(nms, -10)) ||
         { id: b.group_id === gid('Notting Hill') && b.month === month ? id(8999) : null, group_id: b.group_id, start_date: firstMonday(ms), end_date: addD(firstMonday(nms), -1), status: 'draft' };
-      return ok({ group: groups.find((g) => g.id === b.group_id), period: p, shifts: shifts.filter((x) => x.group_id === b.group_id && x.shift_date >= p.start_date && x.shift_date <= p.end_date), setup: setups[b.group_id] || null });
+      return ok({ group: groups.find((g) => g.id === b.group_id), period: p, shifts: shifts.filter((x) => x.group_id === b.group_id && x.shift_date >= p.start_date && x.shift_date <= p.end_date), setup: setups[b.group_id] || null,
+        holidays: hols.filter((h) => h.start_date <= p.end_date && h.end_date >= p.start_date), sickness: sick.filter((k) => k.start_date <= p.end_date && (!k.end_date || k.end_date >= p.start_date)) });
     }
     if (b.action === 'rota_save') {
       shifts = shifts.filter((x) => !(x.group_id === b.group_id && x.shift_date >= b.start_date && x.shift_date <= b.end_date));
@@ -128,13 +136,23 @@ async function run(mode, viewport, name, steps) {
     }
     if (b.action === 'setup_save') { setups[b.group_id] = b.setup; if (process.env.DUMP) console.log('setup_save tool:', b.setup && b.setup.tool, 'keys:', Object.keys(b.setup || {}).join(',')); return ok({ ok: true }); }
     if (b.action === 'rota_publish') { let p = periods.find((x) => x.id === b.period_id); if (!p) { p = { id: b.period_id, group_id: gid('Notting Hill'), start_date: firstMonday(mStart), end_date: addD(firstMonday(nextMonthStart(month)), -1) }; periods.push(p); } p.status = b.publish ? 'published' : 'draft'; return ok({ period: p }); }
+    if (b.action === 'holidays_get') return ok({ year: b.year, holidays: hols.filter((h) => h.start_date.slice(0, 4) <= String(b.year) && h.end_date.slice(0, 4) >= String(b.year)), sickness: sick, allowances: allow });
+    if (b.action === 'holiday_save') {
+      if (process.env.DUMP) console.log('holiday_save', JSON.stringify(b));
+      const h = { id: b.id || id(7200 + n++), employee_id: b.employee_id, start_date: b.start_date, end_date: b.end_date, days: b.days, status: 'approved' };
+      hols = hols.filter((x) => x.id !== h.id).concat([h]); return ok({ holiday: h });
+    }
+    if (b.action === 'holiday_cancel') { hols = hols.filter((x) => x.id !== b.id); return ok({ ok: true }); }
+    if (b.action === 'sick_save') { const k = { id: b.id || id(7300 + n++), employee_id: b.employee_id, start_date: b.start_date, end_date: b.end_date, fit_note: b.fit_note }; sick = sick.filter((x) => x.id !== k.id).concat([k]); return ok({ sickness: k }); }
+    if (b.action === 'sick_delete') { sick = sick.filter((x) => x.id !== b.id); return ok({ ok: true }); }
+    if (b.action === 'allowance_save') { if (process.env.DUMP) console.log('allowance_save', JSON.stringify(b)); return ok({ ok: true }); }
     if (b.action === 'person_rota') return ok({ shifts: shifts.filter((x) => x.employee_id === b.employee_id && x.shift_date >= b.from && x.shift_date <= b.to).sort((a, c) => a.shift_date < c.shift_date ? -1 : 1) });
     return ok({ ok: true });
   });
   await page.goto(base + '/');
   await steps(page);
   await page.waitForTimeout(400);
-  await page.screenshot({ path: `${out}/${name}.png`, fullPage: /^5/.test(name) });
+  await page.screenshot({ path: `${out}/${name}.png`, fullPage: /^(5|10)/.test(name) });
   await browser.close();
   return errors;
 }
@@ -144,10 +162,13 @@ const B = (p) => p.frameLocator('iframe.builder');
 const toRota = async (p, groupName = 'Notting Hill') => {
   await unlock(p); await p.click('[data-tab="rota"]'); await p.waitForSelector('#r-group');
   await p.selectOption('#r-group', { label: groupName });
-  await B(p).locator('#results').waitFor(); await p.waitForTimeout(300);
+  if (groupName === 'Stock team') await p.waitForSelector('table.days, .empty-note');
+  else await B(p).locator('#results').waitFor();
+  await p.waitForTimeout(300);
 };
+const edit = async (p) => { await p.click('[data-act="edit"]'); await p.waitForTimeout(200); if (await p.$('iframe.builder')) await B(p).locator('#results').waitFor(); await p.waitForTimeout(300); };
 const toPlanner = async (p, groupName) => {
-  await toRota(p, groupName); await p.click('[data-tool="planner"]');
+  await toRota(p, groupName); await edit(p); await p.click('[data-tool="planner"]');
   await B(p).locator('#grid table.rota').first().waitFor(); await p.waitForTimeout(300);
 };
 const upload = async (p, buf, fname) => {
@@ -165,28 +186,35 @@ all.push(...await run('unlock', desk, '2-people', unlock));
 all.push(...await run('unlock', desk, '3-profile', async (p) => { await unlock(p); await p.click('text=Cam Patel'); await p.waitForSelector('#p-rota table, #p-rota p'); }));
 all.push(...await run('unlock', desk, '4-admin', async (p) => { await unlock(p); await p.click('[data-tab="admin"]'); await p.waitForSelector('#stores tr'); }));
 all.push(...await run('unlock', desk, '5-rota-saved', (p) => toRota(p)));
-all.push(...await run('unlock', desk, '5b-rota-setup', async (p) => { await toRota(p, 'Stock team'); }));
+all.push(...await run('unlock', desk, '5a-rota-edit', async (p) => { await toRota(p); await edit(p); }));
+all.push(...await run('unlock', desk, '5b-stock-days', (p) => toRota(p, 'Stock team')));
+all.push(...await run('unlock', desk, '5b2-stock-edit', async (p) => {
+  await toRota(p, 'Stock team'); await p.click('[data-act="edit"]'); await p.waitForSelector('table.days.editing');
+  const cells = p.locator('table.days.editing td button[data-k]');
+  for (const i of [0, 1, 2, 3, 4, 7, 8, 9]) await cells.nth(i).click();
+  await p.click('[data-act="save"]'); await p.waitForTimeout(400);
+}));
 all.push(...await run('unlock', desk, '5c-rota-built', async (p) => {
-  await toRota(p); await B(p).locator('#setup summary').click(); await B(p).locator('#generate').click(); await p.waitForTimeout(500);
+  await toRota(p); await edit(p); await B(p).locator('#setup summary').click(); await B(p).locator('#generate').click(); await p.waitForTimeout(500);
   await p.click('[data-act="save"]'); await p.waitForTimeout(400);
 }));
 all.push(...await run('unlock', desk, '5d-rota-typed', async (p) => {
-  await toRota(p); const c = B(p).locator('td.cell:not([draggable])').first(); await c.dblclick(); await B(p).locator('.typein input').fill('10-6'); await B(p).locator('.typein input').press('Enter'); await p.waitForTimeout(300);
+  await toRota(p); await edit(p); const c = B(p).locator('td.cell:not([draggable])').first(); await c.dblclick(); await B(p).locator('.typein input').fill('10-6'); await B(p).locator('.typein input').press('Enter'); await p.waitForTimeout(300);
 }));
 all.push(...await run('unlock', desk, '5e-upload-preview', async (p) => {
-  await toRota(p, process.env.UPLOAD_GROUP || 'Notting Hill'); await upload(p, file(), 'Master rota.xlsx'); await p.waitForSelector('dialog[open]');
+  await toRota(p, process.env.UPLOAD_GROUP || 'Notting Hill'); await edit(p); await upload(p, file(), 'Master rota.xlsx'); await p.waitForSelector('dialog[open]');
   if (process.env.UPLOAD_TAB) await p.selectOption('dialog select[name="t"]', process.env.UPLOAD_TAB);
   await p.click('dialog [type=submit]'); await p.waitForSelector('dialog[open] .namemap');
   if (process.env.DUMP) console.log(await p.evaluate(() => document.querySelector('dialog[open]').innerText));
 }));
 all.push(...await run('unlock', desk, '5f-uploaded', async (p) => {
-  await toRota(p, process.env.UPLOAD_GROUP || 'Notting Hill'); await upload(p, file(), 'Master rota.xlsx'); await p.waitForSelector('dialog[open]');
+  await toRota(p, process.env.UPLOAD_GROUP || 'Notting Hill'); await edit(p); await upload(p, file(), 'Master rota.xlsx'); await p.waitForSelector('dialog[open]');
   if (process.env.UPLOAD_TAB) await p.selectOption('dialog select[name="t"]', process.env.UPLOAD_TAB);
   await p.click('dialog [type=submit]'); await p.waitForSelector('dialog[open] .namemap');
   await p.click('dialog [type=submit]'); await p.waitForTimeout(600);
   await p.click('[data-act="save"]'); await p.waitForTimeout(500);
 }));
-all.push(...await run('unlock', desk, '5g-rota-staff', async (p) => { await toRota(p); await p.click('[data-act="publish"]'); await p.waitForTimeout(200); await p.click('[data-mode="staff"]'); await B(p).locator('#results').waitFor(); await p.waitForTimeout(400); }));
+all.push(...await run('unlock', desk, '5g-rota-published', async (p) => { await toRota(p); await p.click('[data-act="publish"]'); await p.waitForTimeout(400); }));
 all.push(...await run('unlock', desk, '5h-planner', (p) => toPlanner(p)));
 all.push(...await run('unlock', desk, '5i-planner-typed', async (p) => {
   await toPlanner(p);
@@ -199,12 +227,19 @@ all.push(...await run('unlock', desk, '5i-planner-typed', async (p) => {
   if (!vals.includes('H') || !vals.includes('09:00-17:00')) throw new Error('planner lost cells: ' + vals.join(' '));
   if (process.env.DUMP) console.log('planner cells after round trip:', vals.length, vals.slice(0, 6).join(' '));
 }));
-all.push(...await run('unlock', desk, '5j-planner-staff', async (p) => {
-  await toPlanner(p); await p.click('[data-act="publish"]'); await p.waitForTimeout(200);
-  await p.click('[data-mode="staff"]'); await B(p).locator('#grid table.rota').first().waitFor(); await p.waitForTimeout(400);
+all.push(...await run('unlock', desk, '5j-planner-view', async (p) => {
+  await toPlanner(p); await p.click('[data-act="done"]'); await B(p).locator('#grid table.rota').first().waitFor(); await p.waitForTimeout(400);
+}));
+all.push(...await run('unlock', desk, '10-holiday', async (p) => { await unlock(p); await p.click('[data-tab="holiday"]'); await p.waitForSelector('table.hol'); }));
+all.push(...await run('unlock', desk, '10b-holiday-add', async (p) => {
+  await unlock(p); await p.click('[data-tab="holiday"]'); await p.waitForSelector('table.hol');
+  await p.locator('table.hol td button[data-new]').nth(40).click(); await p.waitForSelector('dialog[open]');
+  await p.locator('dialog input[name="b"]').fill(month + '-12'); await p.locator('dialog input[name="b"]').dispatchEvent('change');
+  await p.click('dialog [type=submit]'); await p.waitForTimeout(500);
 }));
 all.push(...await run('unlock', phone, '6-phone-people', unlock));
 all.push(...await run('unlock', phone, '7-phone-profile', async (p) => { await unlock(p); await p.click('text=Dani Okoro'); await p.waitForSelector('#p-rota table, #p-rota p'); }));
 all.push(...await run('unlock', phone, '8-phone-rota', (p) => toRota(p)));
+all.push(...await run('unlock', phone, '11-phone-holiday', async (p) => { await unlock(p); await p.click('[data-tab="holiday"]'); await p.waitForSelector('table.hol'); }));
 all.push(...await run('unlock', desk, '9-name-opens-profile', async (p) => { await toRota(p); await B(p).locator('a.plink').first().click(); await p.waitForSelector('.head'); }));
 console.log(all.length ? 'ERRORS:\n' + all.join('\n') : 'no page errors');

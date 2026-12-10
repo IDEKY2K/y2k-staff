@@ -13,7 +13,7 @@
   var TABS = [
     { id: 'people', label: 'People' },
     { id: 'rota', label: 'Rota' },
-    { id: 'holiday', label: 'Holiday', phase: 3 },
+    { id: 'holiday', label: 'Holiday' },
     { id: 'clock', label: 'Clock in', phase: 5 },
     { id: 'timesheets', label: 'Timesheets', phase: 5 },
     { id: 'payroll', label: 'Payroll', phase: 6 },
@@ -218,7 +218,7 @@
       var groupName = function (id) { var g = state.groups.filter(function (x) { return x.id === id; })[0]; return g ? g.name : ''; };
       var list = r.shifts || [];
       // their rota: a team they're on, else the shop they're based at
-      var home = state.groups.filter(function (g) { return g.kind === 'team' && (g.member_ids || []).indexOf(e.id) >= 0; })[0] ||
+      var home = state.groups.filter(function (g) { return g.kind === 'team' && g.rota_mode !== 'none' && (g.member_ids || []).indexOf(e.id) >= 0; })[0] ||
         state.groups.filter(function (g) { var st = state.stores.filter(function (x) { return x.id === g.store_id; })[0]; return g.kind === 'shop' && st && st.name === e.location; })[0];
       var open = home ? '<a class="btn small" href="#rota?group=' + esc(home.id) + '&month=' + today.slice(0, 7) + '">Open ' + esc(home.name) + ' rota</a>' : '';
       if (!list.length) { box.innerHTML = 'No shifts in the last week or the next five.' + (open ? '<p>' + open + '</p>' : ''); return; }
