@@ -46,6 +46,8 @@ const store = (n) => stores.find((s) => s.name === n).id;
 // Rotas: one per shop, plus made-up teams.
 const groups = stores.filter((x) => x.kind === 'store').map((x, i) => ({ id: id(950 + i), name: x.name, kind: 'shop', store_id: x.id, member_ids: [], sort: i }))
   .concat([{ id: id(990), name: 'Stock team', kind: 'team', store_id: store('Cricklewood'), member_ids: [id(1), id(2)], sort: 101 }]);
+// Optional local, uncommitted groups list to go with PEOPLE_JSON.
+if (process.env.GROUPS_JSON) { const keep = groups.filter((g) => g.kind === 'shop'); groups.length = 0; groups.push(...keep, ...JSON.parse(fs.readFileSync(process.env.GROUPS_JSON, 'utf8'))); }
 const gid = (n) => groups.find((g) => g.name === n).id;
 const firstMonday = (s) => { let d = s; while (new Date(d + 'T00:00:00Z').getUTCDay() !== 1) d = addD(d, 1); return d; };
 const nextMonthStart = (m) => { const [y, mo] = m.split('-').map(Number); return mo === 12 ? `${y + 1}-01-01` : `${y}-${pad(mo + 1)}-01`; };
@@ -120,6 +122,7 @@ async function run(mode, viewport, name, steps) {
       if (!p) { p = { id: id(8000 + n++), group_id: b.group_id, status: 'draft' }; periods.push(p); }
       Object.assign(p, { start_date: b.start_date, end_date: b.end_date });
       if (b.setup) setups[b.group_id] = b.setup;
+      if (process.env.SAVE_JSON) fs.writeFileSync(process.env.SAVE_JSON, JSON.stringify(b));
       if (process.env.DUMP) console.log('rota_save', b.shifts.length, 'shifts', b.start_date, b.end_date, JSON.stringify(b.shifts[0]), 'planner:', JSON.stringify(b.setup && b.setup.planner), 'tool:', b.setup && b.setup.tool);
       return ok({ period: p, saved: b.shifts.length });
     }
