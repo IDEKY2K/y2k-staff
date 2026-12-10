@@ -11,6 +11,7 @@
 
   // Tabs in build order. "phase" marks the ones still to come.
   var TABS = [
+    { id: 'me', label: 'My page' },
     { id: 'people', label: 'People' },
     { id: 'rota', label: 'Rota' },
     { id: 'holiday', label: 'Holiday' },
@@ -21,7 +22,7 @@
   ];
 
   var $ = function (id) { return document.getElementById(id); };
-  var state = { employees: [], byId: {}, stores: [], groups: [], loaded: {} };
+  var state = { employees: [], byId: {}, stores: [], groups: [], me_id: null, loaded: {} };
 
   function esc(s) {
     return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
@@ -111,7 +112,7 @@
   function lockNow(silent) {
     var had = token();
     setToken('');
-    state = { employees: [], byId: {}, stores: [], groups: [], loaded: state.loaded };
+    state = { employees: [], byId: {}, stores: [], groups: [], me_id: null, loaded: state.loaded };
     $('view').innerHTML = ''; closePanel();
     if (had && !silent) api('lock').catch(function () {});
     api('status').then(function (s) { showGate(s.lock_set ? 'unlock' : 'setup'); })
@@ -218,8 +219,7 @@
       var groupName = function (id) { var g = state.groups.filter(function (x) { return x.id === id; })[0]; return g ? g.name : ''; };
       var list = r.shifts || [];
       // their rota: a team they're on, else the shop they're based at
-      var home = state.groups.filter(function (g) { return g.kind === 'team' && g.rota_mode !== 'none' && (g.member_ids || []).indexOf(e.id) >= 0; })[0] ||
-        state.groups.filter(function (g) { var st = state.stores.filter(function (x) { return x.id === g.store_id; })[0]; return g.kind === 'shop' && st && st.name === e.location; })[0];
+      var home = rotaGroupsFor(e)[0];
       var open = home ? '<a class="btn small" href="#rota?group=' + esc(home.id) + '&month=' + today.slice(0, 7) + '">Open ' + esc(home.name) + ' rota</a>' : '';
       if (!list.length) { box.innerHTML = 'No shifts in the last week or the next five.' + (open ? '<p>' + open + '</p>' : ''); return; }
       box.className = '';
@@ -233,6 +233,72 @@
     }).catch(function () { var box = $('p-rota'); if (box) box.textContent = 'Couldn’t load the rota.'; });
   }
   function toMin(t) { var x = String(t).split(':'); return +x[0] * 60 + +x[1]; }
+
+  /* ---------- shared by Rota, Holiday and My page ---------- */
+  // Shop rotas list shop-floor roles only (store manager, assistant manager, supervisor, sales assistant,
+  // and floor manager, the Brick Lane equivalent of store manager). Senior and head-office roles never do.
+  var SHOP_ROLE = /\b(store manager|assistant (store )?manager|floor manager|supervisor|sales assistant)\b/i;
+  var NOT_SHOP = /\b(senior|head|area|regional)\b/i;
+  function shopRole(p) { var t = (p && p.job_title) || ''; return SHOP_ROLE.test(t) && !NOT_SHOP.test(t); }
+  function storeName(id) { var st = state.stores.filter(function (x) { return x.id === id; })[0]; return st ? st.name : ''; }
+  // The rotas a person is on: a team with a rota that lists them, then the shops they work at.
+  function rotaGroupsFor(p) {
+    if (!p) return [];
+    var teams = state.groups.filter(function (g) { return g.kind === 'team' && g.rota_mode !== 'none' && (g.member_ids || []).indexOf(p.id) >= 0; });
+    var shops = !shopRole(p) ? [] : state.groups.filter(function (g) {
+      var n = storeName(g.store_id); return g.kind === 'shop' && g.rota_mode !== 'none' && (p.location === n || (p.additional_locations || []).indexOf(n) >= 0);
+    }).sort(function (a, b) { return (storeName(b.store_id) === p.location) - (storeName(a.store_id) === p.location); });
+    return teams.concat(shops);
+  }
+
+  var MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'], DAY3 = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  function niceDay(str) { var d = new Date(str + 'T00:00:00Z'); return DAY3[d.getUTCDay()] + ' ' + d.getUTCDate() + ' ' + MON[d.getUTCMonth()]; }
+  function niceRange(a, b) { return !b ? niceDay(a) + ' onwards' : a === b ? niceDay(a) : niceDay(a) + ' to ' + niceDay(b); }
+  function days1(x) { var n = Math.round(Number(x || 0) * 10) / 10; return n + (n === 1 ? ' day' : ' days'); }
+
+  function dialog(html, onReady) {
+    var d = document.createElement('dialog'); d.className = 'dlg'; d.innerHTML = html;
+    document.body.appendChild(d);
+    d.addEventListener('close', function () { d.remove(); });
+    d.addEventListener('click', function (e) { if (e.target === d) d.close(); });
+    d.showModal(); if (onReady) onReady(d);
+    return d;
+  }
+
+  // One waiting holiday request, with what a manager needs to decide and Approve / Decline buttons
+  // (data-decide="<id>:1" or ":0"). r comes from the server with allowance, used and shift_days.
+  // alsoOff: names of others in the same team or shop who are off (or have asked) on any of those days.
+  function requestHtml(r, alsoOff, where) {
+    var p = state.byId[r.employee_id], y = r.start_date.slice(0, 4), facts = [];
+    if (r.allowance == null) facts.push('<span>No allowance set for ' + y + '</span>');
+    else {
+      var left = Math.round((r.allowance - r.used - Number(r.days || 0)) * 10) / 10;
+      facts.push(left < 0 ? '<span class="bad">' + days1(-left) + ' over their ' + y + ' allowance</span>' : '<span>Leaves ' + days1(left) + ' of ' + r.allowance + '</span>');
+    }
+    facts.push(r.shift_days ? '<span class="bad">On a rota ' + (r.shift_days === 1 ? 'that day' : 'for ' + r.shift_days + ' of those days') + '</span>' : '<span>Not on a rota those days</span>');
+    facts.push(alsoOff && alsoOff.length ? '<span class="bad">Also off: ' + esc(alsoOff.join(', ')) + '</span>' : '<span>Nobody else in ' + esc(where || 'the team') + ' is off</span>');
+    return '<div class="req" data-req="' + esc(r.id) + '">' + avatar(p) +
+      '<div class="req-main"><div><b>' + (p ? personLink(p) : 'Someone') + '</b> <span class="muted">asked for</span> <b>' + esc(niceRange(r.start_date, r.end_date)) + '</b> <span class="chip">' + esc(days1(r.days)) + '</span></div>' +
+      (r.note ? '<div class="req-note">“' + esc(r.note) + '”</div>' : '') +
+      '<div class="req-facts">' + facts.join('') + '</div></div>' +
+      '<div class="req-acts"><button class="btn small" type="button" data-decide="' + esc(r.id) + ':0">Decline</button>' +
+      '<button class="btn small primary" type="button" data-decide="' + esc(r.id) + ':1">Approve</button></div></div>';
+  }
+  // Wires the Approve / Decline buttons inside el; then(r, approved) runs after each decision.
+  function onDecide(el, then) {
+    el.addEventListener('click', function (e) {
+      var b = e.target.closest('[data-decide]'); if (!b) return;
+      var x = b.getAttribute('data-decide').split(':'), ok = x[1] === '1';
+      Array.prototype.forEach.call(b.parentNode.querySelectorAll('button'), function (z) { z.disabled = true; });
+      api('holiday_decide', { id: x[0], approve: ok }).then(function (r) {
+        toast(ok ? 'Holiday approved' : 'Request declined');
+        then(r.holiday, ok);
+      }).catch(function (err) {
+        Array.prototype.forEach.call(b.parentNode.querySelectorAll('button'), function (z) { z.disabled = false; });
+        toast(err.message);
+      });
+    });
+  }
   document.addEventListener('click', function (e) {
     var a = e.target.closest && e.target.closest('#panel a[href^="#rota"]');
     if (a) closePanel();
@@ -265,7 +331,7 @@
 
   function route() {
     if ($('app').hidden) return;
-    var id = (location.hash || '#people').slice(1).split('?')[0];
+    var id = (location.hash || '#me').slice(1).split('?')[0];
     var tab = TABS.filter(function (t) { return t.id === id; })[0] || TABS[0];
     paintTabs(tab.id);
     var view = $('view');
@@ -295,6 +361,7 @@
       state.byId = {}; state.employees.forEach(function (p) { state.byId[p.id] = p; });
       state.stores = r.stores || [];
       state.groups = r.groups || [];
+      state.me_id = r.me_id || null;
       route();
     }).catch(function (err) {
       if (err.status !== 401) $('view').innerHTML = '<p class="err">' + esc(err.message) + '</p>';
@@ -305,6 +372,8 @@
     tabs: {},
     api: api, esc: esc, toast: toast, name: name, avatar: avatar, fmtDate: fmtDate,
     showPerson: showPerson, state: function () { return state; },
+    shopRole: shopRole, rotaGroupsFor: rotaGroupsFor, niceDay: niceDay, niceRange: niceRange, days1: days1,
+    dialog: dialog, requestHtml: requestHtml, onDecide: onDecide,
     setStores: function (s) { state.stores = s; },
     soon: function (tab) {
       return '<div class="card soon"><span class="eyebrow">Phase ' + tab.phase + '</span><h2>' + esc(tab.label) +

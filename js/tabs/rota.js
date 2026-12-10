@@ -29,11 +29,8 @@
   function daysMode() { var g = group(); return !!g && g.rota_mode === 'days'; }
   function person(id) { return Y.state().byId[id]; }
   function storeName(id) { var st = Y.state().stores.filter(function (x) { return x.id === id; })[0]; return st ? st.name : ''; }
-  // Shop rotas list shop-floor roles only (store manager, assistant manager, supervisor, sales assistant,
-  // and floor manager, the Brick Lane equivalent of store manager). Head-office roles never appear.
-  var SHOP_ROLE = /\b(store manager|assistant (store )?manager|floor manager|supervisor|sales assistant)\b/i;
-  var NOT_SHOP = /\b(senior|head|area|regional)\b/i;
-  function shopRole(p) { var t = p.job_title || ''; return SHOP_ROLE.test(t) && !NOT_SHOP.test(t); }
+  // Shop rotas list shop-floor roles only (Y.shopRole: no senior or head-office roles).
+  var shopRole = Y.shopRole;
   function membersOf(g) {
     var all = Y.state().employees.filter(function (p) { return p.active !== false && p.role_status !== 'Hiring' && p.full_name; });
     var list = g.kind === 'team'
@@ -124,11 +121,12 @@
       '<select id="r-group" aria-label="Rota"><optgroup label="Shops">' + gs.filter(function (g) { return g.kind === 'shop'; }).map(opt).join('') +
       '</optgroup><optgroup label="Head office">' + gs.filter(function (g) { return g.kind === 'team'; }).map(opt).join('') + '</optgroup></select>' +
       '<div class="monthnav"><button class="btn small ghost" id="r-prev" type="button" aria-label="Previous month">‹</button><b id="r-month"></b><button class="btn small ghost" id="r-next" type="button" aria-label="Next month">›</button></div>' +
-      '</div><div id="rota-tools" class="actions rota-tools"></div><div id="rota-body"></div>';
+      '</div><div id="rota-tools" class="actions rota-tools"></div><div id="rota-reqs"></div><div id="rota-body"></div>';
     view.querySelector('#r-group').onchange = function (e) { if (leave()) { s.groupId = e.target.value; s.mode = 'view'; load(); } else e.target.value = s.groupId; };
     view.querySelector('#r-prev').onclick = function () { if (leave()) { s.month = shiftMonth(s.month, -1); s.mode = 'view'; load(); } };
     view.querySelector('#r-next').onclick = function () { if (leave()) { s.month = shiftMonth(s.month, 1); s.mode = 'view'; load(); } };
     view.querySelector('#rota-tools').onclick = onTool;
+    Y.onDecide(view.querySelector('#rota-reqs'), decided);
     load();
   }
   function leave() { return !s.dirty || window.confirm('This rota has changes that aren’t saved. Leave without saving?'); }
@@ -138,6 +136,7 @@
     view.querySelector('#r-month').textContent = monthLabel(s.month);
     tools();
     view.querySelector('#rota-body').innerHTML = '<div class="loading">Loading…</div>';
+    view.querySelector('#rota-reqs').innerHTML = '';
     var want = s.groupId + s.month;
     Y.api('rota_get', { group_id: s.groupId, month: s.month }).then(function (r) {
       if (want !== s.groupId + s.month) return;
@@ -147,7 +146,7 @@
 
   function mount() {
     s.dirty = false; s.saving = false; frame = null;
-    tools();
+    tools(); reqPaint();
     var body = view.querySelector('#rota-body');
     if (daysMode()) { dayStart(); return; }
     body.innerHTML = '<iframe class="builder" title="Rota" src="/rota/' + tool() + '.html"></iframe>';
@@ -211,6 +210,33 @@
     }
   }
 
+  /* ---------- holiday requests waiting on this rota ----------
+   * Shown above the rota while reading or building it, so a manager can see the cover before deciding. */
+  function reqPaint() {
+    var el = view && view.querySelector('#rota-reqs'); if (!el) return;
+    var d = s.data, mem = d ? membersOf(group()) : [], ids = {};
+    mem.forEach(function (m) { ids[m.id] = m; });
+    var list = d ? (d.requests || []).filter(function (r) { return ids[r.employee_id]; }) : [];
+    if (!list.length) { el.innerHTML = ''; return; }
+    el.innerHTML = '<section class="card reqs"><h2>Holiday requests <span class="chip warn">' + list.length + '</span></h2>' + list.map(function (r) {
+      var off = {};
+      (d.holidays || []).concat(d.requests || []).forEach(function (h) {
+        if (h.id !== r.id && h.employee_id !== r.employee_id && ids[h.employee_id] && h.start_date <= r.end_date && h.end_date >= r.start_date) off[h.employee_id] = 1;
+      });
+      return Y.requestHtml(r, mem.filter(function (m) { return off[m.id]; }).map(function (m) { return m.name; }), group().name);
+    }).join('') + '</section>';
+  }
+  function decided(h, ok) {
+    var d = s.data; if (!d) return;
+    d.requests = (d.requests || []).filter(function (r) { return r.id !== h.id; });
+    if (ok) d.holidays = (d.holidays || []).concat([h]);
+    reqPaint();
+    if (!ok) { if (daysMode()) dayPaint(); return; }
+    if (daysMode()) dayPaint();
+    else if (!s.dirty) mount();
+    else Y.toast('Approved. Save the rota and it will show on it.');
+  }
+
   /* ---------- days-only rota (stock team) ----------
    * Mark who's in each day. Each day in saves as the usual day (setup.day, default 9:00 to 5:30
    * with a 30 minute unpaid break), so timesheets and payroll can count hours later. */
@@ -226,6 +252,7 @@
   function dayPaint() {
     var d = s.data, p = d.period, mem = membersOf(group()), edit = s.mode === 'edit', u = usualDay();
     var off = {}; timeOff(mem).forEach(function (x) { days(x.start_date, x.end_date).forEach(function (dt) { off[x.employee_id + '|' + dt] = off[x.employee_id + '|' + dt] || x.kind; }); });
+    var asked = {}; (d.requests || []).forEach(function (r) { days(r.start_date, r.end_date).forEach(function (dt) { asked[r.employee_id + '|' + dt] = 1; }); });
     var all = days(p.start_date, p.end_date), html = '';
     var paid = (mins(u.end) - mins(u.start) - u.brk) / 60;
     html += '<p class="muted small daynote">' + (edit ? 'Tap a day to mark someone in or off. ' : '') + 'A day in counts as ' + shortTime(u.start) + ' to ' + shortTime(u.end) + ' (' + paid + ' paid hours). Holidays and sick days come from the Holiday tab.</p>';
@@ -244,6 +271,7 @@
             n++; cls += ' in';
             inner = sh.start_time === u.start && sh.end_time === u.end ? 'In' : shortTime(sh.start_time) + '–' + shortTime(sh.end_time);
           }
+          if (!o && asked[k]) { cls += ' asked'; if (!sh) inner = 'Asked'; }
           return '<td class="' + cls + '">' + (edit && !o ? '<button type="button" data-k="' + Y.esc(k) + '" aria-label="' + Y.esc(m.name + ' ' + niceDate(dt)) + '">' + (inner ? '<span>' + inner + '</span>' : '') + '</button>' : (inner ? '<span>' + inner + '</span>' : '')) + '</td>';
         }).join('') + '<td class="tot">' + (n || '') + '</td></tr>';
       });

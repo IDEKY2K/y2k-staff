@@ -1,6 +1,6 @@
 /* Holiday tab (phase 3). Holidays and sick days for everyone, one month at a time, with each
- * person's days used and left for the year (1 Jan to 31 Dec). Sameer enters them for now; phase 4
- * adds requests from staff. Rotas show these automatically, so nobody types H into a rota. */
+ * person's days used and left for the year (1 Jan to 31 Dec). Requests people send from My page wait
+ * at the top (and as ? on the grid) for Approve or Decline. Rotas show approved holidays automatically. */
 (function () {
   'use strict';
   var Y = window.Y2K;
@@ -23,8 +23,6 @@
   function num(x) { return Math.round(x * 10) / 10; }
 
   /* ---------- people, grouped the way the company runs ---------- */
-  var SHOP_ROLE = /\b(store manager|assistant (store )?manager|floor manager|supervisor|sales assistant)\b/i;
-  var NOT_SHOP = /\b(senior|head|area|regional)\b/i;
   function sections() {
     var st = Y.state(), people = st.employees.filter(function (p) { return p.active !== false && p.role_status !== 'Hiring' && p.full_name; });
     var placed = {}, out = [];
@@ -37,7 +35,7 @@
     });
     var shopList = shops.map(function (g) {
       var n = storeName(g.store_id);
-      var list = people.filter(function (p) { var t = p.job_title || ''; return !placed[p.id] && p.location === n && SHOP_ROLE.test(t) && !NOT_SHOP.test(t); })
+      var list = people.filter(function (p) { return !placed[p.id] && p.location === n && Y.shopRole(p); })
         .sort(function (a, b) { return Y.name(a).localeCompare(Y.name(b), 'en-GB'); });
       list.forEach(function (p) { placed[p.id] = 1; });
       return { id: g.id, name: g.name, people: list };
@@ -57,7 +55,7 @@
     Y.api('holidays_get', { year: y }).then(function (r) { s.data[y] = r; if (year() === y) paint(); })
       .catch(function (e) { view.querySelector('#h-body').innerHTML = '<p class="err">' + Y.esc(e.message) + '</p>'; });
   }
-  function D() { return s.data[year()] || { holidays: [], sickness: [], allowances: [] }; }
+  function D() { return s.data[year()] || { holidays: [], sickness: [], allowances: [], pending: [] }; }
   // holiday days used in the year: each booking's days, split by how many of its weekdays fall in the year
   function usedIn(pid, y) {
     var a = y + '-01-01', b = y + '-12-31';
@@ -95,6 +93,7 @@
     view.querySelector('#h-add').onclick = function () { holidayForm({}); };
     view.querySelector('#h-sick').onclick = function () { sickForm({}); };
     view.querySelector('#h-body').onclick = onGrid;
+    Y.onDecide(view.querySelector('#h-body'), function () { load(true); });
     load();
   }
 
@@ -104,12 +103,17 @@
     var mark = {};
     d.holidays.forEach(function (h) { for (var x = h.start_date; x <= h.end_date; x = addDays(x, 1)) if (x.slice(0, 7) === s.month) mark[h.employee_id + '|' + x] = { kind: 'hol', id: h.id }; });
     d.sickness.forEach(function (k) { var e = k.end_date || (t > dates[dates.length - 1] ? dates[dates.length - 1] : t); for (var x = k.start_date; x <= e; x = addDays(x, 1)) if (x.slice(0, 7) === s.month) mark[k.employee_id + '|' + x] = { kind: 'sick', id: k.id }; });
-    var secs = sections().filter(function (x) { return !s.filter || x.id === s.filter; });
+    (d.pending || []).forEach(function (h) { for (var x = h.start_date; x <= h.end_date; x = addDays(x, 1)) if (x.slice(0, 7) === s.month && !mark[h.employee_id + '|' + x]) mark[h.employee_id + '|' + x] = { kind: 'ask', id: h.id }; });
+    var all = sections(), secs = all.filter(function (x) { return !s.filter || x.id === s.filter; });
     var head = '<tr><th class="nm">Name</th>' + dates.map(function (x) {
       var w = d0(x).getUTCDay();
       return '<th class="' + (w % 6 === 0 ? 'we' : '') + (x === t ? ' now' : '') + '">' + DOW1[w] + '<small>' + +x.slice(8) + '</small></th>';
     }).join('') + '<th class="sum" title="Holiday days used in ' + y + '">Used</th><th class="sum" title="Holiday days left in ' + y + '">Left</th><th class="sum" title="Sick days in ' + y + '">Sick</th></tr>';
-    var html = '<p class="muted small daynote">Tap a day to add a holiday, or tap a booked day to change it. Used and left count the whole of ' + y + ' (1 Jan to 31 Dec).</p>' +
+    var shown = {}; secs.forEach(function (x) { x.people.forEach(function (p) { shown[p.id] = 1; }); });
+    var reqs = (d.pending || []).filter(function (r) { return shown[r.employee_id]; });
+    var html = (reqs.length ? '<section class="card reqs"><h2>Holiday requests <span class="chip warn">' + reqs.length + '</span></h2>' +
+      reqs.map(function (r) { var sec = sectionOf(all, r.employee_id); return Y.requestHtml(r, alsoOff(sec, r), sec && sec.name); }).join('') + '</section>' : '') +
+      '<p class="muted small daynote">Tap a day to add a holiday, or tap a booked day to change it. Used and left count the whole of ' + y + ' (1 Jan to 31 Dec).</p>' +
       '<div class="scroll hgrid"><table class="hol"><thead>' + head + '</thead>';
     secs.forEach(function (sec) {
       html += '<tbody><tr class="sec"><th colspan="' + (dates.length + 4) + '">' + Y.esc(sec.name) + '</th></tr>';
@@ -117,7 +121,7 @@
         var used = usedIn(p.id, y), al = allowance(p.id), sick = sickIn(p.id, y);
         html += '<tr><td class="nm"><button class="link" type="button" data-person="' + Y.esc(p.id) + '">' + Y.esc(Y.name(p)) + '</button></td>' + dates.map(function (x) {
           var m = mark[p.id + '|' + x], w = d0(x).getUTCDay(), cls = (w % 6 === 0 ? 'we' : '') + (x === t ? ' now' : '');
-          if (m) return '<td class="' + cls + ' ' + m.kind + '"><button type="button" data-open="' + m.kind + ':' + Y.esc(m.id) + '" aria-label="' + (m.kind === 'hol' ? 'Holiday' : 'Sick') + ', ' + Y.esc(Y.name(p) + ' ' + nice(x)) + '">' + (m.kind === 'hol' ? 'H' : 'S') + '</button></td>';
+          if (m) return '<td class="' + cls + ' ' + m.kind + '"><button type="button" data-open="' + m.kind + ':' + Y.esc(m.id) + '" aria-label="' + ({ hol: 'Holiday', sick: 'Sick', ask: 'Holiday asked for' })[m.kind] + ', ' + Y.esc(Y.name(p) + ' ' + nice(x)) + '">' + ({ hol: 'H', sick: 'S', ask: '?' })[m.kind] + '</button></td>';
           return '<td class="' + cls + '"><button type="button" data-new="' + Y.esc(p.id) + '|' + x + '" aria-label="Add holiday for ' + Y.esc(Y.name(p) + ' on ' + nice(x)) + '"></button></td>';
         }).join('') +
           '<td class="sum">' + (used ? num(used) : '–') + '</td>' +
@@ -126,8 +130,27 @@
       });
       html += '</tbody>';
     });
-    html += '</table></div><p class="muted small legend-line"><span class="key hol">H</span> holiday <span class="key sick">S</span> sick</p>';
+    html += '</table></div><p class="muted small legend-line"><span class="key hol">H</span> holiday <span class="key ask">?</span> asked for <span class="key sick">S</span> sick</p>';
     view.querySelector('#h-body').innerHTML = html;
+  }
+
+  function sectionOf(all, pid) { return all.filter(function (x) { return x.people.some(function (p) { return p.id === pid; }); })[0]; }
+  // Others in the same shop or team who are off, or have asked to be, on any of the requested days.
+  function alsoOff(sec, r) {
+    if (!sec) return [];
+    var d = D(), ids = {};
+    d.holidays.concat(d.pending || []).forEach(function (h) {
+      if (h.id !== r.id && h.employee_id !== r.employee_id && h.start_date <= r.end_date && h.end_date >= r.start_date) ids[h.employee_id] = 1;
+    });
+    return sec.people.filter(function (p) { return ids[p.id]; }).map(Y.name);
+  }
+  function decideForm(r) {
+    var all = sections(), sec = sectionOf(all, r.employee_id);
+    Y.dialog('<h2>Holiday request</h2>' + Y.requestHtml(r, alsoOff(sec, r), sec && sec.name) +
+      '<div class="actions"><button class="btn" type="button" data-x="close">Close</button></div>', function (dl) {
+      dl.querySelector('[data-x="close"]').onclick = function () { dl.close(); };
+      Y.onDecide(dl, function () { dl.close(); load(true); });
+    });
   }
 
   function onGrid(e) {
@@ -135,21 +158,15 @@
     if (b.hasAttribute('data-new')) { var x = b.getAttribute('data-new').split('|'); holidayForm({ employee_id: x[0], start_date: x[1], end_date: x[1] }); }
     if (b.hasAttribute('data-open')) {
       var o = b.getAttribute('data-open').split(':'), d = D();
-      if (o[0] === 'hol') holidayForm(d.holidays.filter(function (h) { return h.id === o[1]; })[0] || {});
+      if (o[0] === 'ask') { var r = (d.pending || []).filter(function (h) { return h.id === o[1]; })[0]; if (r) decideForm(r); }
+      else if (o[0] === 'hol') holidayForm(d.holidays.filter(function (h) { return h.id === o[1]; })[0] || {});
       else sickForm(d.sickness.filter(function (k) { return k.id === o[1]; })[0] || {});
     }
     if (b.hasAttribute('data-allow')) allowanceForm(b.getAttribute('data-allow'));
   }
 
   /* ---------- forms ---------- */
-  function dialog(html, onReady) {
-    var d = document.createElement('dialog'); d.className = 'dlg'; d.innerHTML = html;
-    document.body.appendChild(d);
-    d.addEventListener('close', function () { d.remove(); });
-    d.addEventListener('click', function (e) { if (e.target === d) d.close(); });
-    d.showModal(); if (onReady) onReady(d);
-    return d;
-  }
+  var dialog = Y.dialog;
   function peopleOptions(sel) {
     var list = Y.state().employees.filter(function (p) { return p.active !== false && p.role_status !== 'Hiring' && p.full_name; })
       .sort(function (a, b) { return Y.name(a).localeCompare(Y.name(b), 'en-GB'); });

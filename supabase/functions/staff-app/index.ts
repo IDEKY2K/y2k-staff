@@ -176,7 +176,12 @@ async function bootstrap() {
   if (emps.error) throw emps.error;
   if (stores.error) throw stores.error;
   if (groups.error) throw groups.error;
-  return { employees: await signPhotos(emps.data || []), stores: stores.data || [], groups: groups.data || [] };
+  const first = (e: any) => String(e.preferred_name || e.full_name || "").trim().split(/\s+/)[0].toLowerCase();
+  const me = (emps.data || []).filter((e: any) => e.active !== false && first(e) === ADMIN_LABEL.toLowerCase());
+  return {
+    employees: await signPhotos(emps.data || []), stores: stores.data || [], groups: groups.data || [],
+    me_id: me.length === 1 ? me[0].id : null,
+  };
 }
 
 async function getOne(id: string) {
@@ -251,13 +256,14 @@ async function periodFor(group_id: string, month: string) {
 async function rotaGet(body: any) {
   const g = await groupOf(String(body.group_id || ""));
   const period = await periodFor(g.id, String(body.month || ""));
-  const [shifts, setup, off] = await Promise.all([
+  const [shifts, setup, off, requests] = await Promise.all([
     db.from("rota_shifts").select(SHIFT_COLS).eq("group_id", g.id).gte("shift_date", period.start_date).lte("shift_date", period.end_date).order("shift_date").limit(5000),
     db.from("rota_groups").select("setup").eq("id", g.id).single(),
     timeOff(period.start_date, period.end_date),
+    pendingIn(period.start_date, period.end_date),
   ]);
   if (shifts.error) throw shifts.error;
-  return { group: g, period, shifts: shifts.data || [], setup: setup.data?.setup || null, ...off };
+  return { group: g, period, shifts: shifts.data || [], setup: setup.data?.setup || null, ...off, requests };
 }
 
 // Save the whole period: replaces this rota's shifts between the dates (and the old dates if they moved).
@@ -338,10 +344,64 @@ async function rotaPublish(body: any) {
 }
 
 /* ---------- holidays and sickness (phase 3) ----------
- * Entered by Sameer for now (phase 4 adds requests from staff). Holidays are approved bookings;
- * sickness keeps dates only (no medical details). Allowances are days per calendar year. */
+ * Sameer enters holidays directly (approved), or people ask from My page (requested) and a manager
+ * approves or declines. Sickness keeps dates only (no medical details). Allowances are days per year. */
 const HOL_COLS = "id,employee_id,start_date,end_date,days,status";
 const SICK_COLS = "id,employee_id,start_date,end_date,fit_note";
+const REQ_COLS = HOL_COLS + ",note,requested_at,decided_at";
+const ME_COLS = "id,full_name,preferred_name,pronouns,job_title,location,additional_locations,line_manager_ids,photo_path,work_email,start_date,working_pattern,active";
+
+function todayIso() { return new Date().toISOString().slice(0, 10); }
+function weekdays(a: string, b: string) {
+  let n = 0;
+  for (let d = a; d <= b; d = addDays(d, 1)) { const w = new Date(d + "T00:00:00Z").getUTCDay(); if (w && w < 6) n++; }
+  return n;
+}
+// Holiday days used in a year: each booking's days, split by how many of its weekdays fall in the year.
+function usedInYear(list: any[], year: number) {
+  const a = `${year}-01-01`, b = `${year}-12-31`;
+  const t = list.reduce((sum, h) => {
+    const from = h.start_date < a ? a : h.start_date, to = h.end_date > b ? b : h.end_date;
+    if (from > to) return sum;
+    const all = weekdays(h.start_date, h.end_date);
+    return sum + (all ? Number(h.days || 0) * weekdays(from, to) / all : Number(h.days || 0));
+  }, 0);
+  return Math.round(t * 10) / 10;
+}
+
+// Holiday requests waiting for a decision, with what a manager needs to decide: the person's
+// allowance and days already approved that year, and how many days they're already on a rota.
+async function pendingIn(from: string | null, to: string | null) {
+  let q = db.from("holiday_bookings").select(REQ_COLS).eq("status", "requested").order("start_date").limit(500);
+  if (from) q = q.gte("end_date", from);
+  if (to) q = q.lte("start_date", to);
+  const { data, error } = await q;
+  if (error) throw error;
+  const list = data || [];
+  if (!list.length) return [];
+  const ids = [...new Set(list.map((r: any) => r.employee_id))];
+  const years = [...new Set(list.map((r: any) => Number(r.start_date.slice(0, 4))))];
+  const lo = list.reduce((m: string, r: any) => (r.start_date < m ? r.start_date : m), list[0].start_date);
+  const hi = list.reduce((m: string, r: any) => (r.end_date > m ? r.end_date : m), list[0].end_date);
+  const [al, ap, sh] = await Promise.all([
+    db.from("holiday_allowances").select("employee_id,year,days").in("employee_id", ids).in("year", years),
+    db.from("holiday_bookings").select(HOL_COLS).eq("status", "approved").in("employee_id", ids)
+      .lte("start_date", `${Math.max(...years)}-12-31`).gte("end_date", `${Math.min(...years)}-01-01`).limit(5000),
+    db.from("rota_shifts").select("employee_id,shift_date").in("employee_id", ids).gte("shift_date", lo).lte("shift_date", hi).limit(10000),
+  ]);
+  if (al.error) throw al.error;
+  if (ap.error) throw ap.error;
+  if (sh.error) throw sh.error;
+  return list.map((r: any) => {
+    const y = Number(r.start_date.slice(0, 4));
+    const a = (al.data || []).find((x: any) => x.employee_id === r.employee_id && x.year === y);
+    const onRota = new Set((sh.data || []).filter((x: any) => x.employee_id === r.employee_id && x.shift_date >= r.start_date && x.shift_date <= r.end_date).map((x: any) => x.shift_date));
+    return {
+      ...r, allowance: a && a.days != null ? Number(a.days) : null,
+      used: usedInYear((ap.data || []).filter((x: any) => x.employee_id === r.employee_id), y), shift_days: onRota.size,
+    };
+  });
+}
 
 // Approved holidays and sickness that touch the dates, for showing on rotas.
 async function timeOff(from: string, to: string) {
@@ -363,7 +423,7 @@ async function holidaysGet(body: any) {
     db.from("holiday_allowances").select("employee_id,days").eq("year", year),
   ]);
   if (allow.error) throw allow.error;
-  return { year, ...off, allowances: allow.data || [] };
+  return { year, ...off, allowances: allow.data || [], pending: await pendingIn(addDays(todayIso(), -60), null) };
 }
 
 async function personExists(id: string) {
@@ -448,6 +508,79 @@ async function allowanceSave(body: any) {
   return { ok: true };
 }
 
+/* ---------- My page ----------
+ * What one person sees about themselves: details, holiday allowance, used and waiting, sick days,
+ * and their days on rotas that have been published (drafts stay hidden). Sameer previews it as
+ * anyone until logins arrive in phase 4, when it will only ever return the signed-in person. */
+async function meGet(body: any) {
+  const id = String(body.employee_id || "");
+  if (!UUID.test(id)) throw new Http(400, "Choose a person.");
+  const year = Number(body.year);
+  if (!Number.isInteger(year) || year < 2024 || year > 2100) throw new Http(400, "Bad year.");
+  const from = String(body.from || ""), to = String(body.to || "");
+  if (!DATE.test(from) || !DATE.test(to) || to < from || (Date.parse(to) - Date.parse(from)) / 864e5 > 62) throw new Http(400, "Bad dates.");
+  const { data: e, error } = await db.from("employees").select(ME_COLS).eq("id", id).maybeSingle();
+  if (error) throw error;
+  if (!e) throw new Http(404, "That person isn't in the directory.");
+  const lo = `${year}-01-01` < from ? `${year}-01-01` : from, hi = `${year}-12-31` > to ? `${year}-12-31` : to;
+  const [hol, sick, al, shifts, pubs] = await Promise.all([
+    db.from("holiday_bookings").select(REQ_COLS).eq("employee_id", id).neq("status", "cancelled").lte("start_date", hi).gte("end_date", lo).order("start_date").limit(500),
+    db.from("sickness_records").select(SICK_COLS).eq("employee_id", id).lte("start_date", hi).or(`end_date.is.null,end_date.gte.${lo}`).order("start_date").limit(500),
+    db.from("holiday_allowances").select("days").eq("employee_id", id).eq("year", year).maybeSingle(),
+    db.from("rota_shifts").select(SHIFT_COLS).eq("employee_id", id).gte("shift_date", from).lte("shift_date", to).order("shift_date").limit(400),
+    db.from("rota_group_periods").select("group_id,start_date,end_date").eq("status", "published").lte("start_date", to).gte("end_date", from).limit(500),
+  ]);
+  for (const r of [hol, sick, al, shifts, pubs]) if (r.error) throw r.error;
+  const published = pubs.data || [];
+  const visible = (shifts.data || []).filter((x: any) => published.some((p: any) => p.group_id === x.group_id && p.start_date <= x.shift_date && p.end_date >= x.shift_date));
+  const [emp] = await signPhotos([e]);
+  return {
+    employee: emp, year, allowance: al.data && al.data.days != null ? Number(al.data.days) : null,
+    holidays: hol.data || [], sickness: sick.data || [], shifts: visible, published,
+  };
+}
+
+// A holiday request: waits for a manager in the Holiday tab and on the rota.
+async function holidayRequest(body: any) {
+  const employee_id = String(body.employee_id || "");
+  await personExists(employee_id);
+  const { start_date, end_date } = dateRange(body);
+  if (start_date < todayIso()) throw new Http(400, "Holiday requests start from today onwards.");
+  const days = Number(body.days);
+  if (!(days > 0 && days <= 366) || Math.round(days * 2) !== days * 2) throw new Http(400, "Ask for at least half a day, in whole or half days.");
+  const note = String(body.note || "").trim().slice(0, 300) || null;
+  const { data: c } = await db.from("holiday_bookings").select("id").eq("employee_id", employee_id).in("status", ["approved", "requested"])
+    .lte("start_date", end_date).gte("end_date", start_date).limit(1);
+  if (c && c.length) throw new Http(409, "There's already holiday booked or asked for on some of those days.");
+  const { data, error } = await db.from("holiday_bookings").insert({
+    employee_id, start_date, end_date, days, note, status: "requested", requested_at: new Date().toISOString(), created_by: `${ADMIN_LABEL} (preview)`,
+  }).select(REQ_COLS).single();
+  if (error) throw error;
+  await audit("holiday requested", "holiday_bookings", data.id, ["start_date", "end_date", "days"]);
+  return { holiday: data };
+}
+
+async function holidayDecide(body: any) {
+  const id = String(body.id || "");
+  if (!UUID.test(id)) throw new Http(400, "Bad request.");
+  const approve = !!body.approve;
+  const { data: h } = await db.from("holiday_bookings").select(HOL_COLS).eq("id", id).maybeSingle();
+  if (!h) throw new Http(404, "That request doesn't exist any more.");
+  if (h.status !== "requested") throw new Http(409, "That request has already been dealt with.");
+  if (approve) {
+    const { data: c } = await db.from("holiday_bookings").select("id").eq("employee_id", h.employee_id).eq("status", "approved").neq("id", id)
+      .lte("start_date", h.end_date).gte("end_date", h.start_date).limit(1);
+    if (c && c.length) throw new Http(409, "They already have holiday booked on some of those days.");
+  }
+  const { data, error } = await db.from("holiday_bookings").update({
+    status: approve ? "approved" : "declined", decided_by: ADMIN_LABEL, decided_at: new Date().toISOString(),
+  }).eq("id", id).eq("status", "requested").select(REQ_COLS).maybeSingle();
+  if (error) throw error;
+  if (!data) throw new Http(409, "That request has already been dealt with.");
+  await audit(approve ? "holiday approved" : "holiday declined", "holiday_bookings", id, ["status"]);
+  return { holiday: data };
+}
+
 async function personRota(body: any) {
   const id = String(body.employee_id || ""), from = String(body.from || ""), to = String(body.to || "");
   if (!UUID.test(id) || !DATE.test(from) || !DATE.test(to)) throw new Http(400, "Bad request.");
@@ -486,6 +619,9 @@ Deno.serve(async (req) => {
         case "sick_save": out = await sickSave(body); break;
         case "sick_delete": out = await sickDelete(body); break;
         case "allowance_save": out = await allowanceSave(body); break;
+        case "me_get": out = await meGet(body); break;
+        case "holiday_request": out = await holidayRequest(body); break;
+        case "holiday_decide": out = await holidayDecide(body); break;
         case "lock": await db.from("staff_sessions").delete().eq("token_hash", tokenHash); out = { ok: true }; break;
         default: throw new Http(400, "Unknown action.");
       }
