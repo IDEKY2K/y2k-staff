@@ -9,7 +9,7 @@
   var Y = window.Y2K;
   var DOW = ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'];
   var MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
-  var s = { groupId: '', month: '', mode: 'manager', data: null, dirty: false, period: null };
+  var s = { groupId: '', month: '', mode: 'manager', data: null, dirty: false, saving: false, period: null };
   var view, frame, setupTimer = null;
 
   /* ---------- dates ---------- */
@@ -36,13 +36,15 @@
       : all.filter(function (p) { var n = storeName(g.store_id); return p.location === n || (p.additional_locations || []).indexOf(n) >= 0; });
     var firsts = {};
     list.forEach(function (p) { var f = first(p); firsts[f] = (firsts[f] || 0) + 1; });
-    return list.map(function (p) {
+    var out = list.map(function (p) {
       var f = first(p), sur = (p.full_name || '').trim().split(/\s+/).slice(-1)[0] || '';
       return {
         id: p.id, first: f, name: firsts[f] > 1 ? f + ' ' + sur.charAt(0) : f,
         pattern: p.working_pattern || '', manager: /manager|supervisor|lead|founder/i.test(p.job_title || '')
       };
-    }).sort(function (a, b) { return (b.manager - a.manager) || a.name.localeCompare(b.name, 'en-GB'); });
+    });
+    // Teams keep the order set for them (their member list); shops list managers first, then by name.
+    return g.kind === 'team' ? out : out.sort(function (a, b) { return (b.manager - a.manager) || a.name.localeCompare(b.name, 'en-GB'); });
   }
   function first(p) { return ((p.preferred_name || p.full_name || '').trim().split(/\s+/)[0]) || '?'; }
 
@@ -60,7 +62,9 @@
       return Y.api('rota_save', Object.assign({ group_id: s.groupId }, payload)).then(function (r) {
         s.data.period = r.period; s.data.shifts = payload.shifts;
         if (payload.setup !== undefined) { clearTimeout(setupTimer); s.data.setup = payload.setup; }
-        s.dirty = false; tools(); return r;
+        s.dirty = false; s.saving = false; tools(); return r;
+      }, function (e) {
+        s.saving = false; tools(); throw e;
       });
     },
     saveSetup: function (cfg) {
@@ -70,6 +74,7 @@
       setupTimer = setTimeout(function () { putSetup(gid, cfg); }, 1200);
     },
     showPerson: function (id) { Y.showPerson(id); },
+    toast: function (msg) { Y.toast(msg); },
     dirty: function (v) { s.dirty = v; tools(); },
     resize: function () { fit(); }
   };
@@ -134,7 +139,7 @@
 
   function mount() {
     Array.prototype.forEach.call(view.querySelectorAll('.seg [data-mode]'), function (b) { b.setAttribute('aria-pressed', String(b.getAttribute('data-mode') === s.mode)); });
-    s.dirty = false; tools();
+    s.dirty = false; s.saving = false; tools();
     var body = view.querySelector('#rota-body');
     body.innerHTML = '<iframe class="builder" title="Rota" src="/rota/' + tool() + '.html"></iframe>';
     frame = body.querySelector('iframe');
@@ -157,7 +162,8 @@
       '<button type="button" data-tool="planner" aria-pressed="' + (t === 'planner') + '" title="A free-form grid: type each shift yourself">Planner</button></div>';
     el.innerHTML = s.mode === 'manager'
       ? chip + when + '<button class="btn small" type="button" data-act="upload">Upload</button>' +
-        (p.id ? '<button class="btn small ' + (pub ? '' : 'primary') + '" type="button" data-act="publish"' + (s.dirty ? ' disabled title="Save first"' : '') + '>' + (pub ? 'Unpublish' : 'Publish') + '</button>' : '') + seg
+        '<button class="btn small' + (s.dirty ? ' primary' : '') + '" type="button" data-act="save"' + (s.dirty && !s.saving ? '' : ' disabled') + '>' + (s.saving ? 'Saving…' : s.dirty ? 'Save rota' : 'Saved') + '</button>' +
+        (p.id ? '<button class="btn small ' + (pub || s.dirty ? '' : 'primary') + '" type="button" data-act="publish"' + (s.dirty ? ' disabled title="Save first"' : '') + '>' + (pub ? 'Unpublish' : 'Publish') + '</button>' : '') + seg
       : '<span class="muted small">What staff see: the published rota, read-only.</span>' + when;
   }
 
@@ -166,6 +172,10 @@
     var b = e.target.closest('[data-act]'); if (!b) return;
     var act = b.getAttribute('data-act');
     if (act === 'upload') pickFile();
+    if (act === 'save') {
+      var W = frame && frame.contentWindow, T = W && (W.Y2KB || W.Y2KP);
+      if (T && T.save && T.save()) { s.saving = true; tools(); }
+    }
     if (act === 'publish') {
       var p = s.data.period; b.disabled = true;
       Y.api('rota_publish', { period_id: p.id, publish: p.status !== 'published' }).then(function (r) {

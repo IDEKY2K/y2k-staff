@@ -6,7 +6,7 @@
 const DAYS=["Mon","Tue","Wed","Thu","Fri","Sat","Sun"];
 const DAYFULL=["Monday","Tuesday","Wednesday","Thursday","Friday","Saturday","Sunday"];
 let LENGTHS=[8,6,4];
-const LENPAL=["#0F6E62","#2563A8","#C77A1B","#7A4FA3","#B5406B","#2E7D46","#946A00"];
+const LENPAL=["#5B3FD6","#2563A8","#C77A1B","#0F8A7A","#B5406B","#2E7D46","#946A00"];   // first colour = the staff app's accent
 function lenColor(len){const i=LENGTHS.indexOf(len);return LENPAL[(i<0?0:i)%LENPAL.length];}
 function setLengths(arr){
   arr=[...new Set(arr.map(x=>Math.round(x*4)/4).filter(x=>x>0&&x<=14))].sort((a,b)=>b-a);

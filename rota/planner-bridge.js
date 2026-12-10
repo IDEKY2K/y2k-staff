@@ -5,6 +5,8 @@
   'use strict';
   var host = window.parent && window.parent.Y2K && window.parent.Y2K.rotaHost;
   var ctx = null, loading = true, orig = {};
+  // messages show in the app, not inside the frame
+  if (host) window.toast = function (msg) { host.toast(msg); };
 
   function pad(n) { return (n < 10 ? '0' : '') + n; }
   function hm(x) { return pad(Math.floor(x / 60)) + ':' + pad(x % 60); }
@@ -53,7 +55,7 @@
   }
 
   function save() {
-    if (!host) return;
+    if (!host) return false;
     var c = collect(), b = $('saveRota');
     var setup = Object.assign({}, ctx.setup || {}, { planner: plannerOut(mergedExtra(c.start, c.end, c.extra)) });
     b.disabled = true; b.textContent = 'Saving…';
@@ -62,6 +64,7 @@
       setDirty(false);
       toast(c.shifts.length + ' shifts saved' + (c.extra.length ? ', plus ' + c.extra.length + ' day' + (c.extra.length === 1 ? '' : 's') + ' with no times' : ''));
     }).catch(function (e) { setDirty(true); toast(e.message || 'Couldn’t save'); });
+    return true;
   }
 
   // What each saved shift looked like, so an untouched cell keeps its own break and note.
@@ -92,6 +95,7 @@
   }
 
   window.Y2KP = {
+    save: save,
     changed: function () { if (!loading) setDirty(true); if (host) host.resize(); },
     // from an upload on the app page
     importShifts: function (d) {

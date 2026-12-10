@@ -168,7 +168,7 @@ all.push(...await run('unlock', desk, '5-rota-saved', (p) => toRota(p)));
 all.push(...await run('unlock', desk, '5b-rota-setup', async (p) => { await toRota(p, 'Stock team'); }));
 all.push(...await run('unlock', desk, '5c-rota-built', async (p) => {
   await toRota(p); await B(p).locator('#setup summary').click(); await B(p).locator('#generate').click(); await p.waitForTimeout(500);
-  await B(p).locator('#saveRota').click(); await p.waitForTimeout(400);
+  await p.click('[data-act="save"]'); await p.waitForTimeout(400);
 }));
 all.push(...await run('unlock', desk, '5d-rota-typed', async (p) => {
   await toRota(p); const c = B(p).locator('td.cell:not([draggable])').first(); await c.dblclick(); await B(p).locator('.typein input').fill('10-6'); await B(p).locator('.typein input').press('Enter'); await p.waitForTimeout(300);
@@ -184,7 +184,7 @@ all.push(...await run('unlock', desk, '5f-uploaded', async (p) => {
   if (process.env.UPLOAD_TAB) await p.selectOption('dialog select[name="t"]', process.env.UPLOAD_TAB);
   await p.click('dialog [type=submit]'); await p.waitForSelector('dialog[open] .namemap');
   await p.click('dialog [type=submit]'); await p.waitForTimeout(600);
-  await B(p).locator('#saveRota').click(); await p.waitForTimeout(500);
+  await p.click('[data-act="save"]'); await p.waitForTimeout(500);
 }));
 all.push(...await run('unlock', desk, '5g-rota-staff', async (p) => { await toRota(p); await p.click('[data-act="publish"]'); await p.waitForTimeout(200); await p.click('[data-mode="staff"]'); await B(p).locator('#results').waitFor(); await p.waitForTimeout(400); }));
 all.push(...await run('unlock', desk, '5h-planner', (p) => toPlanner(p)));
@@ -192,7 +192,7 @@ all.push(...await run('unlock', desk, '5i-planner-typed', async (p) => {
   await toPlanner(p);
   const empty = B(p).locator('td.cell input[value=""]');
   await empty.nth(0).fill('9-5'); await empty.nth(3).fill('H'); await p.waitForTimeout(200);
-  await B(p).locator('#saveRota').click(); await p.waitForTimeout(500);
+  await p.click('[data-act="save"]'); await p.waitForTimeout(500);
   await p.click('[data-tool="builder"]'); await B(p).locator('#results').waitFor(); await p.waitForTimeout(300);
   await p.click('[data-tool="planner"]'); await B(p).locator('#grid table.rota').first().waitFor(); await p.waitForTimeout(300);
   const vals = await B(p).locator('td.cell input').evaluateAll((els) => els.map((e) => e.value).filter(Boolean));

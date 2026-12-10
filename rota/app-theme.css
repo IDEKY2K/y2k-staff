@@ -1,0 +1,130 @@
+/* Makes the Rota Builder and Rota Planner look like the rest of the staff app (css/app.css):
+ * the app's colours, fonts, buttons, cards and dark mode. Loaded last, after each tool's own styles. */
+:root {
+  --bg: #f7f6fb; --surface: #ffffff; --sunk: #f0eef6; --line: #e6e3ef; --fg: #1c1a29; --muted: #6b6880;
+  --accent: #5b3fd6; --accent-dark: #4a30c0; --accent-ink: #ffffff; --accent-soft: #ece8fd;
+  --danger: #c62828; --ok: #1a7d54; --warn: #a65b00; --warn-soft: #fbe9cf;
+  --danger-soft: #fbe4e4; --ok-soft: #e2f3ea; --strong-line: #d5d1e2;
+  --font: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --r: 12px;
+  /* the tools' own names, pointed at the app's colours */
+  --paper: transparent; --panel: var(--surface); --ink: var(--fg); --ink-soft: var(--muted);
+  --line-strong: var(--strong-line); --brand: var(--accent); --brand-dark: var(--accent-dark);
+  --shift: var(--accent); --shift-tint: var(--accent-soft); --weekend: var(--sunk); --weekend-line: var(--strong-line);
+  --bad: var(--danger); --bad-bg: var(--danger-soft); --warn-bg: var(--warn-soft); --ok-bg: var(--ok-soft);
+  --font-body: var(--font); --font-mono: var(--font); --radius: var(--r); --shadow: none;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #12111a; --surface: #1b1a25; --sunk: #232131; --line: #2c2a3b; --fg: #ecebf3; --muted: #9c99b0;
+    --accent: #a594ff; --accent-dark: #8c78ff; --accent-ink: #12111a; --accent-soft: #2a2550;
+    --danger: #ff8a80; --ok: #6fd3a5; --warn: #f0a94a; --warn-soft: #3a2a12;
+    --danger-soft: #3a1c1c; --ok-soft: #173326; --strong-line: #3a3850;
+    color-scheme: dark;
+  }
+}
+
+html, body { background: transparent !important; }
+body { color: var(--fg); font-family: var(--font); font-size: 14px; line-height: 1.45; }
+.wrap { padding: 0 0 24px !important; max-width: none !important; }
+:focus-visible, input:focus, select:focus, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+input, select, textarea { color: var(--fg); background: var(--surface) !important; border-color: var(--line) !important; }
+input[type=checkbox] { accent-color: var(--accent); }
+
+/* buttons: the app's pill buttons */
+.btn { font: inherit; font-weight: 600; font-size: 14px; border-radius: 999px !important; padding: 9px 16px; min-height: 40px;
+  border: 1px solid var(--line) !important; background: var(--surface); color: var(--fg); box-shadow: none !important; }
+.btn:hover { background: var(--sunk); }
+.btn.primary { background: var(--accent) !important; border-color: var(--accent) !important; color: var(--accent-ink) !important; }
+.btn.primary:hover { background: var(--accent-dark) !important; }
+.btn.ghost { background: transparent; border-color: var(--line) !important; color: var(--fg); }
+.btn.ghost:hover { background: var(--sunk); border-color: var(--line) !important; }
+.btn.on { background: var(--danger) !important; border-color: var(--danger) !important; color: #fff !important; }
+.btn:disabled { opacity: .55; cursor: default; }
+.btn.save, #saveRota { display: none !important; }   /* Save rota sits in the app's toolbar */
+
+/* cards and headings */
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); box-shadow: none; }
+.card h2, h3.block, .wk-label, .wklabel { font-family: var(--font); font-size: 11px; letter-spacing: .09em; text-transform: uppercase; color: var(--muted); font-weight: 600; }
+.card h2 .num { font-family: var(--font); color: var(--accent); font-weight: 700; }
+h3.block { margin: 22px 0 6px; }
+.card .hint, .hint { color: var(--muted); }
+.note { border-radius: 10px; }
+.note.bad { color: var(--fg); } .note.warn { color: var(--fg); } .note.ok { color: var(--fg); }
+.note.info { background: var(--sunk); color: var(--fg); }
+.legend { color: var(--muted); }
+footer, footer.tips { color: var(--muted); border-color: var(--line); }
+footer.tips strong { color: var(--fg); }
+.chip { border-radius: 999px; }
+
+/* "Set up and build" panel */
+details.setup { background: var(--surface) !important; border: 1px solid var(--line) !important; border-radius: var(--r) !important; box-shadow: none !important; }
+details.setup > summary { padding: 14px 16px !important; }
+details.setup > summary span { font-weight: 700; font-size: 15px; }
+details.setup > summary span::before { color: var(--accent); }
+details.setup[open] { padding: 0 14px 16px !important; }
+details.setup[open] > summary { padding: 14px 2px 10px !important; }
+details.setup[open] .card { background: var(--bg); }
+
+/* inputs inside the tools' small tables */
+table.grid th, table.summary th { color: var(--muted); }
+table.grid input[type=text], table.grid input[type=number], table.grid select, .param input, .param select,
+table.cov input, .fillname, .filllen { border-radius: 8px !important; }
+table.grid input[type=number], .param input[type=number], table.cov input { font-family: var(--font); font-variant-numeric: tabular-nums; }
+.daytoggle { font-family: var(--font); background: var(--surface); border-color: var(--line); color: var(--fg); border-radius: 6px; }
+.daytoggle.off { background: var(--fg); color: var(--surface); border-color: var(--fg); }
+.seasontabs { border: 0; background: var(--sunk); border-radius: 999px; padding: 3px; }
+.seasontabs button { background: transparent; border-radius: 999px; color: var(--muted); }
+.seasontabs button.active { background: var(--surface); color: var(--fg); box-shadow: 0 1px 3px rgba(0,0,0,.1); }
+.addrow { border-color: var(--strong-line); color: var(--accent); border-radius: 10px; }
+.fillbtn { border-radius: 999px; background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+table.cov th, table.cov tr.tot td { background: var(--sunk); font-family: var(--font); color: var(--muted); }
+table.cov th.we, table.rota thead th.we { color: var(--muted); }
+table.cov td.lbl { background: var(--surface); }
+
+/* the rota grid */
+.result-head { border-bottom: 1px solid var(--line) !important; margin: 22px 0 4px !important; }
+.result-head h2 { font-size: 16px !important; font-weight: 700 !important; }
+.result-head .meta { font-family: var(--font) !important; color: var(--muted); }
+table.rota { background: var(--surface) !important; border: 1px solid var(--line) !important; border-radius: var(--r); }
+table.rota th, table.rota td { border-color: var(--line) !important; }
+table.rota thead th { background: var(--sunk) !important; font-family: var(--font); color: var(--muted); font-size: 11px; }
+table.rota td.name, table.rota .namecol { background: var(--surface) !important; }
+table.rota thead .namecol { background: var(--sunk) !important; }
+table.rota td.wk, table.rota td.sum, table.rota tfoot td, table.summary th { background: var(--sunk) !important; color: var(--muted); font-family: var(--font); font-variant-numeric: tabular-nums; }
+table.rota td.wk, table.rota td.sum { color: var(--fg); }
+table.rota tfoot td.short, table.rota td.sum.bad { background: var(--danger-soft) !important; color: var(--danger); }
+table.rota td .sh, table.rota td .cov, table.rota td .hol { font-family: var(--font); font-variant-numeric: tabular-nums; border-radius: 7px; }
+table.rota td .cov { background: #0e7490; }
+table.rota tfoot td.cov { background: #dff2f6 !important; color: #0e7490; }
+.sw.cov { background: #0e7490; border-color: #0e7490; }
+table.rota td .una { background: repeating-linear-gradient(45deg, var(--sunk), var(--sunk) 4px, var(--line) 4px, var(--line) 8px); }
+table.summary { background: var(--surface); border-color: var(--line); border-radius: var(--r); }
+table.summary td { font-family: var(--font); font-variant-numeric: tabular-nums; border-color: var(--line); }
+a.plink { color: inherit; }
+a.plink:hover, a.plink:hover span { color: var(--accent); border-bottom-color: var(--accent); }
+
+/* Planner grid cells */
+table.rota td.cell input { font-family: var(--font); font-variant-numeric: tabular-nums; font-size: 12px; color: var(--fg); background: transparent !important; }
+table.rota td.cell.on { background: var(--accent-soft); }
+table.rota td.cell.over { background: var(--danger-soft); }
+table.rota td.cell.over input { color: var(--danger); }
+.ckline input[type=number], .param input, .param select { border: 1px solid var(--line); border-radius: 8px; }
+.legend i.on { background: var(--accent-soft); }
+.legend i.we { background: var(--sunk); border-color: var(--strong-line); }
+.typein { background: var(--surface); border-color: var(--line); border-radius: 10px; }
+.emptynote { background: var(--surface); border-color: var(--strong-line); border-radius: var(--r); color: var(--muted); }
+
+#toast { display: none !important; }   /* messages show in the app instead */
+
+/* tidy-ups so the tools sit like the app's own sections */
+.actions { margin: 16px 0 4px !important; gap: 8px !important; }
+.actions .btn, .controls .btn { min-height: 34px; padding: 6px 14px; font-size: 13px; }
+#xlsxBtn { background: transparent !important; border-color: var(--line) !important; color: var(--fg) !important; }
+.result-head h2 { display: none; }
+.result-head { justify-content: flex-end !important; padding-bottom: 6px !important; }
+.card > h3.block:first-child { margin-top: 0; }
+table.rota thead .namecol, table.rota tfoot .namecol { padding-left: 10px !important; }
+table.rota thead th:first-child { text-align: left; }

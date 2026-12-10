@@ -5,6 +5,8 @@
   'use strict';
   var host = window.parent && window.parent.Y2K && window.parent.Y2K.rotaHost;
   var ctx = null, loading = true, dirty = false;
+  // messages show in the app, not inside the frame
+  if (host) window.toast = function (msg, err) { host.toast(msg, err); };
 
   function pad(n) { return (n < 10 ? '0' : '') + n; }
   function mins(t) { var p = String(t).split(':'); return +p[0] * 60 + +p[1]; }
@@ -137,13 +139,14 @@
   }
 
   function save() {
-    if (!lastRota || !host) return;
+    if (!lastRota || !host) return false;
     var c = collect(), b = $('saveRota');
     b.disabled = true; b.textContent = 'Saving…';
     host.save({ start_date: c.start, end_date: c.end, shifts: c.shifts, setup: setupOut() }).then(function () {
       setDirty(false);
       toast(c.shifts.length + ' shifts saved' + (c.external ? '. ' + c.external + ' cover shift' + (c.external === 1 ? '' : 's') + ' for people outside this rota stay in the setup only' : ''));
     }).catch(function (e) { setDirty(true); toast(e.message || 'Couldn’t save', true); });
+    return true;
   }
 
   // Double-click an empty day: type "10-6", "9:30-17:30" or just hours ("8").
@@ -176,6 +179,7 @@
   window.Y2KB = {
     rendered: function () { if (!loading) setDirty(true); if (host) host.resize(); },
     typeShift: typeShift,
+    save: save,
     afterImport: function () { staff = mergeStaff(staff); requests = remapRequests(requests); },
     // from an upload on the app page: dates, shifts with times, and H (holiday) days
     importShifts: function (d) {
