@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rota Planner</title>
+<style>
+  :root{
+    --bg:#F7F5F1; --panel:#fff; --ink:#1d2530; --ink-soft:#6b7480;
+    --line:#e7e3dc; --line-strong:#d7d2c8; --brand:#0F6E62; --brand-dark:#0b5248;
+    --weekend:#FBF6EA; --weekend-line:#ECD9A6;
+    --bad:#c0392b; --bad-bg:#fbe9e6; --warn:#b9770c; --warn-bg:#fdf3e2; --ok:#1a7d54; --ok-bg:#e7f6ee;
+    --shift:#0F6E62; --shift-tint:#e6f0ee;
+    --font:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+    --mono:"SFMono-Regular",Menlo,Consolas,"Liberation Mono",monospace;
+    --shadow:0 1px 2px rgba(22,32,46,.05),0 10px 26px rgba(22,32,46,.06);
+  }
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--font);line-height:1.5;-webkit-font-smoothing:antialiased}
+  .wrap{max-width:1200px;margin:0 auto;padding:26px 22px 80px}
+  header.mast h1{font-size:23px;margin:0 0 3px;letter-spacing:-.01em}
+  header.mast p{margin:0;color:var(--ink-soft);font-size:14px}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:14px;box-shadow:var(--shadow);padding:18px 18px;margin-top:18px}
+  .controls{display:flex;flex-wrap:wrap;gap:16px;align-items:flex-end}
+  .param{display:flex;flex-direction:column;gap:4px}
+  .param label{font-size:11px;font-weight:600;color:var(--ink-soft);text-transform:uppercase;letter-spacing:.03em}
+  .param input,.param select{border:1px solid var(--line-strong);border-radius:8px;padding:7px 9px;font:inherit;font-size:14px;background:#fff}
+  .btn{border:1px solid var(--line-strong);background:#fff;border-radius:9px;padding:8px 14px;font:inherit;font-size:13.5px;font-weight:600;cursor:pointer;transition:background .12s,border-color .12s}
+  .btn:hover{background:#f4f1ea}
+  .btn.primary{background:var(--brand);border-color:var(--brand);color:#fff}
+  .btn.primary:hover{background:var(--brand-dark)}
+  .spacer{flex:1}
+  .hint{font-size:13px;color:var(--ink-soft);margin:0 0 12px}
+
+  h3.block{font-size:12px;text-transform:uppercase;letter-spacing:.04em;color:var(--ink-soft);margin:0 0 4px;font-weight:600}
+  .ck{display:flex;flex-wrap:wrap;gap:10px 26px}
+  .ckline{display:flex;align-items:center;gap:8px;font-size:14px;min-width:230px}
+  .ckline input[type=checkbox]{width:16px;height:16px;accent-color:var(--brand);cursor:pointer}
+  .ckline input[type=number]{width:62px;border:1px solid var(--line-strong);border-radius:7px;padding:4px 7px;font:inherit;font-size:13px}
+  .ckline.off{opacity:.5}
+  .ckline label{cursor:pointer}
+
+  .scroller{overflow-x:auto;-webkit-overflow-scrolling:touch}
+  .weekblock{margin-bottom:20px}
+  .weekblock:last-child{margin-bottom:0}
+  .wklabel{font-size:12px;text-transform:uppercase;letter-spacing:.04em;color:var(--ink-soft);margin:0 0 7px;font-weight:600}
+  .wklabel span{text-transform:none;letter-spacing:0;font-weight:400;margin-left:6px}
+  table.rota{border-collapse:separate;border-spacing:0;font-size:12px}
+  table.rota th,table.rota td{border-bottom:1px solid var(--line);border-right:1px solid var(--line);padding:0;text-align:center;white-space:nowrap}
+  table.rota thead th{background:#faf8f4;position:sticky;top:0;z-index:3;font-weight:600;color:var(--ink-soft);padding:6px 4px;font-size:11px}
+  table.rota thead th .dt{display:block;font-weight:400;font-size:9.5px;color:var(--ink-soft)}
+  table.rota th.we,table.rota td.we{background:var(--weekend)}
+  table.rota thead th.we{background:#f6eeda}
+  table.rota .namecol{position:sticky;left:0;z-index:2;background:#fff;min-width:120px;text-align:left;padding:0}
+  table.rota thead .namecol{z-index:4;background:#faf8f4}
+  table.rota .namecol input{border:none;background:transparent;font:inherit;font-weight:600;font-size:13px;padding:8px 10px;width:100%;color:var(--ink)}
+  table.rota .namecol input:focus{outline:2px solid var(--brand);outline-offset:-2px;border-radius:6px}
+  table.rota td.cell{min-width:52px}
+  table.rota td.cell input{border:none;background:transparent;font:inherit;font-family:var(--mono);font-size:11px;text-align:center;width:100%;padding:9px 2px;color:var(--brand-dark)}
+  table.rota td.cell input:focus{outline:2px solid var(--brand);outline-offset:-2px}
+  table.rota td.cell.on{background:var(--shift-tint)}
+  table.rota td.cell.over{background:var(--bad-bg)}
+  table.rota td.cell.over input{color:var(--bad);font-weight:700}
+  table.rota td.sum{font-family:var(--mono);font-weight:700;background:#f2f4f6;min-width:40px;font-size:12px;padding:0 6px}
+  table.rota td.sum.bad{background:var(--bad-bg);color:var(--bad)}
+  table.rota tfoot td{background:#faf8f4;font-size:11px;color:var(--ink-soft);font-weight:600;padding:5px 4px}
+
+  .legend{display:flex;gap:16px;flex-wrap:wrap;font-size:12px;color:var(--ink-soft);margin:12px 2px 0}
+  .legend i{display:inline-block;width:11px;height:11px;border-radius:3px;border:1px solid var(--line-strong);vertical-align:-1px;margin-right:4px}
+  .legend i.on{background:var(--shift-tint)}
+  .legend i.over{background:var(--bad-bg);border-color:var(--bad)}
+  .legend i.we{background:var(--weekend);border-color:var(--weekend-line)}
+
+  .note{display:flex;gap:10px;align-items:flex-start;border-radius:8px;padding:9px 12px;font-size:13.5px;margin-bottom:7px;line-height:1.45}
+  .note .ic{font-weight:700;font-family:var(--mono)}
+  .note.bad{background:var(--bad-bg);color:#7d241a}.note.bad .ic{color:var(--bad)}
+  .note.warn{background:var(--warn-bg);color:#6f470b}.note.warn .ic{color:var(--warn)}
+  .note.ok{background:var(--ok-bg);color:#155c3c}.note.ok .ic{color:var(--ok)}
+
+  table.summary{border-collapse:collapse;width:100%;font-size:13px}
+  table.summary th,table.summary td{border-bottom:1px solid var(--line);padding:7px 10px;text-align:center}
+  table.summary th{font-size:11px;text-transform:uppercase;letter-spacing:.03em;color:var(--ink-soft);font-weight:600}
+  table.summary td:first-child,table.summary th:first-child{text-align:left;font-weight:600}
+  .chip{display:inline-block;border-radius:20px;padding:1px 9px;font-size:11.5px;font-weight:700;font-family:var(--mono)}
+  .chip.yes{background:var(--ok-bg);color:var(--ok)}
+  .chip.no{background:var(--bad-bg);color:var(--bad)}
+  .chip.mut{background:#eef0f2;color:var(--ink-soft)}
+
+  footer{margin-top:26px;color:var(--ink-soft);font-size:12px;text-align:center}
+  #toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%) translateY(16px);background:var(--ink);color:#fff;padding:9px 16px;border-radius:8px;font-size:13px;font-weight:500;opacity:0;pointer-events:none;transition:opacity .2s,transform .2s;z-index:50}
+  #toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+  @media print{
+    body{background:#fff}
+    .controls,.legend,footer,#ckCard{display:none!important}
+    .card{border:none;box-shadow:none;padding:0}
+    table.rota td.cell.on{background:#eee!important;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+    table.rota td.cell.over{background:#f3d6d1!important;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+    .weekblock{page-break-inside:avoid}
+  }
+</style>
+<style>
+  /* staff app additions */
+  .wrap{padding:6px 0 30px;max-width:none}
+  .card:first-child{margin-top:0}
+  .btn.save:disabled{opacity:.55;cursor:default}
+  a.plink{display:block;padding:8px 10px;font-weight:600;font-size:13px;color:inherit;text-decoration:none}
+  a.plink span{border-bottom:1px dotted var(--ink-soft)}
+  a.plink:hover span{color:var(--brand);border-bottom-color:var(--brand)}
+  .emptynote{margin:0 0 14px;padding:12px 14px;border:1px dashed var(--line-strong);border-radius:10px;color:var(--ink-soft);font-size:13.5px}
+  td.rm,th.rmh{display:none}
+  html,body{background:transparent}
+  body.readonly .typehint{display:none}
+  body.readonly .controls,body.readonly #ckCard,body.readonly footer,body.readonly #checks,body.readonly td.rm,body.readonly th.rmh{display:none!important}
+  body.readonly table.rota td.cell input{cursor:default}
+  body.readonly .controlcard{padding:10px 16px}
+  body.readonly .controlcard .legend{margin-top:0}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <section class="card controlcard">
+    <div class="controls">
+      <div class="param"><label for="start">Week beginning</label><input type="date" id="start"></div>
+      <div class="param"><label for="weeks">Weeks</label>
+        <select id="weeks"><option>1</option><option>2</option><option>3</option><option selected>4</option><option>5</option><option>6</option></select>
+      </div>
+      <div class="param"><label for="brk" title="Unpaid break for a shift of 6h or more. Under 6h gets none; once worked time would exceed 8h it becomes a full 1 hour.">Break (min)</label><input type="number" id="brk" min="0" max="90" value="30" style="width:90px"></div>
+      <div class="spacer"></div>
+      <button class="btn primary save" id="saveRota" disabled>Saved</button>
+      <button class="btn" id="add" style="display:none">+ Add person</button>
+      <button class="btn" id="print">Print / PDF</button>
+      <button class="btn" id="clear">Clear shifts</button>
+    </div>
+    <div class="legend">
+      <span class="typehint">type a time frame like <b>9&#8211;5</b> or <b>09:00&#8211;17:30</b></span>
+      <span><i class="on"></i> working day</span>
+      <span><i class="over"></i> flagged by a check</span>
+      <span><i class="we"></i> weekend</span>
+      <span>blank = day off · <b>H</b> = holiday</span>
+    </div>
+  </section>
+
+  <section class="card" id="ckCard">
+    <h3 class="block">Constraints to check</h3>
+    <p class="hint">Tick only the rules this rota applies. Anything unticked is ignored, so the grid stays free-form. Checks only warn; they never stop you saving.</p>
+    <div class="ck">
+      <div class="ckline" id="l_run"><input type="checkbox" id="c_run"><label for="c_run">Max days in a row</label><input type="number" id="v_run" min="1" max="21" value="5"></div>
+      <div class="ckline" id="l_wknd"><input type="checkbox" id="c_wknd"><label for="c_wknd">A full weekend off in the period</label></div>
+      <div class="ckline" id="l_wk"><input type="checkbox" id="c_wk"><label for="c_wk">Max hours per week</label><input type="number" id="v_wk" min="1" max="80" value="48"></div>
+      <div class="ckline" id="l_rest"><input type="checkbox" id="c_rest"><label for="c_rest">Min rest between shifts (h)</label><input type="number" id="v_rest" min="1" max="24" value="11"></div>
+    </div>
+  </section>
+
+  <section class="card">
+    <div id="grid"></div>
+  </section>
+
+  <div id="checks"></div>
+</div>
+<footer>The team comes from the directory. Type each shift as a time frame. Days with no times (like <b>H</b> or <b>8</b>) stay on this planner. Press <b>Save rota</b> to keep it, then <b>Publish</b> above so staff can see it.</footer>
+
+<script src="/rota/planner.js"></script>
+<script src="/rota/planner-bridge.js"></script>
+</body>
+</html>

@@ -21,7 +21,7 @@
   ];
 
   var $ = function (id) { return document.getElementById(id); };
-  var state = { employees: [], byId: {}, stores: [], loaded: {} };
+  var state = { employees: [], byId: {}, stores: [], groups: [], loaded: {} };
 
   function esc(s) {
     return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
@@ -111,7 +111,7 @@
   function lockNow(silent) {
     var had = token();
     setToken('');
-    state = { employees: [], byId: {}, stores: [], loaded: state.loaded };
+    state = { employees: [], byId: {}, stores: [], groups: [], loaded: state.loaded };
     $('view').innerHTML = ''; closePanel();
     if (had && !silent) api('lock').catch(function () {});
     api('status').then(function (s) { showGate(s.lock_set ? 'unlock' : 'setup'); })
@@ -215,19 +215,21 @@
     var today = day(0);
     api('person_rota', { employee_id: e.id, from: day(-7), to: day(35) }).then(function (r) {
       var box = $('p-rota'); if (!box) return;
-      var storeName = function (id) { var st = state.stores.filter(function (x) { return x.id === id; })[0]; return st ? st.name : ''; };
+      var groupName = function (id) { var g = state.groups.filter(function (x) { return x.id === id; })[0]; return g ? g.name : ''; };
       var list = r.shifts || [];
-      var home = state.stores.filter(function (x) { return x.name === e.location; })[0];
-      var open = '<a class="btn small" href="#rota?store=' + esc(home ? home.id : '') + '&month=' + today.slice(0, 7) + '">Open ' + esc(home ? home.name : '') + ' rota</a>';
-      if (!list.length) { box.innerHTML = 'No shifts in the last week or the next five.' + (home ? '<p>' + open + '</p>' : ''); return; }
+      // their rota: a team they're on, else the shop they're based at
+      var home = state.groups.filter(function (g) { return g.kind === 'team' && (g.member_ids || []).indexOf(e.id) >= 0; })[0] ||
+        state.groups.filter(function (g) { var st = state.stores.filter(function (x) { return x.id === g.store_id; })[0]; return g.kind === 'shop' && st && st.name === e.location; })[0];
+      var open = home ? '<a class="btn small" href="#rota?group=' + esc(home.id) + '&month=' + today.slice(0, 7) + '">Open ' + esc(home.name) + ' rota</a>' : '';
+      if (!list.length) { box.innerHTML = 'No shifts in the last week or the next five.' + (open ? '<p>' + open + '</p>' : ''); return; }
       box.className = '';
       box.innerHTML = '<table class="grid prota"><tbody>' + list.map(function (sh) {
         var d = new Date(sh.shift_date + 'T00:00:00');
         var hrs = Math.max(0, (toMin(sh.end_time) - toMin(sh.start_time) - (sh.break_minutes || 0)) / 60);
         return '<tr class="' + (sh.shift_date < today ? 'past' : sh.shift_date === today ? 'now' : '') + '"><td>' + esc(d.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })) + '</td>' +
           '<td class="mono">' + esc(sh.start_time.slice(0, 5) + '–' + sh.end_time.slice(0, 5)) + '</td><td class="mono">' + (Math.round(hrs * 100) / 100) + 'h</td>' +
-          '<td><a href="#rota?store=' + esc(sh.store_id) + '&month=' + sh.shift_date.slice(0, 7) + '">' + esc(storeName(sh.store_id)) + '</a></td></tr>';
-      }).join('') + '</tbody></table>' + (home ? '<p>' + open + '</p>' : '');
+          '<td><a href="#rota?group=' + esc(sh.group_id || '') + '&month=' + sh.shift_date.slice(0, 7) + '">' + esc(groupName(sh.group_id)) + '</a></td></tr>';
+      }).join('') + '</tbody></table>' + (open ? '<p>' + open + '</p>' : '');
     }).catch(function () { var box = $('p-rota'); if (box) box.textContent = 'Couldn’t load the rota.'; });
   }
   function toMin(t) { var x = String(t).split(':'); return +x[0] * 60 + +x[1]; }
@@ -292,6 +294,7 @@
       state.employees = r.employees || [];
       state.byId = {}; state.employees.forEach(function (p) { state.byId[p.id] = p; });
       state.stores = r.stores || [];
+      state.groups = r.groups || [];
       route();
     }).catch(function (err) {
       if (err.status !== 401) $('view').innerHTML = '<p class="err">' + esc(err.message) + '</p>';

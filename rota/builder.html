@@ -1,0 +1,345 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Rota</title>
+<style>
+  :root{
+    --paper:#F1F3F0; --surface:#FFFFFF; --ink:#16202E; --ink-soft:#5A6579;
+    --line:#DDE1DE; --line-strong:#C6CCC8; --brand:#0F6E62; --brand-dark:#0B554B;
+    --shift:#0F6E62; --shift-tint:#DCEAE6; --weekend:#FBF2E2; --weekend-line:#EAD9B8;
+    --ok:#1F8A5B; --warn:#B67411; --bad:#BE3A2B;
+    --warn-bg:#FBF1DC; --bad-bg:#FBE5E1; --ok-bg:#E1F1E8;
+    --hol:#2C6CB0; --hol-bg:#E4EEF8;
+    --font-body:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+    --font-mono:ui-monospace,"SF Mono","Cascadia Mono",Menlo,Consolas,monospace;
+    --radius:10px; --shadow:0 1px 2px rgba(22,32,46,.06),0 8px 24px rgba(22,32,46,.05);
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;padding:0}
+  body{background:var(--paper);color:var(--ink);font-family:var(--font-body);font-size:15px;line-height:1.5;-webkit-font-smoothing:antialiased}
+  .wrap{max-width:1240px;margin:0 auto;padding:28px 20px 90px}
+
+  header.mast{border-bottom:2px solid var(--ink);padding-bottom:16px;margin-bottom:24px}
+  .eyebrow{font-family:var(--font-mono);font-size:11px;letter-spacing:.22em;text-transform:uppercase;color:var(--brand);font-weight:600;margin:0 0 6px}
+  h1{font-size:clamp(26px,4vw,40px);line-height:1.02;letter-spacing:-.02em;font-weight:800;margin:0}
+  .mast p.lede{margin:8px 0 0;color:var(--ink-soft);max-width:66ch;font-size:14.5px}
+
+  .cols{display:grid;grid-template-columns:1fr;gap:20px}
+  @media(min-width:960px){.cols{grid-template-columns:1.55fr 1fr}}
+  .card{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow);padding:18px}
+  .card + .card{margin-top:20px}
+  .card h2{font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--ink-soft);font-weight:700;margin:0 0 4px;display:flex;align-items:center;gap:8px}
+  .card h2 .num{font-family:var(--font-mono);color:var(--brand)}
+  .card .hint{color:var(--ink-soft);font-size:12.5px;margin:0 0 12px}
+
+  table.grid{width:100%;border-collapse:collapse;font-size:13px}
+  table.grid th{text-align:left;font-weight:600;color:var(--ink-soft);font-size:10.5px;letter-spacing:.04em;text-transform:uppercase;padding:0 5px 8px;border-bottom:1px solid var(--line);white-space:nowrap}
+  table.grid td{padding:5px 5px;border-bottom:1px solid var(--line);vertical-align:middle}
+  input,select{font:inherit;color:var(--ink);background:#fff}
+  table.grid input[type=text]{width:100%;min-width:74px;border:1px solid var(--line);border-radius:6px;padding:6px 8px;font-size:13px}
+  table.grid input[type=number]{width:52px;border:1px solid var(--line);border-radius:6px;padding:6px 4px;font-family:var(--font-mono);font-size:12.5px;text-align:center}
+  table.grid select{border:1px solid var(--line);border-radius:6px;padding:6px 6px;font-size:12.5px}
+  input:focus,select:focus,button:focus-visible{outline:2px solid var(--brand);outline-offset:1px}
+  .daytoggles{display:flex;gap:3px;flex-wrap:wrap}
+  .daytoggle{font-family:var(--font-mono);font-size:11px;width:24px;height:24px;border:1px solid var(--line-strong);border-radius:5px;background:#fff;color:var(--ink);cursor:pointer;display:inline-flex;align-items:center;justify-content:center;user-select:none;transition:all .12s}
+  .daytoggle.off{background:var(--ink);color:#fff;border-color:var(--ink);text-decoration:line-through}
+  .daytoggle.we{border-color:var(--weekend-line)}
+  .star{cursor:pointer;font-size:17px;color:var(--line-strong);user-select:none;line-height:1}
+  .star.on{color:#E8A400}
+  .rm{border:none;background:none;color:var(--ink-soft);cursor:pointer;font-size:16px;padding:2px 6px;border-radius:5px;line-height:1}
+  .rm:hover{background:var(--bad-bg);color:var(--bad)}
+  .addrow{margin-top:12px;border:1px dashed var(--line-strong);background:none;color:var(--brand);font:inherit;font-weight:600;font-size:13px;padding:8px 12px;border-radius:7px;cursor:pointer;width:100%}
+  .addrow:hover{background:var(--shift-tint)}
+
+  .param{margin-bottom:12px}
+  .param label{display:block;font-size:12.5px;color:var(--ink-soft);margin-bottom:5px;font-weight:600}
+  .param input,.param select{border:1px solid var(--line);border-radius:6px;padding:7px 9px;font-size:13.5px}
+  .param input[type=number]{width:74px;font-family:var(--font-mono);text-align:center}
+  .row2{display:flex;gap:14px;flex-wrap:wrap}
+  .checkline{display:flex;align-items:flex-start;gap:9px;font-size:13px;color:var(--ink);cursor:pointer;margin-top:8px}
+  .checkline input{margin-top:3px}
+  .checkline small{display:block;color:var(--ink-soft);font-size:11.5px}
+
+  /* coverage matrix */
+  table.cov{width:100%;border-collapse:collapse;font-size:12px;margin-top:2px}
+  table.cov th,table.cov td{border:1px solid var(--line);text-align:center;padding:3px}
+  table.cov th{background:#F7F8F6;font-family:var(--font-mono);font-size:10.5px;color:var(--ink-soft);font-weight:600}
+  table.cov th.we{background:var(--weekend);color:var(--warn)}
+  table.cov td.lbl{text-align:left;font-weight:600;background:#fff;font-size:11.5px;white-space:nowrap;padding-left:7px}
+  table.cov input{width:38px;border:1px solid var(--line);border-radius:5px;padding:4px 2px;font-family:var(--font-mono);font-size:12px;text-align:center}
+  table.cov td.we{background:var(--weekend)}
+  table.cov tr.tot td{background:#F7F8F6;font-family:var(--font-mono);font-size:11px;color:var(--ink-soft)}
+  .seasontabs{display:inline-flex;border:1px solid var(--line-strong);border-radius:8px;overflow:hidden;margin-bottom:10px}
+  .seasontabs button{border:none;background:#fff;padding:7px 16px;font:inherit;font-size:13px;font-weight:600;cursor:pointer;color:var(--ink-soft)}
+  .seasontabs button.active{background:var(--brand);color:#fff}
+
+  .actions{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:24px 0 6px}
+  .btn{font:inherit;font-weight:600;font-size:14px;border-radius:8px;cursor:pointer;padding:11px 20px;border:1px solid transparent;transition:background .12s,transform .05s}
+  .btn:active{transform:translateY(1px)}
+  .btn.primary{background:var(--brand);color:#fff;box-shadow:var(--shadow)}
+  .btn.primary:hover{background:var(--brand-dark)}
+  .btn.ghost{background:#fff;border-color:var(--line-strong);color:var(--ink)}
+  .btn.on{background:#c0392b;border-color:#c0392b;color:#fff}
+  #results.delmode td.cell[data-person] .sh,#results.delmode td.cell[data-cover-person] .cov{cursor:pointer}
+  #results.delmode td.cell:hover .sh,#results.delmode td.cell:hover .cov{outline:2px solid #c0392b;outline-offset:-2px;opacity:.7}
+  .btn.ghost:hover{border-color:var(--ink)}
+  .spacer{flex:1}
+
+  #results:empty{display:none}
+  .result-head{display:flex;align-items:baseline;justify-content:space-between;margin:32px 0 4px;padding-bottom:8px;border-bottom:2px solid var(--ink);flex-wrap:wrap;gap:8px}
+  .result-head h2{font-size:20px;font-weight:800;letter-spacing:-.01em;margin:0}
+  .result-head .meta{font-family:var(--font-mono);font-size:12px;color:var(--ink-soft)}
+
+  .weekblock{margin-top:18px}
+  .wk-label{font-family:var(--font-mono);font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:var(--ink-soft);margin:0 0 6px;font-weight:700}
+  .scroller{overflow-x:auto;-webkit-overflow-scrolling:touch}
+  table.rota{width:100%;border-collapse:collapse;font-size:12px;background:#fff;border:1px solid var(--line-strong);border-radius:var(--radius);overflow:hidden}
+  table.rota th,table.rota td{border:1px solid var(--line);text-align:center;padding:0}
+  table.rota thead th{background:#F7F8F6;padding:6px 4px;font-family:var(--font-mono);font-weight:600;font-size:10.5px;color:var(--ink-soft);line-height:1.2;min-width:58px}
+  table.rota thead th.we{background:var(--weekend);color:var(--warn)}
+  table.rota thead th .dt{display:block;font-size:9px;font-weight:400}
+  table.rota td.name{text-align:left;padding:7px 9px;font-weight:600;white-space:nowrap;background:#fff;position:sticky;left:0;z-index:1}
+  table.rota td.cell{height:34px}
+  table.rota td.cell.we{background:var(--weekend)}
+  table.rota td .sh{display:block;font-family:var(--font-mono);font-weight:700;color:#fff;background:var(--shift);border-radius:5px;margin:3px;padding:3px 2px;font-size:11.5px;line-height:1.15}
+  table.rota td .sh.len8{background:#0F6E62}
+  table.rota td .sh.len6{background:#2563A8}
+  table.rota td .sh.len5{background:#7A4FA3}
+  table.rota td .sh.len4{background:#C77A1B}
+  table.rota td .sh .tm{display:block;font-weight:400;font-size:8.5px;opacity:.9}
+  table.rota td .hol{display:block;font-family:var(--font-mono);font-weight:700;color:#6b5600;background:#FBE64D;border-radius:5px;margin:3px;padding:5px 2px;font-size:11px}
+  table.rota td .cov{display:block;font-family:var(--font-mono);font-weight:700;color:#fff;background:#6C5CE7;border-radius:5px;margin:3px;padding:3px 2px;font-size:11.5px;line-height:1.15}
+  table.rota td .cov .tm{display:block;font-weight:400;font-size:8.5px;opacity:.9}
+  table.rota tfoot td.cov{background:#EAE6FB;color:#4a3fb0;font-weight:700}
+  table.rota td.name .cvtag{color:var(--ink-soft);font-weight:400;font-size:10px}
+  table.rota td .una{display:block;color:var(--ink-soft);background:repeating-linear-gradient(45deg,#eef0ed,#eef0ed 4px,#e4e7e3 4px,#e4e7e3 8px);border-radius:5px;margin:3px;padding:5px 2px;font-size:10px}
+  table.rota td .rest{color:var(--ink-soft);font-size:10.5px}
+  table.rota td.wk{font-family:var(--font-mono);font-weight:700;background:#EEF2F6;font-size:12px}
+  table.rota td.cell[draggable="true"]{cursor:grab}
+  table.rota td.cell[draggable="true"]:active{cursor:grabbing}
+  table.rota td.cell.drop-hover{outline:2px dashed var(--brand);outline-offset:-2px;background:var(--shift-tint)}
+  table.rota td.cell.picked{outline:2px solid var(--brand);outline-offset:-2px}
+  table.rota td.cell{transition:background .12s ease, outline-color .12s ease}
+  table.rota td.cell[draggable="true"] .sh,table.rota td.cell[draggable="true"] .cov{transition:filter .12s ease}
+  table.rota td.cell[draggable="true"]:hover .sh,table.rota td.cell[draggable="true"]:hover .cov{filter:brightness(1.09)}
+  html{scroll-behavior:smooth}
+  .btn{transition:background .12s ease, border-color .12s ease, transform .05s ease}
+  .note{transition:background .12s ease}
+  #toast{position:fixed;left:50%;bottom:28px;transform:translateX(-50%) translateY(20px);background:var(--ink);color:#fff;padding:10px 18px;border-radius:8px;font-size:13.5px;font-weight:500;box-shadow:var(--shadow);opacity:0;pointer-events:none;transition:opacity .2s,transform .2s;z-index:50;max-width:80vw}
+  #toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+  #toast.err{background:var(--bad)}
+  table.rota tfoot td{font-family:var(--font-mono);font-size:10.5px;padding:5px 2px;background:#F7F8F6;color:var(--ink-soft)}
+  table.rota tfoot td.short{background:var(--bad-bg);color:var(--bad);font-weight:700}
+  table.rota tfoot td.we{background:var(--weekend)}
+  table.rota tfoot td.lbl{text-align:right;padding-right:8px;font-family:var(--font-body);font-weight:600}
+
+  table.summary{width:100%;border-collapse:collapse;margin-top:10px;font-size:12.5px;background:#fff;border:1px solid var(--line-strong);border-radius:var(--radius);overflow:hidden}
+  table.summary th{background:#F7F8F6;text-align:right;padding:8px 10px;font-size:10.5px;letter-spacing:.03em;text-transform:uppercase;color:var(--ink-soft);font-weight:700;white-space:nowrap}
+  table.summary th:first-child{text-align:left}
+  table.summary td{padding:7px 10px;border-top:1px solid var(--line);text-align:right;font-family:var(--font-mono);font-size:12px}
+  table.summary td:first-child{text-align:left;font-family:var(--font-body);font-weight:600}
+  .chip{display:inline-block;padding:1px 8px;border-radius:20px;font-size:11px;font-weight:700}
+  .chip.yes{background:var(--ok-bg);color:var(--ok)}
+  .chip.no{background:var(--bad-bg);color:var(--bad)}
+  .chip.mid{background:var(--warn-bg);color:var(--warn)}
+
+  h3.block{font-size:13px;letter-spacing:.06em;text-transform:uppercase;color:var(--ink);font-weight:800;margin:26px 0 2px}
+  .note{display:flex;gap:10px;align-items:flex-start;border-radius:8px;padding:10px 13px;font-size:13.5px;margin-bottom:8px;line-height:1.45}
+  .note .ic{font-family:var(--font-mono);font-weight:700;flex-shrink:0}
+  .note.bad{background:var(--bad-bg);color:#7d241a}.note.bad .ic{color:var(--bad)}
+  .note.warn{background:var(--warn-bg);color:#6f470b}.note.warn .ic{color:var(--warn)}
+  .note.ok{background:var(--ok-bg);color:#155c3c}.note.ok .ic{color:var(--ok)}
+  .note.info{background:#EEF2F6;color:#3a4658}.note.info .ic{color:#7a8699;font-style:italic}
+  .legend{display:flex;gap:16px;flex-wrap:wrap;font-size:12px;color:var(--ink-soft);margin:12px 0 2px}
+  .reclist{margin:6px 0 0;padding-left:18px;font-size:12.5px;columns:2;column-gap:24px}
+  .reclist li{margin:1px 0}
+  .fills{margin-top:10px;display:flex;flex-direction:column;gap:6px}
+  .fillrow{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+  .fdate{font-family:var(--font-mono);font-size:12px;min-width:150px}
+  .fillname{border:1px solid var(--line-strong);border-radius:6px;padding:5px 8px;font-size:13px;min-width:140px;background:#fff}
+  .filllen{border:1px solid var(--line-strong);border-radius:6px;padding:5px 6px;font-size:13px;background:#fff}
+  .fillbtn{border:1px solid var(--brand);background:var(--brand);color:#fff;border-radius:6px;padding:5px 13px;font:inherit;font-size:12.5px;font-weight:600;cursor:pointer}
+  .fillbtn:hover{background:var(--brand-dark)}
+  .fillrow.done{opacity:.5}
+  .legend span{display:inline-flex;align-items:center;gap:6px}
+  .sw{width:14px;height:14px;border-radius:4px;display:inline-block;border:1px solid var(--line)}
+  .sw.on{background:var(--shift);border-color:var(--shift)}
+  .sw.l8{background:#0F6E62;border-color:#0F6E62}
+  .sw.l6{background:#2563A8;border-color:#2563A8}
+  .sw.l4{background:#C77A1B;border-color:#C77A1B}
+  .sw.we{background:var(--weekend);border-color:var(--weekend-line)}
+  .sw.hol{background:#FBE64D;border-color:#E0C200}
+  .sw.cov{background:#6C5CE7;border-color:#6C5CE7}
+  .sw.una{background:repeating-linear-gradient(45deg,#eef0ed,#eef0ed 3px,#e4e7e3 3px,#e4e7e3 6px)}
+
+  footer.tips{margin-top:38px;color:var(--ink-soft);font-size:12.5px;line-height:1.6;border-top:1px solid var(--line);padding-top:16px}
+  footer.tips strong{color:var(--ink)}
+
+  @media print{
+    body{background:#fff}
+    .card,.actions,.mast p.lede,footer.tips,.legend,#feedback,.seasontabs{display:none!important}
+    .wrap{max-width:none;padding:0}
+    table.rota td .sh,table.rota td .cov,table.rota td .hol{-webkit-print-color-adjust:exact;print-color-adjust:exact}
+    .weekblock{page-break-inside:avoid}
+  }
+</style>
+<style>
+  /* staff app additions */
+  .wrap{padding:6px 0 30px;max-width:none}
+  html,body{background:transparent}
+  details.setup{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow);margin:0 0 4px}
+  details.setup>summary{cursor:pointer;list-style:none;padding:14px 18px;display:flex;gap:10px;align-items:baseline;flex-wrap:wrap}
+  details.setup>summary::-webkit-details-marker{display:none}
+  details.setup>summary span{font-weight:800}
+  details.setup>summary span::before{content:"▸ ";color:var(--brand)}
+  details.setup[open]>summary span::before{content:"▾ "}
+  details.setup>summary small{color:var(--ink-soft)}
+  details.setup[open]{padding:0 14px 16px;background:transparent;border:0;box-shadow:none}
+  details.setup[open]>summary{padding:10px 4px}
+  .btn.save:disabled{opacity:.55;cursor:default}
+  a.plink{color:inherit;text-decoration:none;border-bottom:1px dotted var(--ink-soft)}
+  a.plink:hover{color:var(--brand);border-bottom-color:var(--brand)}
+  .typein{position:absolute;z-index:40;background:var(--surface);border:1px solid var(--line-strong);border-radius:8px;box-shadow:var(--shadow);padding:8px;display:flex;gap:6px;align-items:center}
+  .typein input{font:inherit;font-size:13px;width:130px;padding:6px 8px;border:1px solid var(--line-strong);border-radius:6px}
+  .typein small{color:var(--ink-soft);font-size:11px;display:block}
+  .emptynote{margin:20px 0 0;padding:14px 16px;background:var(--surface);border:1px dashed var(--line-strong);border-radius:var(--radius);color:var(--ink-soft)}
+  body.readonly details.setup, body.readonly .actions, body.readonly footer.tips{display:none!important}
+  body.readonly #results > :not(.weekblock):not(.result-head):not(.legend){display:none!important}
+  body.readonly table.rota td.cell{cursor:default}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <details class="setup" id="setup"><summary><span>Set up and build</span><small>team, what each day needs, opening hours, holidays and requests</small></summary>
+
+  <div class="cols">
+    <!-- LEFT: STAFF -->
+    <section class="card" style="align-self:start">
+      <h2><span class="num">01</span> Your team</h2>
+      <p class="hint">One row per person. Tap a day letter to mark it <em>unavailable</em>. <strong>Min/Max hours</strong> are a firm contract for the manager and full/part-time staff, but for <strong>zero-hours</strong> staff they're just the hours they're <em>after</em> — the builder aims for them, and coming in under isn't flagged as a shortfall.</p>
+      <div class="scroller">
+        <table class="grid">
+          <thead><tr>
+            <th style="min-width:96px">Name</th><th>Role</th><th>Type</th>
+            <th title="Minimum weekly hours">Min h</th><th title="Maximum weekly hours">Max h</th>
+            <th title="Minimum days per week">Min d</th><th title="Maximum days per week">Max d</th>
+            <th title="Priority: guarantee minimum hours">Prio</th>
+            <th>Available days</th><th></th>
+          </tr></thead>
+          <tbody id="staffBody"></tbody>
+        </table>
+      </div>
+      <button class="addrow" id="addStaff">+ Add team member</button>
+    </section>
+
+    <!-- RIGHT: SETTINGS + REQUESTS -->
+    <div>
+      <section class="card">
+        <h2><span class="num">02</span> Store &amp; rules</h2>
+        <p class="hint">The manager's hours are protected (contracted). Zero-hours staff flex between the hours they've requested (min) and their cap (max); under-requested hours show only as a note, not a warning. Use the ★ star to protect anyone else's hours like the manager's.</p>
+        <div class="row2">
+          <div class="param"><label for="store">Store</label><input type="text" id="store" placeholder="Your store" style="width:160px" readonly></div>
+          <div class="param"><label for="startDate" title="Rota weeks run Monday–Sunday; any date snaps to that week's Monday">Starts (week beginning)</label><input type="date" id="startDate"></div>
+        </div>
+        <div class="row2">
+          <div class="param"><label for="season">Season</label>
+            <select id="season"><option value="normal">Normal</option><option value="holiday">Holiday period</option></select>
+          </div>
+          <div class="param"><label for="weeks">Weeks</label><input type="number" id="weeks" min="1" max="6" value="4"></div>
+          <div class="param"><label for="maxConsec">Max days in a row</label><input type="number" id="maxConsec" min="1" max="7" value="5"></div>
+        </div>
+        <div class="row2">
+          <div class="param"><label for="budget">Weekly budget (hrs)</label><input type="number" id="budget" min="0" value="175"></div>
+        </div>
+        <label class="checkline"><input type="checkbox" id="weekendOff" checked><span>Everyone gets a full weekend off each month<small>Both Sat &amp; Sun off within the cycle.</small></span></label>
+        <label class="checkline"><input type="checkbox" id="sundayBefore" checked><span>Sunday-before protection (managers / full-time)<small>Caps their run at 5 days going into a weekend off.</small></span></label>
+        <label class="checkline"><input type="checkbox" id="guaranteeWeekendOff"><span>Guarantee everyone a weekend off<small>Protects rest even when weekends are tight — any weekend shifts that then can't be filled are listed as cover needed.</small></span></label>
+        <label class="checkline"><input type="checkbox" id="twoOffFT"><span>Preferred 2 days in a row off (full-time)<small>Tries to give full-time staff their days off as a consecutive pair rather than scattered singles.</small></span></label>
+      </section>
+
+      <section class="card">
+        <h2><span class="num">03</span> Holidays &amp; requests</h2>
+        <p class="hint">Approved holidays (H) and unavailable days are honoured absolutely. Preferences are honoured where possible. For holidays/unavailable spanning several days, set a <strong>To</strong> date.</p>
+        <div class="scroller">
+          <table class="grid">
+            <thead><tr><th style="min-width:80px">Who</th><th>Type</th><th>From / day</th><th>To</th><th></th></tr></thead>
+            <tbody id="reqBody"></tbody>
+          </table>
+        </div>
+        <button class="addrow" id="addReq">+ Add request</button>
+      </section>
+    </div>
+  </div>
+
+  <!-- COVERAGE -->
+  <section class="card" style="margin-top:20px">
+    <h2><span class="num">04</span> What the floor needs each day</h2>
+    <p class="hint">Number of shifts of each length needed per day. Switch between Normal and Holiday-period patterns below. Start/finish times are shown on the rota and can be changed below.</p>
+    <div class="param" style="margin:2px 0 12px"><label for="lengths" title="Shift lengths in hours, comma-separated — e.g. 8, 6, 4 or 4, 5, 8. Decimals like 7.5 are allowed.">Shift lengths (h)</label><input type="text" id="lengths" value="8, 6, 4" style="max-width:190px"></div>
+    <div class="seasontabs" id="covTabs">
+      <button data-s="normal" class="active">Normal</button><button data-s="holiday">Holiday period</button>
+    </div>
+    <div class="scroller"><div id="covWrap"></div></div>
+  </section>
+
+  <!-- OPERATING HOURS -->
+  <section class="card" style="margin-top:20px">
+    <h2><span class="num">05</span> Opening &amp; operating hours</h2>
+    <p class="hint">Trading hours per day, plus any earlier operational start (e.g. Tuesday stock count, Monday admin). "Early start applies to" decides whether everyone comes in early or just the manager — the opening shift is timed from there.</p>
+    <div class="scroller">
+      <table class="grid" style="width:auto">
+        <thead><tr><th>Day</th><th>Opens</th><th>Closes</th><th title="how many people finish at closing time">Closers</th><th>Early start</th><th>Early applies to</th></tr></thead>
+        <tbody id="opsBody"></tbody>
+      </table>
+    </div>
+    <div class="row2" style="margin-top:12px">
+      <div class="param"><label for="preOpen" title="Openers clock in this many minutes before opening">Before open (min)</label><input type="number" id="preOpen" min="0" max="120" value="15"></div>
+      <div class="param"><label for="postClose" title="Closers clock out this many minutes after closing">After close (min)</label><input type="number" id="postClose" min="0" max="120" value="15"></div>
+      <div class="param"><label for="breakMin" title="Unpaid break added to the clock time of longer shifts">Unpaid break (min)</label><input type="number" id="breakMin" min="0" max="90" value="30"></div>
+      <div class="param"><label for="breakThresh" title="Shifts of at least this many paid hours get the unpaid break">Break on shifts ≥ (h)</label><input type="number" id="breakThresh" min="0" max="12" value="6"></div>
+    </div>
+  </section>
+
+  <!-- COVER / FIXED SHIFTS -->
+  <section class="card" style="margin-top:20px">
+    <h2><span class="num">06</span> Cover &amp; fixed shifts</h2>
+    <p class="hint">One-off cover that ignores the normal rules — e.g. a manager from another store. The name doesn't have to be on your team. Tick <strong>Whole day</strong> to stand the regular team down for that date (only the cover person works, and that day's cover requirement is treated as handled).</p>
+    <div class="scroller">
+      <table class="grid" style="width:auto">
+        <thead><tr><th style="min-width:100px">Who</th><th>Date</th><th>Hours</th><th title="Stand the regular team down for this date">Whole day</th><th></th></tr></thead>
+        <tbody id="coverBody"></tbody>
+      </table>
+    </div>
+    <button class="addrow" id="addCover">+ Add cover shift</button>
+  </section>
+
+  </details>
+
+  <div class="actions">
+    <button class="btn primary" id="generate">Build rota</button>
+    <button class="btn primary save" id="saveRota" disabled>Saved</button>
+    <button class="btn ghost" id="regenerate" style="display:none">Try another</button>
+    <button class="btn ghost" id="undoBtn" style="display:none" disabled title="Undo the last manual change">&#8630; Undo</button>
+    <button class="btn ghost" id="delMode" style="display:none" title="Turn on, then click any shift to remove it">Delete shifts</button>
+    <div class="spacer"></div>
+    <label class="btn ghost" style="margin:0" title="Bring in a setup saved from the old Rota Builder file">Import setup file<input type="file" id="loadCfg" accept="application/json" style="display:none"></label>
+    <button class="btn ghost" id="clearBtn">Clear requests &amp; cover</button>
+    <button class="btn ghost" id="printBtn" style="display:none">Print / PDF</button>
+    <button class="btn primary" id="xlsxBtn" style="display:none">Download Excel</button>
+    <button class="btn ghost" id="csvBtn" style="display:none">CSV</button>
+  </div>
+
+  <div id="feedback"></div>
+  <div id="results"></div>
+
+  <footer class="tips">
+    <strong>How it decides.</strong> Availability, one shift per person per day, the days-in-a-row limit (checked across week boundaries), approved holidays and the full weekend off are hard rules it never breaks. Coverage, contracted hours, fair weekend sharing and preferences are balanced as well as the numbers allow. If a day needs more people than are free, it leaves that shift open and lists it under <strong>Warnings</strong>. The team comes from the directory. Your setup saves as you type; press <strong>Save rota</strong> to keep the rota, then <strong>Publish</strong> above so staff can see it.
+  </footer>
+</div>
+
+<script src="/rota/builder.js"></script>
+<script src="/rota/bridge.js"></script>
+</body>
+</html>

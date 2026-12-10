@@ -43,15 +43,22 @@ const mStart = month + '-01';
 const mEnd = isoD(new Date(Date.UTC(now.getFullYear(), now.getMonth() + 1, 0)));
 const store = (n) => stores.find((s) => s.name === n).id;
 
-// Made-up shifts for Notting Hill this month: one person works 7 days in a row so a warning shows.
+// Rotas: one per shop, plus made-up teams.
+const groups = stores.filter((x) => x.kind === 'store').map((x, i) => ({ id: id(950 + i), name: x.name, kind: 'shop', store_id: x.id, member_ids: [], sort: i }))
+  .concat([{ id: id(990), name: 'Stock team', kind: 'team', store_id: store('Cricklewood'), member_ids: [id(1), id(2)], sort: 101 }]);
+const gid = (n) => groups.find((g) => g.name === n).id;
+const firstMonday = (s) => { let d = s; while (new Date(d + 'T00:00:00Z').getUTCDay() !== 1) d = addD(d, 1); return d; };
+const nextMonthStart = (m) => { const [y, mo] = m.split('-').map(Number); return mo === 12 ? `${y + 1}-01-01` : `${y}-${pad(mo + 1)}-01`; };
+
+// Made-up shifts for Notting Hill this period.
 function seedShifts() {
   const out = []; let n = 0;
+  const start = firstMonday(mStart), end = addD(firstMonday(nextMonthStart(month)), -1);
   const nh = people.filter((p) => p.location === 'Notting Hill' && p.active && p.full_name);
-  for (let d = mStart; d <= mEnd; d = addD(d, 1)) {
+  for (let d = start; d <= end; d = addD(d, 1)) {
     const dow = new Date(d + 'T00:00:00Z').getUTCDay();
     nh.forEach((p, i) => {
-      const works = i === 0 ? d <= addD(mStart, 6) || (dow + i) % 3 !== 0 : (dow + i) % 3 !== 0;
-      if (works) out.push({ id: id(5000 + n++), store_id: store('Notting Hill'), employee_id: p.id, shift_date: d, start_time: i % 2 ? '11:00:00' : '09:30:00', end_time: i % 2 ? '19:30:00' : '18:00:00', break_minutes: 30, note: null });
+      if ((dow + i) % 3 !== 0) out.push({ id: id(5000 + n++), group_id: gid('Notting Hill'), store_id: store('Notting Hill'), employee_id: p.id, shift_date: d, start_time: i % 2 ? '11:00:00' : '09:45:00', end_time: i % 2 ? '19:30:00' : '18:15:00', break_minutes: 30, note: null });
     });
   }
   return out;
@@ -87,60 +94,65 @@ async function run(mode, viewport, name, steps) {
   const browser = await chromium.launch();
   const page = await browser.newPage({ viewport });
   const errors = [];
-  let shifts = seedShifts(), periods = [], n = 0;
+  let shifts = seedShifts(), periods = [], setups = {}, n = 0;
   page.on('pageerror', (e) => errors.push(name + ': ' + e.message));
   page.on('console', (m) => { if (m.type() === 'error') errors.push(name + ': ' + m.text()); });
-  page.on('dialog', (d) => d.dismiss());
+  page.on('dialog', (d) => d.accept());
   await page.route('**/functions/v1/staff-app', async (route) => {
     if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 200, body: 'ok' });
     const b = JSON.parse(route.request().postData() || '{}');
     const ok = (j) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(j) });
     if (b.action === 'status') return ok({ lock_set: mode !== 'setup' });
     if (b.action === 'unlock' || b.action === 'setup') return ok({ token: 'test-token', expires_at: '2030-01-01T00:00:00Z' });
-    if (b.action === 'bootstrap') return ok({ employees: people, stores });
+    if (b.action === 'bootstrap') return ok({ employees: people, stores, groups });
     if (b.action === 'get') return ok({ employee: { ...people.find((p) => p.id === b.id), employment_type: 'Permanent', working_pattern: 'Full-time', personal_mobile: '07000 000000', emergency_contact_name: 'Sam Example', emergency_contact_relationship: 'Sibling', skills: ['First Aid'] } });
-    if (b.action === 'store_save' || b.action === 'rules_save') return ok({ stores });
+    if (b.action === 'store_save') return ok({ stores });
     if (b.action === 'rota_get') {
-      const ms = b.month + '-01', me = isoD(new Date(Date.UTC(+b.month.slice(0, 4), +b.month.slice(5, 7), 0)));
-      const p = periods.find((x) => x.store_id === b.store_id && x.start_date >= addD(ms, -7) && x.start_date <= addD(me, -7)) || { id: null, store_id: b.store_id, start_date: ms, end_date: me, status: 'draft' };
-      const sh = shifts.filter((x) => x.store_id === b.store_id && x.shift_date >= addD(p.start_date, -7) && x.shift_date <= addD(p.end_date, 7));
-      return ok({ period: p, shifts: sh, elsewhere: [] });
+      const ms = b.month + '-01', nms = nextMonthStart(b.month);
+      const p = periods.find((x) => x.group_id === b.group_id && x.start_date >= addD(ms, -10) && x.start_date < addD(nms, -10)) ||
+        { id: b.group_id === gid('Notting Hill') && b.month === month ? id(8999) : null, group_id: b.group_id, start_date: firstMonday(ms), end_date: addD(firstMonday(nms), -1), status: 'draft' };
+      return ok({ group: groups.find((g) => g.id === b.group_id), period: p, shifts: shifts.filter((x) => x.group_id === b.group_id && x.shift_date >= p.start_date && x.shift_date <= p.end_date), setup: setups[b.group_id] || null });
     }
-    if (b.action === 'period_save') {
-      let p = periods.find((x) => x.id === b.id);
-      if (!p) { p = { id: id(8000 + n++), store_id: b.store_id, status: 'draft' }; periods.push(p); }
-      Object.assign(p, { start_date: b.start_date, end_date: b.end_date }); if (b.publish != null) p.status = b.publish ? 'published' : 'draft';
-      return ok({ period: p });
+    if (b.action === 'rota_save') {
+      shifts = shifts.filter((x) => !(x.group_id === b.group_id && x.shift_date >= b.start_date && x.shift_date <= b.end_date));
+      b.shifts.forEach((x) => shifts.push({ ...x, id: id(6000 + n++), group_id: b.group_id, start_time: x.start_time + ':00', end_time: x.end_time + ':00' }));
+      let p = periods.find((x) => x.group_id === b.group_id && Math.abs(new Date(x.start_date) - new Date(b.start_date)) <= 14 * 864e5);
+      if (!p) { p = { id: id(8000 + n++), group_id: b.group_id, status: 'draft' }; periods.push(p); }
+      Object.assign(p, { start_date: b.start_date, end_date: b.end_date });
+      if (b.setup) setups[b.group_id] = b.setup;
+      if (process.env.DUMP) console.log('rota_save', b.shifts.length, 'shifts', b.start_date, b.end_date, JSON.stringify(b.shifts[0]), 'planner:', JSON.stringify(b.setup && b.setup.planner), 'tool:', b.setup && b.setup.tool);
+      return ok({ period: p, saved: b.shifts.length });
     }
-    if (b.action === 'shift_save') { const sh = { ...b, id: b.id || id(7000 + n++), start_time: b.start_time + ':00', end_time: b.end_time + ':00' }; delete sh.action; shifts = shifts.filter((x) => x.id !== sh.id).concat([sh]); return ok({ shift: sh }); }
-    if (b.action === 'shift_delete') { shifts = shifts.filter((x) => x.id !== b.id); return ok({ ok: true }); }
-    if (b.action === 'rota_import') {
-      if (b.replace_from) shifts = shifts.filter((x) => !(x.store_id === b.store_id && x.shift_date >= b.replace_from && x.shift_date <= b.replace_to));
-      b.shifts.forEach((x) => shifts.push({ ...x, id: id(6000 + n++), store_id: b.store_id, start_time: x.start_time + ':00', end_time: x.end_time + ':00' }));
-      if (b.set_period) { let p = periods.find((x) => x.store_id === b.store_id && Math.abs(new Date(x.start_date) - new Date(b.set_period.start_date)) <= 14 * 864e5); if (!p) { p = { id: id(8000 + n++), store_id: b.store_id, status: 'draft' }; periods.push(p); } Object.assign(p, b.set_period); }
-      return ok({ saved: b.shifts.length });
-    }
+    if (b.action === 'setup_save') { setups[b.group_id] = b.setup; if (process.env.DUMP) console.log('setup_save tool:', b.setup && b.setup.tool, 'keys:', Object.keys(b.setup || {}).join(',')); return ok({ ok: true }); }
+    if (b.action === 'rota_publish') { let p = periods.find((x) => x.id === b.period_id); if (!p) { p = { id: b.period_id, group_id: gid('Notting Hill'), start_date: firstMonday(mStart), end_date: addD(firstMonday(nextMonthStart(month)), -1) }; periods.push(p); } p.status = b.publish ? 'published' : 'draft'; return ok({ period: p }); }
     if (b.action === 'person_rota') return ok({ shifts: shifts.filter((x) => x.employee_id === b.employee_id && x.shift_date >= b.from && x.shift_date <= b.to).sort((a, c) => a.shift_date < c.shift_date ? -1 : 1) });
     return ok({ ok: true });
   });
   await page.goto(base + '/');
   await steps(page);
-  await page.waitForTimeout(300);
-  await page.screenshot({ path: `${out}/${name}.png`, fullPage: false });
+  await page.waitForTimeout(400);
+  await page.screenshot({ path: `${out}/${name}.png`, fullPage: /^5/.test(name) });
   await browser.close();
   return errors;
 }
 
 const unlock = async (p) => { await p.fill('#pass', 'Correct-Horse-9-Battery'); await p.click('#gate-btn'); await p.waitForSelector('.row'); };
-const toRota = async (p, storeName = 'Notting Hill') => {
-  await unlock(p); await p.click('[data-tab="rota"]'); await p.waitForSelector('#r-store');
-  await p.selectOption('#r-store', { label: storeName }); await p.waitForSelector('table.rota, #rota-body p');
+const B = (p) => p.frameLocator('iframe.builder');
+const toRota = async (p, groupName = 'Notting Hill') => {
+  await unlock(p); await p.click('[data-tab="rota"]'); await p.waitForSelector('#r-group');
+  await p.selectOption('#r-group', { label: groupName });
+  await B(p).locator('#results').waitFor(); await p.waitForTimeout(300);
+};
+const toPlanner = async (p, groupName) => {
+  await toRota(p, groupName); await p.click('[data-tool="planner"]');
+  await B(p).locator('#grid table.rota').first().waitFor(); await p.waitForTimeout(300);
 };
 const upload = async (p, buf, fname) => {
   const [fc] = await Promise.all([p.waitForEvent('filechooser'), p.click('[data-act="upload"]')]);
   await fc.setFiles({ name: fname, mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', buffer: buf });
 };
 const desk = { width: 1280, height: 800 }, phone = { width: 390, height: 844 };
+const file = () => process.env.UPLOAD_FILE ? fs.readFileSync(process.env.UPLOAD_FILE) : sampleWorkbook();
 
 const all = [];
 all.push(...await run('setup', desk, '1-setup', async (p) => {
@@ -149,28 +161,47 @@ all.push(...await run('setup', desk, '1-setup', async (p) => {
 all.push(...await run('unlock', desk, '2-people', unlock));
 all.push(...await run('unlock', desk, '3-profile', async (p) => { await unlock(p); await p.click('text=Cam Patel'); await p.waitForSelector('#p-rota table, #p-rota p'); }));
 all.push(...await run('unlock', desk, '4-admin', async (p) => { await unlock(p); await p.click('[data-tab="admin"]'); await p.waitForSelector('#stores tr'); }));
-all.push(...await run('unlock', desk, '5-rota-manager', (p) => toRota(p)));
-all.push(...await run('unlock', desk, '5b-rota-cell', async (p) => { await toRota(p); await p.click('td.cell:not(.on) button'); await p.waitForSelector('dialog[open]'); await p.fill('dialog input[name="shift"]', '10-6'); }));
-all.push(...await run('unlock', desk, '5c-rota-staff', async (p) => { await toRota(p); await p.click('[data-act="publish"]'); await p.waitForTimeout(150); await p.click('[data-mode="staff"]'); }));
-all.push(...await run('unlock', desk, '5d-upload-tab', async (p) => { await toRota(p); await upload(p, process.env.UPLOAD_FILE ? fs.readFileSync(process.env.UPLOAD_FILE) : sampleWorkbook(), 'Master rota.xlsx'); await p.waitForSelector('dialog[open]'); }));
+all.push(...await run('unlock', desk, '5-rota-saved', (p) => toRota(p)));
+all.push(...await run('unlock', desk, '5b-rota-setup', async (p) => { await toRota(p, 'Stock team'); }));
+all.push(...await run('unlock', desk, '5c-rota-built', async (p) => {
+  await toRota(p); await B(p).locator('#setup summary').click(); await B(p).locator('#generate').click(); await p.waitForTimeout(500);
+  await B(p).locator('#saveRota').click(); await p.waitForTimeout(400);
+}));
+all.push(...await run('unlock', desk, '5d-rota-typed', async (p) => {
+  await toRota(p); const c = B(p).locator('td.cell:not([draggable])').first(); await c.dblclick(); await B(p).locator('.typein input').fill('10-6'); await B(p).locator('.typein input').press('Enter'); await p.waitForTimeout(300);
+}));
 all.push(...await run('unlock', desk, '5e-upload-preview', async (p) => {
-  await toRota(p, process.env.UPLOAD_STORE || 'Notting Hill');
-  await upload(p, process.env.UPLOAD_FILE ? fs.readFileSync(process.env.UPLOAD_FILE) : sampleWorkbook(), 'Master rota.xlsx');
-  await p.waitForSelector('dialog[open]');
+  await toRota(p, process.env.UPLOAD_GROUP || 'Notting Hill'); await upload(p, file(), 'Master rota.xlsx'); await p.waitForSelector('dialog[open]');
   if (process.env.UPLOAD_TAB) await p.selectOption('dialog select[name="t"]', process.env.UPLOAD_TAB);
   await p.click('dialog [type=submit]'); await p.waitForSelector('dialog[open] .namemap');
   if (process.env.DUMP) console.log(await p.evaluate(() => document.querySelector('dialog[open]').innerText));
 }));
 all.push(...await run('unlock', desk, '5f-uploaded', async (p) => {
-  await toRota(p, process.env.UPLOAD_STORE || 'Notting Hill');
-  await upload(p, process.env.UPLOAD_FILE ? fs.readFileSync(process.env.UPLOAD_FILE) : sampleWorkbook(), 'Master rota.xlsx');
-  await p.waitForSelector('dialog[open]');
+  await toRota(p, process.env.UPLOAD_GROUP || 'Notting Hill'); await upload(p, file(), 'Master rota.xlsx'); await p.waitForSelector('dialog[open]');
   if (process.env.UPLOAD_TAB) await p.selectOption('dialog select[name="t"]', process.env.UPLOAD_TAB);
   await p.click('dialog [type=submit]'); await p.waitForSelector('dialog[open] .namemap');
-  await p.click('dialog [type=submit]'); await p.waitForSelector('dialog[open]', { state: 'detached' }); await p.waitForSelector('table.rota');
-  if (process.env.DUMP) console.log(await p.evaluate(() => document.querySelector('#rota-tools').innerText + '\n' + document.querySelector('table.rota').innerText.slice(0, 3000)));
+  await p.click('dialog [type=submit]'); await p.waitForTimeout(600);
+  await B(p).locator('#saveRota').click(); await p.waitForTimeout(500);
+}));
+all.push(...await run('unlock', desk, '5g-rota-staff', async (p) => { await toRota(p); await p.click('[data-act="publish"]'); await p.waitForTimeout(200); await p.click('[data-mode="staff"]'); await B(p).locator('#results').waitFor(); await p.waitForTimeout(400); }));
+all.push(...await run('unlock', desk, '5h-planner', (p) => toPlanner(p)));
+all.push(...await run('unlock', desk, '5i-planner-typed', async (p) => {
+  await toPlanner(p);
+  const empty = B(p).locator('td.cell input[value=""]');
+  await empty.nth(0).fill('9-5'); await empty.nth(3).fill('H'); await p.waitForTimeout(200);
+  await B(p).locator('#saveRota').click(); await p.waitForTimeout(500);
+  await p.click('[data-tool="builder"]'); await B(p).locator('#results').waitFor(); await p.waitForTimeout(300);
+  await p.click('[data-tool="planner"]'); await B(p).locator('#grid table.rota').first().waitFor(); await p.waitForTimeout(300);
+  const vals = await B(p).locator('td.cell input').evaluateAll((els) => els.map((e) => e.value).filter(Boolean));
+  if (!vals.includes('H') || !vals.includes('09:00-17:00')) throw new Error('planner lost cells: ' + vals.join(' '));
+  if (process.env.DUMP) console.log('planner cells after round trip:', vals.length, vals.slice(0, 6).join(' '));
+}));
+all.push(...await run('unlock', desk, '5j-planner-staff', async (p) => {
+  await toPlanner(p); await p.click('[data-act="publish"]'); await p.waitForTimeout(200);
+  await p.click('[data-mode="staff"]'); await B(p).locator('#grid table.rota').first().waitFor(); await p.waitForTimeout(400);
 }));
 all.push(...await run('unlock', phone, '6-phone-people', unlock));
 all.push(...await run('unlock', phone, '7-phone-profile', async (p) => { await unlock(p); await p.click('text=Dani Okoro'); await p.waitForSelector('#p-rota table, #p-rota p'); }));
 all.push(...await run('unlock', phone, '8-phone-rota', (p) => toRota(p)));
+all.push(...await run('unlock', desk, '9-name-opens-profile', async (p) => { await toRota(p); await B(p).locator('a.plink').first().click(); await p.waitForSelector('.head'); }));
 console.log(all.length ? 'ERRORS:\n' + all.join('\n') : 'no page errors');

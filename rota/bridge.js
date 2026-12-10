@@ -1,0 +1,226 @@
+/* Connects the Rota Builder (builder.js) to the staff app around it.
+ * The app page (js/tabs/rota.js) provides Y2K.rotaHost: the rota's team from the directory, its saved
+ * shifts and setup, and save/publish calls. Nothing is kept in this browser's storage. */
+(function () {
+  'use strict';
+  var host = window.parent && window.parent.Y2K && window.parent.Y2K.rotaHost;
+  var ctx = null, loading = true, dirty = false;
+
+  function pad(n) { return (n < 10 ? '0' : '') + n; }
+  function mins(t) { var p = String(t).split(':'); return +p[0] * 60 + +p[1]; }
+  function hm(x) { return pad(Math.floor(x / 60)) + ':' + pad(x % 60); }
+  function q4(x) { return Math.round(x * 4) / 4; }
+
+  // "10-6", "9:30-17:30", "0930-1730", "10am-6pm", "9-5:30" -> {s, e} in minutes; a plain number -> hours
+  function parseShift(str) {
+    var t = String(str || '').toLowerCase().replace(/\(.*$/, '').replace(/[*?]/g, '').trim().replace(/[–—]/g, '-').replace(/\s+/g, '').replace(/\bto\b/g, '-');
+    if (/^\d{1,2}(\.\d+)?h?$/.test(t)) return { len: +t.replace('h', '') };
+    var m = /^(\d{1,2})(?:[:.]?(\d{2}))?(am|pm)?-(\d{1,2})(?:[:.]?(\d{2}))?(am|pm)?$/.exec(t);
+    if (!m) return null;
+    function to24(h, mi, ap) { h = +h; mi = +(mi || 0); if (ap === 'pm' && h < 12) h += 12; if (ap === 'am' && h === 12) h = 0; return h * 60 + mi; }
+    var a = to24(m[1], m[2], m[3]), b = to24(m[4], m[5], m[6]);
+    if (!m[6] && b <= a && b < 12 * 60) b += 12 * 60;
+    if (a >= b || b > 24 * 60 - 1 || +(m[2] || 0) > 59 || +(m[5] || 0) > 59) return null;
+    return { s: a, e: b };
+  }
+  // paid hours for a clock span, using the builder's unpaid-break rule
+  function paidFor(span) {
+    var brk = (timing && timing.brk) || 0, th = (timing && timing.thresh) || 0;
+    var paid = span / 60;
+    if (brk && paid - brk / 60 >= th) paid -= brk / 60;
+    return q4(paid);
+  }
+
+  function setDirty(v) {
+    dirty = v;
+    var b = $('saveRota'); if (b) { b.disabled = !v; b.textContent = v ? 'Save rota' : 'Saved'; }
+    if (host) host.dirty(v);
+  }
+
+  /* ---- setup: saved per rota in the staff app, never in this browser ---- */
+  function setupOut() {
+    var cfg = currentCfg();
+    var idOf = {}; staff.forEach(function (p) { idOf[p.name] = p.id; });
+    cfg.staff = staff.map(function (p) { return Object.assign({}, p); });
+    cfg.requests = requests.map(function (r) { return Object.assign({}, r, { whoId: idOf[r.who] || null }); });
+    cfg.coverShifts = coverShifts.map(function (c) { return Object.assign({}, c); });
+    delete cfg.settings.store; delete cfg.settings.startDate; delete cfg.settings.weeks;
+    // keep what the Planner saved for this rota
+    var old = ctx.setup || {};
+    if (old.planner) cfg.planner = old.planner;
+    if (old.tool) cfg.tool = old.tool;
+    return cfg;
+  }
+  window.saveState = function () {
+    if (loading || !ctx || ctx.readonly || !host) return;
+    host.saveSetup(setupOut());
+  };
+  window.loadState = function () { return false; };
+
+  // Default settings for someone from the directory, before the manager changes them.
+  function defaultsFor(m) {
+    var ft = m.pattern === 'Full-time', pt = m.pattern === 'Part-time';
+    return {
+      id: m.id, name: m.name, role: m.manager ? 'Manager' : 'Sales Assistant',
+      type: ft ? 'Full-time' : pt ? 'Part-time' : 'Zero-hours',
+      min: ft ? 40 : pt ? 8 : 0, max: ft ? 40 : pt ? 24 : 40,
+      minDays: ft ? 5 : pt ? 1 : 0, maxDays: 5, priority: false, avail: [1, 1, 1, 1, 1, 1, 1]
+    };
+  }
+  var KEEP = ['role', 'type', 'min', 'max', 'minDays', 'maxDays', 'priority', 'avail'];
+  function key(x) { return String(x || '').toLowerCase().replace(/[^a-z]/g, ''); }
+  // Team = the directory's people for this rota. Saved settings are matched by id, or by name for an imported file.
+  function mergeStaff(saved) {
+    saved = saved || [];
+    return ctx.members.map(function (m) {
+      var s = saved.filter(function (x) { return x.id && x.id === m.id; })[0] ||
+        saved.filter(function (x) { return !x.id && (key(x.name) === key(m.name) || key(x.name) === key(m.first)); })[0];
+      var p = defaultsFor(m);
+      if (s) KEEP.forEach(function (k) { if (s[k] !== undefined) p[k] = Array.isArray(s[k]) ? s[k].slice() : s[k]; });
+      return p;
+    });
+  }
+  function remapRequests(list) {
+    var byId = {}, byKey = {};
+    staff.forEach(function (p) { byId[p.id] = p.name; byKey[key(p.name)] = p.name; });
+    ctx.members.forEach(function (m) { byKey[key(m.first)] = byKey[key(m.first)] || m.name; });
+    return (list || []).map(function (r) {
+      var who = (r.whoId && byId[r.whoId]) || byKey[key(r.who)];
+      return who ? Object.assign({}, r, { who: who }) : null;
+    }).filter(Boolean);
+  }
+
+  function weeksOf(p) { return Math.max(1, Math.min(6, Math.round((Date.parse(p.end_date) - Date.parse(p.start_date)) / 864e5 / 7 + 1 / 7))); }
+  function showButtons(on) {
+    ['regenerate', 'printBtn', 'csvBtn', 'xlsxBtn', 'undoBtn', 'delMode'].forEach(function (id) { var b = $(id); if (b) b.style.display = on ? '' : 'none'; });
+  }
+
+  // Put saved (or uploaded) shifts on the grid. Each keeps its own times.
+  function loadShifts(list) {
+    readTiming();
+    var M = buildModel(), forced = planWeekendOff(M), ST = newState(), skipped = 0;
+    var byId = {}; staff.forEach(function (p) { if (p.id) byId[p.id] = p; });
+    (list || []).forEach(function (sh) {
+      var p = byId[sh.employee_id]; if (!p) { skipped++; return; }
+      var o = Math.round((parseISO(sh.shift_date) - M.settings.start) / 864e5);
+      if (o < 0 || o >= M.settings.N || ST.assign[p.name].has(o)) { skipped++; return; }
+      var a = mins(sh.start_time), b = mins(sh.end_time);
+      var len = sh.break_minutes != null ? q4((b - a - sh.break_minutes) / 60) : paidFor(b - a);
+      addAssign(ST, p.name, o, len);
+      var sl = ST.assign[p.name].get(o);
+      sl.tm = [hm(a), hm(b)];
+      if (sh.note) sl.note = sh.note;
+    });
+    var W = buildWarnings(M, ST, forced);
+    lastRota = { M: M, ST: ST, forced: forced, W: W };
+    undoStack = []; updateUndoBtn(); delModeOn = false; $('delMode').classList.remove('on');
+    renderResults(M, ST, forced, W);
+    showButtons(true);
+    return skipped;
+  }
+
+  // Shifts to save, with the times shown on the grid.
+  function collect() {
+    var M = lastRota.M, ST = lastRota.ST, out = [], ext = 0;
+    for (var o = 0; o < M.settings.N; o++) {
+      var map = dayTimes(DAYFULL[o % 7], workedOn(M, ST, o));
+      staff.forEach(function (p) {
+        var sl = ST.assign[p.name] && ST.assign[p.name].get(o); if (!sl || !p.id) return;
+        var tm = sl.tm || map[p.name]; if (!tm || !tm[0]) return;
+        var a = mins(tm[0]), b = mins(tm[1]); if (b <= a) return;
+        var brk = Math.max(0, Math.round(b - a - sl.len * 60));
+        out.push({ employee_id: p.id, shift_date: iso(addDays(M.settings.start, o)), start_time: tm[0], end_time: tm[1], break_minutes: brk || null, note: sl.note || null });
+      });
+      (M.pins[o] || []).forEach(function (pin) { if (!pin.internal) ext++; });
+    }
+    return { shifts: out, external: ext, start: iso(M.settings.start), end: iso(addDays(M.settings.start, M.settings.N - 1)) };
+  }
+
+  function save() {
+    if (!lastRota || !host) return;
+    var c = collect(), b = $('saveRota');
+    b.disabled = true; b.textContent = 'Saving…';
+    host.save({ start_date: c.start, end_date: c.end, shifts: c.shifts, setup: setupOut() }).then(function () {
+      setDirty(false);
+      toast(c.shifts.length + ' shifts saved' + (c.external ? '. ' + c.external + ' cover shift' + (c.external === 1 ? '' : 's') + ' for people outside this rota stay in the setup only' : ''));
+    }).catch(function (e) { setDirty(true); toast(e.message || 'Couldn’t save', true); });
+  }
+
+  // Double-click an empty day: type "10-6", "9:30-17:30" or just hours ("8").
+  function typeShift(person, o) {
+    if (!lastRota || document.body.classList.contains('readonly')) return;
+    var old = document.querySelector('.typein'); if (old) old.remove();
+    var td = document.querySelector('#results td.cell[data-person="' + CSS.escape(person) + '"][data-o="' + o + '"]'); if (!td) return;
+    var r = td.getBoundingClientRect(), box = document.createElement('div');
+    box.className = 'typein';
+    box.innerHTML = '<div><input placeholder="10-6 or 8" aria-label="Shift for ' + person.replace(/"/g, '') + '"><small>Enter to add · Esc to close</small></div>';
+    box.style.left = Math.max(4, Math.min(window.scrollX + r.left, window.scrollX + document.documentElement.clientWidth - 170)) + 'px';
+    box.style.top = (window.scrollY + r.bottom + 4) + 'px';
+    document.body.appendChild(box);
+    var inp = box.querySelector('input'); inp.focus();
+    function close() { box.remove(); }
+    inp.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape') return close();
+      if (e.key !== 'Enter') return;
+      var v = parseShift(inp.value); if (!v) { toast('Type a shift like 10-6, 9:30-17:30 or 8', true); return; }
+      var M = lastRota.M, ST = lastRota.ST, err = placementError(person, o, M);
+      if (err) { toast(err, true); return; }
+      snapshot();
+      if (v.len) addAssign(ST, person, o, q4(v.len));
+      else { addAssign(ST, person, o, paidFor(v.e - v.s)); ST.assign[person].get(o).tm = [hm(v.s), hm(v.e)]; }
+      close(); refreshResults(); toast(person + ': shift added');
+    });
+    inp.addEventListener('blur', function () { setTimeout(close, 150); });
+  }
+
+  window.Y2KB = {
+    rendered: function () { if (!loading) setDirty(true); if (host) host.resize(); },
+    typeShift: typeShift,
+    afterImport: function () { staff = mergeStaff(staff); requests = remapRequests(requests); },
+    // from an upload on the app page: dates, shifts with times, and H (holiday) days
+    importShifts: function (d) {
+      $('startDate').value = d.start; $('weeks').value = d.weeks;
+      (d.holidays || []).forEach(function (h) {
+        var p = staff.filter(function (x) { return x.id === h.employee_id; })[0];
+        if (p && !requests.some(function (r) { return r.who === p.name && r.type === 'Holiday' && r.date === h.date; }))
+          requests.push({ who: p.name, type: 'Holiday', date: h.date, end: '' });
+      });
+      renderReq();
+      var skipped = loadShifts(d.shifts);
+      setDirty(true); saveState();
+      toast(d.shifts.length - skipped + ' shifts loaded. Check them, then press Save rota');
+    }
+  };
+
+  function init() {
+    if (!host) { document.body.innerHTML = '<p style="padding:20px">Open this from the Rota tab.</p>'; return; }
+    ctx = host.context();
+    seed();
+    if (ctx.setup) applyConfig(JSON.parse(JSON.stringify(ctx.setup)));
+    staff = mergeStaff(ctx.setup && ctx.setup.staff);
+    requests = remapRequests(ctx.setup && ctx.setup.requests);
+    coverShifts = (ctx.setup && ctx.setup.coverShifts) || [];
+    $('store').value = ctx.group.name;
+    $('startDate').value = ctx.period.start_date;
+    $('weeks').value = weeksOf(ctx.period);
+    if (ctx.readonly) document.body.classList.add('readonly');
+    renderAll();
+    $('addStaff').style.display = 'none';
+    loadShifts(ctx.shifts);
+    if (!ctx.shifts.length) {
+      var n = document.createElement('div'); n.className = 'emptynote';
+      n.textContent = ctx.readonly ? 'This rota hasn’t been published yet.'
+        : 'Nothing saved for these weeks yet. Open “Set up and build”, check the team and what each day needs, then press Build rota. Or use Upload above.';
+      $('results').prepend(n);
+    }
+    $('setup').open = !ctx.readonly && !ctx.shifts.length && !(ctx.setup && ctx.setup.settings);
+    $('saveRota').onclick = save;
+    $('results').addEventListener('click', function (e) {
+      var a = e.target.closest && e.target.closest('a.plink');
+      if (a) { e.preventDefault(); host.showPerson(a.getAttribute('data-pid')); }
+    });
+    $('setup').addEventListener('toggle', function () { host.resize(); });
+    loading = false; setDirty(false); host.resize();
+  }
+  init();
+})();

@@ -25,7 +25,7 @@ const ITERATIONS = 210000;
 const ADMIN_LABEL = "Sameer";   // whose directory passcode authorises the one-time setup
 const STORE_COLS = "id,name,kind,lat,lng,radius_m,sort,active,warn_max_days,warn_weekend_off,warn_max_week_hours,warn_min_rest_hours";
 const LIST_COLS = "id,employee_id,full_name,preferred_name,pronouns,job_title,function,location,additional_locations," +
-  "line_manager_ids,role_status,active,old_profile,photo_path,work_email,start_date";
+  "line_manager_ids,role_status,active,old_profile,photo_path,work_email,start_date,working_pattern";
 
 function cors(req: Request) {
   const o = req.headers.get("origin") || "";
@@ -168,13 +168,15 @@ async function signPhotos(rows: any[]) {
 
 // Everything the shell needs on first paint, in one round trip.
 async function bootstrap() {
-  const [emps, stores] = await Promise.all([
+  const [emps, stores, groups] = await Promise.all([
     db.from("employees").select(LIST_COLS).order("full_name"),
     db.from("staff_stores").select(STORE_COLS).order("sort"),
+    db.from("rota_groups").select("id,name,kind,store_id,member_ids,sort").eq("active", true).order("sort"),
   ]);
   if (emps.error) throw emps.error;
   if (stores.error) throw stores.error;
-  return { employees: await signPhotos(emps.data || []), stores: stores.data || [] };
+  if (groups.error) throw groups.error;
+  return { employees: await signPhotos(emps.data || []), stores: stores.data || [], groups: groups.data || [] };
 }
 
 async function getOne(id: string) {
@@ -208,155 +210,130 @@ async function saveStore(body: any) {
 }
 
 
-/* ---------- rota (phase 2) ---------- */
+/* ---------- rota (phase 2) ----------
+ * A rota belongs to a group: a shop (people based at that location) or a head-office team
+ * (a fixed member list). The page is the Rota Builder; it saves a whole period at a time. */
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const UUID = /^[0-9a-f-]{36}$/i;
-const SHIFT_COLS = "id,store_id,employee_id,shift_date,start_time,end_time,break_minutes,note,updated_at,updated_by";
+const SHIFT_COLS = "id,group_id,store_id,employee_id,shift_date,start_time,end_time,break_minutes,note,updated_at";
+const GROUP_COLS = "id,name,kind,store_id,member_ids,sort";
+const PERIOD_COLS = "id,group_id,start_date,end_date,status,published_at,published_by,saved_at";
 
 function isoDate(d: Date) { return d.toISOString().slice(0, 10); }
 function addDays(s: string, n: number) { const d = new Date(s + "T00:00:00Z"); d.setUTCDate(d.getUTCDate() + n); return isoDate(d); }
-function monthRange(month: string) {
-  if (!/^\d{4}-\d{2}$/.test(month)) throw new Http(400, "Bad month.");
-  const [y, m] = month.split("-").map(Number);
-  const start = `${month}-01`;
-  const end = isoDate(new Date(Date.UTC(y, m, 0)));
-  return { start, end };
-}
+function firstMondayOnOrAfter(s: string) { const d = new Date(s + "T00:00:00Z"); const k = (8 - d.getUTCDay()) % 7; d.setUTCDate(d.getUTCDate() + k); return isoDate(d); }
+function monthStart(month: string) { if (!/^\d{4}-\d{2}$/.test(month)) throw new Http(400, "Bad month."); return `${month}-01`; }
+function nextMonth(month: string) { const [y, m] = month.split("-").map(Number); return m === 12 ? `${y + 1}-01` : `${y}-${String(m + 1).padStart(2, "0")}`; }
 function time(v: unknown) {
   const s = String(v || "").trim();
   const m = /^(\d{1,2}):(\d{2})(?::\d{2})?$/.exec(s);
   if (!m || Number(m[1]) > 23 || Number(m[2]) > 59) throw new Http(400, "Times must be like 09:30.");
   return `${m[1].padStart(2, "0")}:${m[2]}`;
 }
-async function storeOk(id: string) {
-  if (!UUID.test(id)) throw new Http(400, "Bad store.");
-  const { data } = await db.from("staff_stores").select("id").eq("id", id).maybeSingle();
-  if (!data) throw new Http(404, "That store doesn't exist.");
+async function groupOf(id: string) {
+  if (!UUID.test(id)) throw new Http(400, "Bad rota.");
+  const { data } = await db.from("rota_groups").select(GROUP_COLS).eq("id", id).maybeSingle();
+  if (!data) throw new Http(404, "That rota doesn't exist.");
+  return data;
 }
 
-// The period for a store and month: a saved one that starts in that month, or the calendar month.
-async function periodFor(store_id: string, month: string) {
-  const { start, end } = monthRange(month);
-  const { data } = await db.from("rota_periods").select("id,store_id,start_date,end_date,label,status,published_at,published_by")
-    .eq("store_id", store_id).gte("start_date", addDays(start, -7)).lte("start_date", addDays(end, -7))
-    .order("start_date").limit(1);
-  return (data && data[0]) || { id: null, store_id, start_date: start, end_date: end, label: null, status: "draft" };
+// The period shown for a month: a saved one starting near that month, else whole weeks from the
+// first Monday of the month up to the day before the first Monday of the next month.
+async function periodFor(group_id: string, month: string) {
+  const ms = monthStart(month), nms = monthStart(nextMonth(month));
+  const { data } = await db.from("rota_group_periods").select(PERIOD_COLS).eq("group_id", group_id)
+    .gte("start_date", addDays(ms, -10)).lt("start_date", addDays(nms, -10)).order("start_date").limit(1);
+  if (data && data[0]) return data[0];
+  const start = firstMondayOnOrAfter(ms), end = addDays(firstMondayOnOrAfter(nms), -1);
+  return { id: null, group_id, start_date: start, end_date: end, status: "draft", published_at: null, published_by: null, saved_at: null };
 }
 
 async function rotaGet(body: any) {
-  const store_id = String(body.store_id || ""); await storeOk(store_id);
-  const period = await periodFor(store_id, String(body.month || ""));
-  // A week either side, so warnings for days in a row and rest work across period edges.
-  const from = addDays(period.start_date, -7), to = addDays(period.end_date, 7);
-  const { data: here, error } = await db.from("rota_shifts").select(SHIFT_COLS)
-    .eq("store_id", store_id).gte("shift_date", from).lte("shift_date", to).order("shift_date").limit(5000);
-  if (error) throw error;
-  const ids = [...new Set((here || []).map((s: any) => s.employee_id).concat(Array.isArray(body.employee_ids) ? body.employee_ids.filter((x: unknown) => UUID.test(String(x))).slice(0, 200) : []))];
-  let elsewhere: any[] = [];
-  if (ids.length) {
-    const { data: other } = await db.from("rota_shifts").select(SHIFT_COLS).in("employee_id", ids).neq("store_id", store_id)
-      .gte("shift_date", from).lte("shift_date", to).limit(5000);
-    elsewhere = other || [];
-  }
-  return { period, shifts: here || [], elsewhere };
+  const g = await groupOf(String(body.group_id || ""));
+  const period = await periodFor(g.id, String(body.month || ""));
+  const [shifts, setup] = await Promise.all([
+    db.from("rota_shifts").select(SHIFT_COLS).eq("group_id", g.id).gte("shift_date", period.start_date).lte("shift_date", period.end_date).order("shift_date").limit(5000),
+    db.from("rota_groups").select("setup").eq("id", g.id).single(),
+  ]);
+  if (shifts.error) throw shifts.error;
+  return { group: g, period, shifts: shifts.data || [], setup: setup.data?.setup || null };
 }
 
-async function periodSave(body: any) {
-  const store_id = String(body.store_id || ""); await storeOk(store_id);
+// Save the whole period: replaces this rota's shifts between the dates (and the old dates if they moved).
+async function rotaSave(body: any) {
+  const g = await groupOf(String(body.group_id || ""));
   const start_date = String(body.start_date || ""), end_date = String(body.end_date || "");
-  if (!DATE.test(start_date) || !DATE.test(end_date) || end_date < start_date) throw new Http(400, "Check the period dates.");
-  if ((Date.parse(end_date) - Date.parse(start_date)) / 864e5 > 45) throw new Http(400, "A period can be at most about six weeks.");
-  const row: Record<string, unknown> = { store_id, start_date, end_date };
-  if (body.publish != null) {
-    row.status = body.publish ? "published" : "draft";
-    row.published_at = body.publish ? new Date().toISOString() : null;
-    row.published_by = body.publish ? ADMIN_LABEL : null;
-  }
-  let id = body.id && UUID.test(String(body.id)) ? String(body.id) : null;
-  if (id) {
-    const { error } = await db.from("rota_periods").update(row).eq("id", id);
-    if (error) throw error;
-  } else {
-    const { data, error } = await db.from("rota_periods").upsert(row, { onConflict: "store_id,start_date" }).select("id").single();
-    if (error) throw error;
-    id = data.id;
-  }
-  await audit(body.publish == null ? "period dates" : body.publish ? "rota published" : "rota unpublished", "rota_periods", id, Object.keys(row));
-  const { data } = await db.from("rota_periods").select("id,store_id,start_date,end_date,label,status,published_at,published_by").eq("id", id).single();
-  return { period: data };
-}
-
-function cleanShift(src: any) {
-  const store_id = String(src.store_id || ""), employee_id = String(src.employee_id || ""), shift_date = String(src.shift_date || "");
-  if (!UUID.test(store_id) || !UUID.test(employee_id)) throw new Http(400, "Bad store or person.");
-  if (!DATE.test(shift_date)) throw new Http(400, "Bad date.");
-  const start_time = time(src.start_time), end_time = time(src.end_time);
-  if (end_time <= start_time) throw new Http(400, "The shift must end after it starts.");
-  const b = src.break_minutes === "" || src.break_minutes == null ? null : Number(src.break_minutes);
-  if (b != null && !(Number.isInteger(b) && b >= 0 && b <= 240)) throw new Http(400, "Break must be 0 to 240 minutes.");
-  const note = src.note ? String(src.note).trim().slice(0, 200) : null;
-  return { store_id, employee_id, shift_date, start_time, end_time, break_minutes: b, note: note || null };
-}
-
-async function shiftSave(body: any) {
-  const row = { ...cleanShift(body), updated_at: new Date().toISOString(), updated_by: ADMIN_LABEL };
-  const { data: emp } = await db.from("employees").select("id").eq("id", row.employee_id).maybeSingle();
-  if (!emp) throw new Http(404, "That person isn't in the directory.");
-  let out;
-  if (body.id) {
-    if (!UUID.test(String(body.id))) throw new Http(400, "Bad shift.");
-    out = await db.from("rota_shifts").update(row).eq("id", String(body.id)).select(SHIFT_COLS).single();
-  } else {
-    out = await db.from("rota_shifts").insert(row).select(SHIFT_COLS).single();
-  }
-  if (out.error) throw out.error;
-  await audit(body.id ? "shift edited" : "shift added", "rota_shifts", out.data.id, ["shift_date", "start_time", "end_time", "break_minutes", "note"]);
-  return { shift: out.data };
-}
-
-async function shiftDelete(body: any) {
-  const id = String(body.id || "");
-  if (!UUID.test(id)) throw new Http(400, "Bad shift.");
-  const { error } = await db.from("rota_shifts").delete().eq("id", id);
-  if (error) throw error;
-  await audit("shift deleted", "rota_shifts", id, null);
-  return { ok: true };
-}
-
-// Bulk save: an upload, or a copied month. Optionally clears the store's shifts in a date range first.
-async function rotaImport(body: any) {
-  const store_id = String(body.store_id || ""); await storeOk(store_id);
+  if (!DATE.test(start_date) || !DATE.test(end_date) || end_date < start_date) throw new Http(400, "Check the rota dates.");
+  if ((Date.parse(end_date) - Date.parse(start_date)) / 864e5 > 45) throw new Http(400, "A rota can be at most six weeks.");
   const list = Array.isArray(body.shifts) ? body.shifts : [];
-  if (list.length > 3000) throw new Http(400, "That's too many shifts for one upload (3,000 at most).");
-  const rows = list.map((s: any) => ({ ...cleanShift({ ...s, store_id }), updated_by: ADMIN_LABEL }));
-  const ids = [...new Set(rows.map((r: any) => r.employee_id))];
+  if (list.length > 2000) throw new Http(400, "That's too many shifts for one rota.");
+  const ids = [...new Set(list.map((x: any) => String(x.employee_id || "")))] as string[];
+  if (ids.some((id) => !UUID.test(id))) throw new Http(400, "Bad person.");
+  const homes = new Map<string, string>();
   if (ids.length) {
-    const { data: emps } = await db.from("employees").select("id").in("id", ids);
-    if ((emps || []).length !== ids.length) throw new Http(400, "Some people in the upload aren't in the directory.");
+    const [{ data: emps }, { data: stores }] = await Promise.all([
+      db.from("employees").select("id,location").in("id", ids),
+      db.from("staff_stores").select("id,name"),
+    ]);
+    if ((emps || []).length !== ids.length) throw new Http(400, "Some people on the rota aren't in the directory.");
+    const byName = new Map((stores || []).map((s: any) => [s.name, s.id]));
+    (emps || []).forEach((e: any) => homes.set(e.id, byName.get(e.location) || g.store_id));
   }
-  if (body.replace_from || body.replace_to) {
-    const a = String(body.replace_from || ""), b = String(body.replace_to || "");
-    if (!DATE.test(a) || !DATE.test(b) || b < a) throw new Http(400, "Bad replace range.");
-    const { error } = await db.from("rota_shifts").delete().eq("store_id", store_id).gte("shift_date", a).lte("shift_date", b);
-    if (error) throw error;
-  }
+  const rows = list.map((x: any) => {
+    const shift_date = String(x.shift_date || "");
+    if (!DATE.test(shift_date) || shift_date < start_date || shift_date > end_date) throw new Http(400, "A shift is outside the rota dates.");
+    const start_time = time(x.start_time), end_time = time(x.end_time);
+    if (end_time <= start_time) throw new Http(400, "A shift must end after it starts.");
+    const b = x.break_minutes === "" || x.break_minutes == null ? null : Number(x.break_minutes);
+    if (b != null && !(Number.isInteger(b) && b >= 0 && b <= 240)) throw new Http(400, "Break must be 0 to 240 minutes.");
+    return {
+      group_id: g.id, store_id: g.kind === "shop" ? g.store_id : homes.get(String(x.employee_id)) || g.store_id,
+      employee_id: String(x.employee_id), shift_date, start_time, end_time, break_minutes: b,
+      note: x.note ? String(x.note).trim().slice(0, 200) : null, updated_by: ADMIN_LABEL,
+    };
+  });
+  // the period row for these dates (re-use the one for this month if its dates moved)
+  const { data: near } = await db.from("rota_group_periods").select(PERIOD_COLS).eq("group_id", g.id)
+    .gte("start_date", addDays(start_date, -14)).lte("start_date", addDays(start_date, 14)).order("start_date").limit(1);
+  const old = near && near[0];
+  const delFrom = old && old.start_date < start_date ? old.start_date : start_date;
+  const delTo = old && old.end_date > end_date ? old.end_date : end_date;
+  const del = await db.from("rota_shifts").delete().eq("group_id", g.id).gte("shift_date", delFrom).lte("shift_date", delTo);
+  if (del.error) throw del.error;
   for (let i = 0; i < rows.length; i += 500) {
     const { error } = await db.from("rota_shifts").insert(rows.slice(i, i + 500));
     if (error) throw error;
   }
-  // Optionally line this store's rota period up with the uploaded file's dates (e.g. a 5-week fiscal month).
-  if (body.set_period) {
-    const a = String(body.set_period.start_date || ""), b = String(body.set_period.end_date || "");
-    if (!DATE.test(a) || !DATE.test(b) || b < a || (Date.parse(b) - Date.parse(a)) / 864e5 > 45) throw new Http(400, "Check the period dates.");
-    const lo = new Date(Date.parse(a) - 14 * 864e5).toISOString().slice(0, 10), hi = new Date(Date.parse(a) + 14 * 864e5).toISOString().slice(0, 10);
-    const { data: near } = await db.from("rota_periods").select("id").eq("store_id", store_id).gte("start_date", lo).lte("start_date", hi).limit(1);
-    const res = near && near.length
-      ? await db.from("rota_periods").update({ start_date: a, end_date: b }).eq("id", near[0].id)
-      : await db.from("rota_periods").insert({ store_id, start_date: a, end_date: b });
-    if (res.error) throw res.error;
-  }
-  await audit(body.replace_from ? "rota replaced" : "rota imported", "rota_shifts", store_id, [`${rows.length} shifts`]);
-  return { saved: rows.length };
+  const prow: Record<string, unknown> = { group_id: g.id, start_date, end_date, saved_at: new Date().toISOString() };
+  const res = old
+    ? await db.from("rota_group_periods").update(prow).eq("id", old.id).select(PERIOD_COLS).single()
+    : await db.from("rota_group_periods").insert(prow).select(PERIOD_COLS).single();
+  if (res.error) throw res.error;
+  if (body.setup !== undefined) await setupSave({ group_id: g.id, setup: body.setup }, true);
+  await audit("rota saved", "rota_groups", g.id, [`${rows.length} shifts`, `${start_date} to ${end_date}`]);
+  return { period: res.data, saved: rows.length };
+}
+
+async function setupSave(body: any, quiet = false) {
+  const g = await groupOf(String(body.group_id || ""));
+  const setup = body.setup ?? null;
+  if (setup !== null && (typeof setup !== "object" || JSON.stringify(setup).length > 200000)) throw new Http(400, "That setup is too big.");
+  const { error } = await db.from("rota_groups").update({ setup, updated_at: new Date().toISOString() }).eq("id", g.id);
+  if (error) throw error;
+  if (!quiet) await audit("rota setup", "rota_groups", g.id, ["setup"]);
+  return { ok: true };
+}
+
+async function rotaPublish(body: any) {
+  const id = String(body.period_id || "");
+  if (!UUID.test(id)) throw new Http(400, "Save the rota before publishing it.");
+  const pub = !!body.publish;
+  const { data, error } = await db.from("rota_group_periods").update({
+    status: pub ? "published" : "draft", published_at: pub ? new Date().toISOString() : null, published_by: pub ? ADMIN_LABEL : null,
+  }).eq("id", id).select(PERIOD_COLS).single();
+  if (error) throw error;
+  await audit(pub ? "rota published" : "rota unpublished", "rota_group_periods", id, ["status"]);
+  return { period: data };
 }
 
 async function personRota(body: any) {
@@ -366,23 +343,6 @@ async function personRota(body: any) {
     .gte("shift_date", from).lte("shift_date", to).order("shift_date").limit(400);
   if (error) throw error;
   return { shifts: data || [] };
-}
-
-async function rulesSave(body: any) {
-  const id = String(body.id || ""); await storeOk(id);
-  const n = (v: unknown) => (v === "" || v == null ? null : Number(v));
-  const patch = {
-    warn_max_days: n(body.warn_max_days), warn_weekend_off: !!body.warn_weekend_off,
-    warn_max_week_hours: n(body.warn_max_week_hours), warn_min_rest_hours: n(body.warn_min_rest_hours),
-  };
-  if (patch.warn_max_days != null && !(Number.isInteger(patch.warn_max_days) && patch.warn_max_days >= 1 && patch.warn_max_days <= 14)) throw new Http(400, "Days in a row must be 1 to 14.");
-  if (patch.warn_max_week_hours != null && !(patch.warn_max_week_hours >= 1 && patch.warn_max_week_hours <= 100)) throw new Http(400, "Weekly hours must be 1 to 100.");
-  if (patch.warn_min_rest_hours != null && !(patch.warn_min_rest_hours >= 1 && patch.warn_min_rest_hours <= 24)) throw new Http(400, "Rest must be 1 to 24 hours.");
-  const { error } = await db.from("staff_stores").update(patch).eq("id", id);
-  if (error) throw error;
-  await audit("rota warnings", "staff_stores", id, Object.keys(patch));
-  const { data } = await db.from("staff_stores").select(STORE_COLS).order("sort");
-  return { stores: data || [] };
 }
 
 Deno.serve(async (req) => {
@@ -404,12 +364,10 @@ Deno.serve(async (req) => {
         case "store_save": out = await saveStore(body); break;
         case "change_passcode": out = await changePasscode(body); break;
         case "rota_get": out = await rotaGet(body); break;
-        case "period_save": out = await periodSave(body); break;
-        case "shift_save": out = await shiftSave(body); break;
-        case "shift_delete": out = await shiftDelete(body); break;
-        case "rota_import": out = await rotaImport(body); break;
+        case "rota_save": out = await rotaSave(body); break;
+        case "setup_save": out = await setupSave(body); break;
+        case "rota_publish": out = await rotaPublish(body); break;
         case "person_rota": out = await personRota(body); break;
-        case "rules_save": out = await rulesSave(body); break;
         case "lock": await db.from("staff_sessions").delete().eq("token_hash", tokenHash); out = { ok: true }; break;
         default: throw new Http(400, "Unknown action.");
       }

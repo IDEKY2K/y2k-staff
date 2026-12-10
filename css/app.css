@@ -177,3 +177,9 @@ table.prota tr.now td { font-weight: 700; }
   table.prota tr, .namemap tr { display: table-row; }
   table.prota td, .namemap td { display: table-cell; padding: 5px 4px; border-bottom: 1px solid var(--line); }
 }
+
+/* rota: the Rota Builder sits in a frame */
+iframe.builder { display: block; width: 100%; min-height: 400px; border: 0; background: transparent; }
+.namemap tr.off td:first-child { color: var(--muted); }
+.rota-tools .seg.tool { margin-left: auto; }
+.rota-tools .seg.tool button { padding: 4px 12px; font-size: 13px; }
