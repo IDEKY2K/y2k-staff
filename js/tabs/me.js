@@ -77,7 +77,7 @@
       var chip = h.status === 'requested' ? '<span class="chip warn">Waiting</span>'
         : h.status === 'approved' ? (past ? '<span class="chip">Taken</span>' : '<span class="chip ok">Approved</span>')
         : '<span class="chip bad">Not approved</span>';
-      return '<li class="' + (past ? 'past' : '') + '"><div><b>' + esc(Y.niceRange(h.start_date, h.end_date)) + '</b> <span class="muted">' + esc(Y.days1(h.days)) + (type !== 'holiday' ? ' · ' + esc(Y.TYPES[type].label) : '') + '</span>' +
+      return '<li class="' + (past ? 'past' : '') + '"><div><b>' + esc(Y.niceRange(h.start_date, h.end_date)) + '</b> <span class="muted">' + esc(Y.days1(h.days)) + (type !== 'holiday' ? ' · ' + esc(Y.leave(type).label) : '') + '</span>' +
         (h.note ? '<div class="muted small">You said: “' + esc(h.note) + '”</div>' : '') +
         (h.status === 'declined' && h.decision_note ? '<div class="small reason">Why: “' + esc(h.decision_note) + '”</div>' : '') + '</div><span class="grow"></span>' + chip +
         (h.status === 'requested' ? '<button class="btn small ghost" type="button" data-withdraw="' + esc(h.id) + '">Withdraw</button>' : '') + '</li>';
@@ -90,12 +90,16 @@
     }).join('') + '</ul>' : '<p class="muted">None this year.</p>') + '</section>';
 
     var ec = [e.emergency_contact_name, e.emergency_contact_relationship ? '(' + e.emergency_contact_relationship + ')' : '', e.emergency_contact_number].filter(Boolean).join(' ');
+    var may = (Y.state().settings && Y.state().settings.profile && Y.state().settings.profile.self_edit) || [];
+    var NAMES = { preferred_name: 'preferred name', pronouns: 'pronouns', photo: 'photo', personal_mobile: 'personal mobile', personal_email: 'personal email', emergency_contact: 'emergency contact' };
+    var mayText = may.map(function (k) { return NAMES[k]; }).filter(Boolean);
+    mayText = mayText.length > 1 ? mayText.slice(0, -1).join(', ') + ' and ' + mayText[mayText.length - 1] : mayText.join('');
     html += '<div class="me-two">' + (s.mode === 'page' ? '<section class="me-sect"><div class="sect-head"><h2>My details</h2>' +
-      (Y.viewing() ? '' : '<button class="btn small" type="button" data-x="edit">Change</button>') + '</div><dl class="kv">' +
+      (Y.viewing() || !may.length ? '' : '<button class="btn small" type="button" data-x="edit">Change</button>') + '</div><dl class="kv">' +
       kvRow('Preferred name', e.preferred_name) + kvRow('Pronouns', e.pronouns) + kvRow('Role', e.job_title) + kvRow('Store', e.location) +
       kvRow('Manager', managers.join(', ')) + kvRow('Started', e.start_date ? Y.fmtDate(e.start_date) : '') + kvRow('Work email', e.work_email) +
       kvRow('Personal mobile', e.personal_mobile) + kvRow('Personal email', e.personal_email) + kvRow('Emergency contact', ec) +
-      '</dl><p class="muted small">You can change your preferred name, pronouns, photo, contact details and emergency contact. Anything else, ask HR.</p></section>' : '') +
+      '</dl><p class="muted small">' + (may.length ? 'You can change your ' + esc(mayText) + '. Anything else, ask HR.' : 'Your details are kept by HR. Ask your manager if something needs changing.') + '</p></section>' : '') +
       '<section class="me-sect"><h2>How time off works</h2>' + rules(p) + '</section></div>';
 
     view.querySelector('#me-body').innerHTML = html;
@@ -142,7 +146,7 @@
       for (var i = 0; i < 7; i++) wk.push(addDays(start, w * 7 + i));
       var cells = wk.map(function (x) {
         var dt = d0(x), list = byDay[x] || [], o = off[x], bh = Y.bankHoliday(x), cls = 'day' + (x === t ? ' now' : '') + (x < t ? ' past' : ''), inner;
-        if (o && o.k === 'hol') { cls += o.type === 'holiday' ? ' hol' : ' leave'; inner = o.type === 'holiday' ? 'Holiday' : Y.TYPES[o.type].label; }
+        if (o && o.k === 'hol') { cls += Y.leave(o.type).allowance ? ' hol' : ' leave'; inner = Y.leave(o.type).label; }
         else if (o && o.k === 'sick') { cls += ' sick'; inner = 'Sick'; }
         else if (list.length) {
           cls += ' in';
@@ -175,7 +179,7 @@
     return '<section class="me-sect"><h2>Off in your team</h2><ul class="me-list">' + list.map(function (x) {
       var p = st.byId[x.employee_id];
       return '<li>' + Y.avatar(p) + '<div><b>' + esc(p ? Y.name(p) : 'Someone') + '</b> <span class="muted">' + esc(Y.niceRange(x.start_date, x.end_date)) + '</span></div><span class="grow"></span>' +
-        '<span class="chip">' + (x.holiday ? 'Holiday' : 'Off') + '</span></li>';
+        '<span class="chip">' + (x.holiday ? esc(Y.leave('holiday').label) : 'Off') + '</span></li>';
     }).join('') + '</ul></section>';
   }
   function editMine() {
@@ -198,9 +202,9 @@
     var d = s.data, y = d.year, t = Y.today(), p = Y.state().byId[s.who] || d.employee, pol = Y.state().policy;
     var used = Y.usedDays(d.holidays.filter(function (h) { return h.status === 'approved'; }), y) + Y.bhUsed(p, y);
     var waiting = Y.usedDays(d.holidays.filter(function (h) { return h.status === 'requested'; }), y);
-    var types = ['holiday', 'day_off', 'medical', 'dependants', 'bereavement', 'jury', 'unpaid', 'other'];
+    var types = Y.leaveChoices();
     Y.dialog('<form method="dialog" class="formgrid"><h2>Ask for time off</h2>' +
-      '<label>What for<select name="type">' + types.map(function (k) { return '<option value="' + k + '">' + esc(Y.TYPES[k].label) + '</option>'; }).join('') + '</select>' +
+      '<label>What for<select name="type">' + types.map(function (k) { return '<option value="' + esc(k) + '">' + esc(Y.leave(k).label) + '</option>'; }).join('') + '</select>' +
       '<small class="muted kind-hint"></small></label>' +
       '<div class="two"><label>First day<input type="date" name="a" required min="' + t + '"></label>' +
       '<label>Last day<input type="date" name="b" required min="' + t + '"></label></div>' +
@@ -210,14 +214,18 @@
       '<div class="actions"><button class="btn" value="close" formnovalidate>Close</button><button class="btn primary" type="submit">Send request</button></div></form>', function (dl) {
       var f = dl.querySelector('form'), err = f.querySelector('.err'), hints = f.querySelector('.ask-hints'), touched = false;
       var KIND = {
-        holiday: 'Comes out of your holiday allowance.', day_off: 'A day you can’t work, for the rota. It doesn’t use your allowance.',
-        medical: 'For appointments you can’t move. Doesn’t use your allowance.', dependants: 'Emergency time to look after someone who depends on you.',
-        bereavement: 'Your manager will talk to you about this. Doesn’t use your allowance.', jury: 'Bring your summons to your manager.',
-        unpaid: 'Unpaid. Your manager will check it with the Senior Store Manager.', other: 'Tell your manager what it’s for in the note.'
+        day_off: 'A day you can’t work, for the rota.', medical: 'For appointments you can’t move.', dependants: 'Emergency time to look after someone who depends on you.',
+        bereavement: 'Your manager will talk to you about this.', jury: 'Bring your summons to your manager.', other: 'Tell your manager what it’s for in the note.'
       };
+      // what a kind means for them: the allowance and pay come from Admin, the rest from the managers' manual
+      function kindHint(k) {
+        var t = Y.leave(k);
+        if (t.allowance) return 'Comes out of your holiday allowance.';
+        return [KIND[k] || '', 'Doesn’t use your allowance.', t.paid ? '' : 'Unpaid' + (pol.escalate_to ? ': your manager will check it with the ' + pol.escalate_to + '.' : '.')].filter(Boolean).join(' ');
+      }
       function sum() {
-        f.querySelector('.kind-hint').textContent = KIND[f.type.value];
-        var out = [], n = Number(f.days.value || 0), a = f.a.value, b = f.b.value, hol = f.type.value === 'holiday';
+        f.querySelector('.kind-hint').textContent = kindHint(f.type.value);
+        var out = [], n = Number(f.days.value || 0), a = f.a.value, b = f.b.value, hol = Y.leave(f.type.value).allowance;
         if (a && b && n) {
           if (hol && d.allowance != null && a.slice(0, 4) === String(y)) {
             var left = num(d.allowance - used - waiting - n);
@@ -225,7 +233,7 @@
           } else if (hol && d.allowance == null) out.push(['', 'Your ' + y + ' allowance isn’t set yet.']);
           var dl0 = Y.deadlineFor(a);
           if (t > dl0) out.push(['warn', 'This is after the deadline (' + Y.niceDay(dl0) + ') for ' + Y.MONTHS[+a.slice(5, 7) - 1] + ', when the rota may already be done. Your manager will see that.']);
-          if (Y.isRetail(p) && hol && Y.blackoutDays(a, b)) out.push(['bad', 'It’s in the shops’ Christmas blackout (' + Y.blackoutLabel() + '), so it’s likely to be a no.']);
+          if (Y.isRetail(p) && hol && Y.blackoutDays(a, b)) out.push(['bad', 'It’s in the shops’ ' + Y.blackoutName() + ' (' + Y.blackoutLabel() + '), so it’s likely to be a no.']);
           var others = (d.peers_off || []).filter(function (x) { return x.start_date <= b && x.end_date >= a; });
           if (others.length) out.push(['warn', others.length === 1 ? 'Someone else on your rota is off, or has asked, on some of those days.' : others.length + ' others on your rota are off, or have asked, on some of those days.']);
           else out.push(['', 'Nobody else on your rota is off then.']);

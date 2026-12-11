@@ -1,6 +1,6 @@
 /* Time off tab. Holidays, other leave and sickness for everyone, in four views:
  *  Requests  what people have asked for, oldest first (first come, first served), with the checks from the
- *            managers' manual: allowance, deadline, Christmas blackout, who else is off, rota days, weekends.
+ *            managers' manual: allowance, deadline, the blackout, who else is off, rota days, weekends.
  *  Calendar  a month wall chart grouped by shop and team, with bank holidays. Tap a day to book time off.
  *  Balances  each person's allowance, taken, booked, asked and left for the year (1 Jan to 31 Dec).
  *  Sickness  sick days this year and the back-to-work chats still to do. Dates only, never reasons.
@@ -42,7 +42,7 @@
     var asked = Y.usedDays(mine(d.pending || [], p.id), y);
     var bhPast = Y.bhUsed(p, y, true), bhAhead = Y.bhUsed(p, y, false);
     var al = allowance(p.id);
-    var other = hol.filter(function (h) { return Y.typeOf(h) !== 'holiday'; }).reduce(function (n, h) { return n + Number(h.days || 0); }, 0);
+    var other = hol.filter(function (h) { return !Y.leave(Y.typeOf(h)).allowance; }).reduce(function (n, h) { return n + Number(h.days || 0); }, 0);
     return {
       allowance: al, taken: num(taken + bhPast), booked: num(booked + bhAhead), asked: num(asked),
       left: al == null ? null : num(al - all - bhPast - bhAhead), other: num(other), sick: Y.sickDays(mine(d.sickness, p.id), y)
@@ -52,7 +52,7 @@
   // Holiday days in the year split into taken (up to today) and still to come, spread over each booking's weekdays.
   function split(list, y, t) {
     var a = y + '-01-01', b = y + '-12-31', taken = 0, ahead = 0;
-    list.filter(function (h) { return Y.typeOf(h) === 'holiday'; }).forEach(function (h) {
+    list.filter(function (h) { return Y.leave(Y.typeOf(h)).allowance; }).forEach(function (h) {
       var from = h.start_date < a ? a : h.start_date, to = h.end_date > b ? b : h.end_date;
       if (from > to) return;
       var all = Y.weekdays(h.start_date, h.end_date), days = Number(h.days || 0);
@@ -147,7 +147,7 @@
       mini('Left', b.left == null ? '–' : b.left, b.left != null && b.left < 0 ? 'bad' : '') + mini('Other leave', b.other) + mini('Sick days', b.sick) + '</div>' +
       (list.length ? '<ul class="me-list">' + list.map(function (h) {
         var chip = h.status === 'requested' ? '<span class="chip warn">Asked</span>' : '<span class="chip ok">Approved</span>';
-        return '<li><div><b>' + esc(Y.niceRange(h.start_date, h.end_date)) + '</b> <span class="muted">' + esc(Y.days1(h.days)) + ' · ' + esc(Y.TYPES[Y.typeOf(h)].label) + '</span>' +
+        return '<li><div><b>' + esc(Y.niceRange(h.start_date, h.end_date)) + '</b> <span class="muted">' + esc(Y.days1(h.days)) + ' · ' + esc(Y.leave(Y.typeOf(h)).label) + '</span>' +
           (h.note ? '<div class="muted small">“' + esc(h.note) + '”</div>' : '') + '</div><span class="grow"></span>' + chip +
           (h.status === 'approved' ? '<button class="btn small ghost w" type="button" data-open="hol:' + esc(h.id) + '">Change</button>' : '') + '</li>';
       }).join('') + '</ul>' : '<p class="muted">Nothing booked in ' + y + '.</p>') + '</section>';
@@ -168,7 +168,7 @@
     if (recent.length) {
       html += '<section class="card decided"><h2>Decided in the last 45 days</h2><ul class="dec-list">' + recent.map(function (r) {
         var p = Y.state().byId[r.employee_id];
-        return '<li><div><b>' + (p ? Y.personLink(p) : 'Someone') + '</b> <span class="muted">' + esc(Y.TYPES[Y.typeOf(r)].label.toLowerCase()) + '</span> ' + esc(Y.niceRange(r.start_date, r.end_date)) +
+        return '<li><div><b>' + (p ? Y.personLink(p) : 'Someone') + '</b> <span class="muted">' + esc(Y.leave(Y.typeOf(r)).label.toLowerCase()) + '</span> ' + esc(Y.niceRange(r.start_date, r.end_date)) +
           ' <span class="muted small">' + esc(Y.days1(r.days)) + '</span>' +
           (r.decision_note ? '<div class="muted small">Reason given: “' + esc(r.decision_note) + '”</div>' : '') + '</div><span class="grow"></span>' +
           (r.status === 'approved' ? '<span class="chip ok">Approved</span>' : '<span class="chip bad">Declined</span>') +
@@ -176,12 +176,12 @@
       }).join('') + '</ul></section>';
     }
     html += '</div><aside class="card rulebook"><h2>The rules</h2><ul>' +
-      '<li>Ask by the <b>' + ordinal(pol.deadline_day || 10) + '</b> of the month before, so rotas can be built by the 20th and published by the 25th.</li>' +
-      '<li>Shops: <b>' + (pol.max_off_store || 1) + '</b> person off per shop at a time' + (pol.max_off_retail ? ', and generally ' + pol.max_off_retail + ' across all shops' : '') + '. Exceptions go to the Senior Store Manager.</li>' +
-      (pol.blackout_from ? '<li>No shop holiday from <b>' + esc(Y.blackoutLabel()) + '</b>.</li>' : '') +
+      '<li>Ask by the <b>' + ordinal(pol.deadline_day || 10) + '</b> of the month before, so rotas can be built by the ' + ordinal(pol.rota_built_day || 20) + ' and published by the ' + ordinal(pol.rota_publish_day || 25) + '.</li>' +
+      '<li>Shops: <b>' + (pol.max_off_store || 1) + '</b> person off per shop at a time' + (pol.max_off_retail ? ', and generally ' + pol.max_off_retail + ' across all shops' : '') + '.' + (pol.escalate_to ? ' Exceptions go to the ' + esc(pol.escalate_to) + '.' : '') + '</li>' +
+      (pol.blackout_from ? '<li>' + esc(Y.blackoutName()) + ': no shop holiday from <b>' + esc(Y.blackoutLabel()) + '</b>.</li>' : '') +
       '<li>First come, first served. Reply within <b>' + (pol.decide_within_days || 7) + ' days</b>, and always give the real reason for a no.</li>' +
       '<li>Full time is <b>' + (pol.ft_days || 28) + ' days</b> a year' + (pol.office_bank_holidays ? ', and office staff’s bank holidays come out of it' : '') + '; part time is pro rata. The year runs 1 January to 31 December and unused days don’t carry over.</li>' +
-      '<li>Unpaid leave, compassionate leave and requests from store managers go to the Senior Store Manager.</li>' +
+      (pol.escalate_to ? '<li>Unpaid leave, compassionate leave and requests from shop managers go to the ' + esc(pol.escalate_to) + '.</li>' : '') +
       '<li>Sickness isn’t holiday. After any sickness, have a back-to-work chat.</li></ul>' +
       '<p class="muted small">Change these in Admin, Holiday rules.</p></aside></div>';
     view.querySelector('#h-body').innerHTML = html;
@@ -220,9 +220,9 @@
           var m = mark[p.id + '|' + x], w = d0(x).getUTCDay(), bh = Y.bankHoliday(x);
           var cls = (w % 6 === 0 ? 'we' : '') + (x === t ? ' now' : '') + (bh && usual && usual.indexOf(w) >= 0 ? ' bhday' : '');
           if (m) {
-            var label = m.kind === 'sick' ? 'S' : m.kind === 'ask' ? '?' : Y.TYPES[m.type].short;
-            var kcls = m.kind === 'hol' && m.type !== 'holiday' ? 'leave' : m.kind;
-            return '<td class="' + cls + ' ' + kcls + '"><button type="button" data-open="' + m.kind + ':' + esc(m.id) + '" title="' + esc((m.kind === 'sick' ? 'Sick' : m.kind === 'ask' ? 'Asked for: ' + Y.TYPES[m.type].label : Y.TYPES[m.type].label) + ', ' + Y.name(p) + ' ' + nice(x)) + '">' + label + '</button></td>';
+            var label = m.kind === 'sick' ? 'S' : m.kind === 'ask' ? '?' : Y.leave(m.type).short;
+            var kcls = m.kind === 'hol' && !Y.leave(m.type).allowance ? 'leave' : m.kind;
+            return '<td class="' + cls + ' ' + kcls + '"><button type="button" data-open="' + m.kind + ':' + esc(m.id) + '" title="' + esc((m.kind === 'sick' ? 'Sick' : m.kind === 'ask' ? 'Asked for: ' + Y.leave(m.type).label : Y.leave(m.type).label) + ', ' + Y.name(p) + ' ' + nice(x)) + '">' + label + '</button></td>';
           }
           if (Y.viewing() || (p.id === meId && !admin)) return '<td class="' + cls + '"' + (bh ? ' title="' + esc(bh) + '"' : '') + '></td>';
           return '<td class="' + cls + '"><button type="button" data-new="' + esc(p.id) + '|' + x + '" aria-label="Book time off for ' + esc(Y.name(p) + ' on ' + nice(x)) + '"' + (bh ? ' title="' + esc(bh) + '"' : '') + '></button></td>';

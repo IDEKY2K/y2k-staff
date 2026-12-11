@@ -33,7 +33,6 @@ const MAX_IP_FAILS = 30;         // wrong tries from one address per 15 minutes
 const ITERATIONS = 210000;       // the admin passcode (same as the directory)
 const PW_ITERATIONS = 600000;    // staff passwords
 const INVITE_DAYS = 7;
-const GRACE = 5;                 // minutes late before it counts
 const ADMIN_LABEL = "Sameer";    // whose directory passcode authorises the one-time setup
 const STORE_COLS = "id,name,kind,lat,lng,radius_m,sort,active,warn_max_days,warn_weekend_off,warn_max_week_hours,warn_min_rest_hours," +
   "address,postcode,opening_hours,square_location_id";
@@ -173,7 +172,7 @@ async function changePasscode(c: Ctx, body: any) {
 type Level = "staff" | "manager" | "hr" | "admin";
 const LEVELS: Level[] = ["staff", "manager", "hr", "admin"];
 const RANK: Record<Level, number> = { staff: 0, manager: 1, hr: 2, admin: 3 };
-type Org = { emps: any[]; byId: Map<string, any>; groups: any[]; storeName: Map<string, string>; members: Map<string, string[]> };
+type Org = { emps: any[]; byId: Map<string, any>; groups: any[]; storeName: Map<string, string>; members: Map<string, string[]>; rules: L.RoleRules };
 type Scope = { all: boolean; people: Set<string>; manage: Set<string>; member: Set<string> };
 type Ctx = {
   via: "passcode" | "account" | "view_as";   // view_as: the passcode looking as someone else, read only
@@ -184,7 +183,7 @@ type Ctx = {
   group_ids: string[];                       // the rotas they look after
   pay: boolean;
   tokenHash: string;
-  _org?: Org; _scope?: Scope;
+  _org?: Org; _scope?: Scope; _set?: Settings;
 };
 
 const displayName = (e: any) => String(e.preferred_name && e.full_name && !e.full_name.startsWith(e.preferred_name)
@@ -236,27 +235,28 @@ async function viewAs(c: Ctx, id: string, lvl: string): Promise<Ctx> {
   if (!e || !L.live(e)) throw new Http(404, "That person isn't in the directory.");
   const o = await org(c);
   const mine = o.groups.filter((g) => (o.members.get(g.id) || []).includes(id));
-  const guess: Level = L.leadTitle(e.job_title) && mine.length ? "manager" : "staff";
+  const guess: Level = L.leadTitle(e.job_title, o.rules) && mine.length ? "manager" : "staff";
   const level: Level = (["staff", "manager", "hr"] as string[]).includes(lvl) ? lvl as Level
     : a ? (a.level === "admin" ? "hr" : a.level) : guess;
-  const group_ids = a && (a.group_ids || []).length ? a.group_ids : level === "manager" && L.leadTitle(e.job_title) ? mine.map((g) => g.id) : [];
+  const group_ids = a && (a.group_ids || []).length ? a.group_ids : level === "manager" && L.leadTitle(e.job_title, o.rules) ? mine.map((g) => g.id) : [];
   return { via: "view_as", level, rank: RANK[level], actor: `${ADMIN_LABEL} (preview)`, employee_id: id, account_id: null, group_ids, pay: false, tokenHash: c.tokenHash, _org: o };
 }
 
 // The company's shape, loaded once per request: people, rotas and who is on each.
 async function org(c: Ctx): Promise<Org> {
   if (c._org) return c._org;
-  const [emps, g, s] = await Promise.all([
+  const [emps, g, s, set] = await Promise.all([
     pages(() => db.from("employees").select("id,full_name,preferred_name,job_title,location,additional_locations,line_manager_ids,role_status,active,working_pattern").order("id")),
     db.from("rota_groups").select(GROUP_COLS).eq("active", true).order("sort"),
     db.from("staff_stores").select("id,name"),
+    settings(c),
   ]);
   if (g.error) throw g.error;
   const storeName = new Map<string, string>((s.data || []).map((x: any) => [x.id, x.name]));
   const groups = g.data || [];
   c._org = {
-    emps, byId: new Map(emps.map((e: any) => [e.id, e])), groups, storeName,
-    members: new Map(groups.map((x: any) => [x.id, L.membersOf(x, emps, storeName)])),
+    emps, byId: new Map(emps.map((e: any) => [e.id, e])), groups, storeName, rules: set.rules,
+    members: new Map(groups.map((x: any) => [x.id, L.membersOf(x, emps, storeName, set.rules)])),
   };
   return c._org;
 }
@@ -327,11 +327,55 @@ const POLICY_DEFAULTS = {
   max_off_store: 1,           // people off at one shop at the same time
   max_off_retail: 1,          // shop staff off across all shops at the same time
   decide_within_days: 7,      // reply to a request within this many days
-  office_bank_holidays: false, // bank holidays on an office worker's usual days come out of their allowance
+  office_bank_holidays: true,  // bank holidays on an office worker's usual days come out of their allowance (decided 11 Dec 2026)
+  blackout_name: "Christmas blackout", // what the blackout is called on the page
+  escalate_to: "Senior Store Manager", // who decides shop managers' time off, and leave that isn't holiday
+  rota_built_day: 20,         // rotas built and sent for checking by this day of the month before...
+  rota_publish_day: 25,       // ...and published by this day
 };
-async function policyGet() {
-  const { data } = await db.from("staff_settings").select("value").eq("key", "holiday_policy").maybeSingle();
-  return { ...POLICY_DEFAULTS, ...((data && data.value) || {}) };
+
+/* ---------- settings an admin changes in the app ----------
+ * Everything that used to be fixed in code lives in staff_settings, one row per area, over a preset that is
+ * how the company works today. Nothing here needs a code change or a redeploy: save it in Admin and every
+ * page picks it up (pages also reload these by themselves every few minutes). */
+const SELF_ALL = ["preferred_name", "pronouns", "photo", "personal_mobile", "personal_email", "emergency_contact"];
+const CLOCK_PRESET = { grace_min: 5, missed_out_hours: L.MAX_OPEN_H, default_radius_m: 150 };
+const PROFILE_PRESET = { skills: ["First Aid", "Fire Marshal"], self_edit: SELF_ALL };
+const BANK_PRESET = { region: "england-and-wales", auto: true, removed: [] as string[], checked_at: null as string | null };
+type Settings = {
+  policy: typeof POLICY_DEFAULTS; roles: L.Roles; rules: L.RoleRules; leave: L.LeaveType[];
+  clock: typeof CLOCK_PRESET; profile: typeof PROFILE_PRESET; bank: typeof BANK_PRESET;
+};
+async function settings(c?: Ctx | null): Promise<Settings> {
+  if (c && c._set) return c._set;
+  const { data, error } = await db.from("staff_settings").select("key,value");
+  if (error) throw error;
+  const v = new Map<string, any>((data || []).map((r: any) => [r.key, r.value || {}]));
+  const roles: L.Roles = { ...L.ROLE_PRESET, ...(v.get("roles") || {}) };
+  const out: Settings = {
+    policy: { ...POLICY_DEFAULTS, ...(v.get("holiday_policy") || {}) },
+    roles, rules: L.roleRules(roles),
+    leave: L.leaveTypes(v.get("leave_types")),
+    clock: { ...CLOCK_PRESET, ...(v.get("clock") || {}) },
+    profile: { ...PROFILE_PRESET, ...(v.get("profile") || {}) },
+    bank: { ...BANK_PRESET, ...(v.get("bank_holidays") || {}) },
+  };
+  if (c) c._set = out;
+  return out;
+}
+async function policyGet(c?: Ctx | null) { return (await settings(c)).policy; }
+// What the pages get: the settings, and the presets so Admin can put any area back the way it started.
+function pageSettings(s: Settings) {
+  return {
+    roles: s.roles, leave_types: s.leave, clock: s.clock, profile: s.profile, bank_holidays: { region: s.bank.region, auto: s.bank.auto },
+  };
+}
+const PRESETS = { roles: L.ROLE_PRESET, leave_types: L.LEAVE_PRESET, clock: CLOCK_PRESET, profile: PROFILE_PRESET, policy: POLICY_DEFAULTS };
+const leaveOf = (s: Settings, key: string) => s.leave.find((t) => t.key === key) || s.leave.find((t) => t.key === "other")!;
+// Booking rows read from the database carry the kind in type (built-in) or leave_key (added in Admin).
+function kinds<T extends Record<string, any>>(rows: T[] | null | undefined): T[] {
+  for (const r of rows || []) { if (r && "leave_key" in r) { if (r.leave_key) (r as any).type = r.leave_key; delete (r as any).leave_key; } }
+  return (rows || []) as T[];
 }
 
 // Everything the shell needs on first paint, in one round trip. Staff and managers get the company
@@ -339,20 +383,22 @@ async function policyGet() {
 async function bootstrap(c: Ctx) {
   const y = Number(todayIso().slice(0, 4));
   const sc = await scope(c);
-  const [emps, stores, groups, policy, bh, work, unread] = await Promise.all([
+  const [emps, stores, groups, set, bh, work, unread] = await Promise.all([
     pages(() => db.from("employees").select(LIST_COLS).order("full_name").order("id")),
     db.from("staff_stores").select(STORE_COLS).order("sort"),
     db.from("rota_groups").select(GROUP_COLS).eq("active", true).order("sort"),
-    policyGet(),
+    settings(c),
     db.from("staff_bank_holidays").select("date,name").gte("date", `${y - 1}-01-01`).lte("date", `${y + 2}-12-31`).order("date"),
     db.from("staff_work_settings").select("employee_id,days_per_week,usual_days"),
     c.employee_id ? db.from("staff_notifications").select("id", { count: "exact", head: true }).eq("employee_id", c.employee_id).is("read_at", null) : Promise.resolve({ count: 0, error: null }),
   ]);
   for (const r of [stores, groups, bh, work]) if (r.error) throw r.error;
   const list = sc.all ? emps : emps.filter((e: any) => e.active !== false).map((e: any) => pick(e, sc.people.has(e.id) ? TEAM_LIST : PUBLIC));
+  // Next year's bank holidays missing: fetch them from GOV.UK in the background (at most once a day).
+  if (set.bank.auto && !(bh.data || []).some((b: any) => b.date.startsWith(String(y + 1)))) later(bankRefresh(null, set, true).catch(() => null));
   return {
     employees: await signPhotos(list), stores: stores.data || [], groups: groups.data || [],
-    me_id: c.employee_id, policy, bank_holidays: bh.data || [],
+    me_id: c.employee_id, policy: set.policy, bank_holidays: bh.data || [], settings: pageSettings(set), presets: PRESETS,
     work: (work.data || []).filter((w: any) => sc.all || sc.people.has(w.employee_id)),
     pending_count: await pendingCount(c),
     unread: (unread as any).count || 0,
@@ -377,19 +423,91 @@ async function getOne(c: Ctx, id: string) {
   return { employee: row, history: (hist as any).data || [], work: (work as any).data || null, access: full ? "full" : team ? "team" : "public" };
 }
 
+/* ---------- shops and offices ----------
+ * An admin adds, renames, archives and reorders places in Admin > Shops and offices. A shop gets its own rota
+ * straight away. Renaming a place renames it on everyone's profile and on its rota, so nothing points at the
+ * old name. Archiving hides a place (and its rota) once nobody is based there; its history is kept. */
+const KINDS = ["store", "head_office", "wholesale"];
+const escLike = (x: string) => x.replace(/[%_\\]/g, (ch) => "\\" + ch);
+function placeName(v: unknown) {
+  const name = String(v || "").trim().replace(/\s+/g, " ");
+  if (name.length < 2 || name.length > 60) throw new Http(400, "Give it a name of 2 to 60 characters.");
+  if (!/^[\p{L}\p{N} &'’().,\/-]+$/u.test(name)) throw new Http(400, "Use letters, numbers, spaces and & ' - . , / ( ) in the name.");
+  return name;
+}
+async function placesOut() {
+  const [st, gs] = await Promise.all([
+    db.from("staff_stores").select(STORE_COLS).order("sort"),
+    db.from("rota_groups").select(GROUP_COLS).eq("active", true).order("sort"),
+  ]);
+  if (st.error) throw st.error;
+  if (gs.error) throw gs.error;
+  return { stores: st.data || [], groups: gs.data || [] };
+}
+// A shop's rota: brought back if it had one, otherwise made (named after the shop).
+async function shopRota(c: Ctx, store: { id: string; name: string; sort: number }) {
+  const now = new Date().toISOString();
+  const { data: had } = await db.from("rota_groups").select("id").eq("store_id", store.id).eq("kind", "shop").order("sort").limit(1);
+  if (had && had.length) {
+    const { error } = await db.from("rota_groups").update({ active: true, updated_at: now }).eq("id", had[0].id);
+    if (error) throw error;
+    return;
+  }
+  const { data: same } = await db.from("rota_groups").select("id").ilike("name", escLike(store.name)).eq("active", true);
+  const { data, error } = await db.from("rota_groups").insert({
+    name: same && same.length ? `${store.name} shop` : store.name, kind: "shop", store_id: store.id, rota_mode: "shifts",
+    member_ids: [], include_ids: [], exclude_ids: [], sort: store.sort, active: true,
+  }).select("id").single();
+  if (error) throw error;
+  await audit(c.actor, "shop rota added", "rota_groups", data.id, ["name", "store_id"]);
+}
+async function shopRotaOff(store_id: string) {
+  const { error } = await db.from("rota_groups").update({ active: false, updated_at: new Date().toISOString() }).eq("store_id", store_id).eq("kind", "shop");
+  if (error) throw error;
+}
+// Everyone based at (or also working at) a place, for renaming and archiving.
+async function peopleAt(name: string) {
+  const emps = await pages(() => db.from("employees").select("id,full_name,location,additional_locations,active,role_status").order("id"));
+  return emps.filter((e: any) => e.location === name || (e.additional_locations || []).includes(name));
+}
+
 async function saveStore(c: Ctx, body: any) {
-  const id = String(body.id || "");
-  if (!/^[0-9a-f-]{36}$/i.test(id)) throw new Http(400, "Bad store.");
+  const id = body.id ? String(body.id) : null;
+  if (id && !UUID.test(id)) throw new Http(400, "Bad place.");
+  const { data: all, error: e0 } = await db.from("staff_stores").select(STORE_COLS).order("sort");
+  if (e0) throw e0;
+  const cur: any = id ? (all || []).find((x: any) => x.id === id) : null;
+  if (id && !cur) throw new Http(404, "That place doesn't exist.");
+  const set = await settings(c);
+  const now = new Date().toISOString();
+  const patch: Record<string, unknown> = { updated_at: now };
+  if (!id || body.name !== undefined) {
+    const name = placeName(body.name);
+    const clash: any = (all || []).find((x: any) => x.id !== id && x.name.toLowerCase() === name.toLowerCase());
+    if (clash) throw new Http(409, clash.active === false ? `${clash.name} is archived. Restore it instead of adding it again.` : `There's already a place called ${clash.name}.`);
+    if (!cur || cur.name !== name) {
+      const { data: team } = await db.from("rota_groups").select("id,store_id,kind").ilike("name", escLike(name)).eq("active", true);
+      if ((team || []).some((g: any) => !(g.kind === "shop" && g.store_id === id))) throw new Http(409, `There's already a team called ${name}. Pick another name, or rename the team first.`);
+    }
+    patch.name = name;
+  }
+  if (!id || body.kind != null) {
+    const kind = String(body.kind || "store");
+    if (!KINDS.includes(kind)) throw new Http(400, "Unknown kind of place.");
+    patch.kind = kind;
+  }
   const num = (v: unknown) => (v === "" || v == null ? null : Number(v));
-  const lat = num(body.lat), lng = num(body.lng), radius = num(body.radius_m);
-  if ((lat == null) !== (lng == null)) throw new Http(400, "Enter both latitude and longitude, or neither.");
-  if (lat != null && !(lat >= 49 && lat <= 61)) throw new Http(400, "Latitude should be a UK value, between 49 and 61.");
-  if (lng != null && !(lng >= -9 && lng <= 2)) throw new Http(400, "Longitude should be a UK value, between -9 and 2.");
-  if (radius == null || !(radius >= 25 && radius <= 2000)) throw new Http(400, "Radius must be 25 to 2000 metres.");
-  const patch: Record<string, unknown> = { lat, lng, radius_m: Math.round(radius), updated_at: new Date().toISOString() };
-  if (body.kind != null) {
-    if (!["store", "head_office", "wholesale"].includes(String(body.kind))) throw new Http(400, "Unknown location type.");
-    patch.kind = String(body.kind);
+  if (!id || body.lat !== undefined || body.lng !== undefined) {
+    const lat = num(body.lat), lng = num(body.lng);
+    if ((lat == null) !== (lng == null)) throw new Http(400, "Enter both latitude and longitude, or neither.");
+    if (lat != null && !(lat >= 49 && lat <= 61)) throw new Http(400, "Latitude should be a UK value, between 49 and 61.");
+    if (lng != null && !(lng >= -9 && lng <= 2)) throw new Http(400, "Longitude should be a UK value, between -9 and 2.");
+    patch.lat = lat; patch.lng = lng;
+  }
+  if (!id || body.radius_m !== undefined) {
+    const radius = body.radius_m === "" || body.radius_m == null ? (cur ? cur.radius_m : set.clock.default_radius_m) : Number(body.radius_m);
+    if (!(radius >= 25 && radius <= 2000)) throw new Http(400, "Radius must be 25 to 2000 metres.");
+    patch.radius_m = Math.round(radius);
   }
   if (body.address !== undefined) patch.address = String(body.address || "").trim().slice(0, 200) || null;
   if (body.postcode !== undefined) {
@@ -409,13 +527,79 @@ async function saveStore(c: Ctx, body: any) {
     }
     patch.opening_hours = Object.keys(out).length ? out : null;
   }
+  if (body.square_location_id !== undefined) {
+    const sq = String(body.square_location_id || "").trim().toUpperCase();
+    if (sq && !/^[A-Z0-9]{6,32}$/.test(sq)) throw new Http(400, "A Square location id is letters and numbers, like L1A2B3C4D5E6F.");
+    patch.square_location_id = sq || null;
+  }
+  if (!id) {
+    const sort = Math.max(0, ...(all || []).map((x: any) => Number(x.sort) || 0)) + 1;
+    const { data, error } = await db.from("staff_stores").insert({ ...patch, sort, active: true }).select("id,name,sort,kind").single();
+    if (error) throw error;
+    await audit(c.actor, "place added", "staff_stores", data.id, Object.keys(patch).filter((k) => k !== "updated_at"));
+    if (data.kind === "store") await shopRota(c, data);
+    return placesOut();
+  }
   const { error } = await db.from("staff_stores").update(patch).eq("id", id);
   if (error) throw error;
-  await audit(c.actor, "store pin", "staff_stores", id, Object.keys(patch).filter((k) => k !== "updated_at"));
-  const { data } = await db.from("staff_stores").select(STORE_COLS).order("sort");
-  return { stores: data || [] };
+  await audit(c.actor, "place saved", "staff_stores", id, Object.keys(patch).filter((k) => k !== "updated_at"));
+  // A new name everywhere the old one was: people's profiles and the shop's rota.
+  if (patch.name && patch.name !== cur.name) {
+    const was = cur.name, to = String(patch.name), moved = await peopleAt(was);
+    for (const e of moved) {
+      const up: Record<string, unknown> = { updated_by: c.actor, updated_at: now };
+      if (e.location === was) up.location = to;
+      if ((e.additional_locations || []).includes(was)) up.additional_locations = e.additional_locations.map((x: string) => (x === was ? to : x));
+      const { error: ue } = await db.from("employees").update(up).eq("id", e.id);
+      if (ue) throw ue;
+    }
+    if (moved.length) await db.from("employee_changes").insert(moved.map((e: any) => ({
+      employee_id: e.id, changed_by: c.actor, action: "place renamed",
+      fields: [e.location === was ? "location" : "", (e.additional_locations || []).includes(was) ? "additional_locations" : ""].filter(Boolean),
+    })));
+    await db.from("rota_groups").update({ name: to, updated_at: now }).eq("store_id", id).eq("kind", "shop").eq("name", was);
+  }
+  // Turned into a shop, or no longer one.
+  if (patch.kind && patch.kind !== cur.kind && cur.active !== false) {
+    if (patch.kind === "store") await shopRota(c, { id, name: String(patch.name || cur.name), sort: cur.sort });
+    else if (cur.kind === "store") await shopRotaOff(id);
+  }
+  return placesOut();
 }
 
+// Archive (or bring back) a place. Not while anyone current is based there or a team works from it.
+async function storeArchive(c: Ctx, body: any) {
+  const id = String(body.id || "");
+  if (!UUID.test(id)) throw new Http(400, "Bad place.");
+  const { data: st } = await db.from("staff_stores").select("id,name,kind,sort,active").eq("id", id).maybeSingle();
+  if (!st) throw new Http(404, "That place doesn't exist.");
+  const on = !!body.active;
+  if (!on) {
+    const here = (await peopleAt(st.name)).filter((e: any) => L.live(e));
+    if (here.length) throw new Http(409, `${here.length === 1 ? "1 person works" : here.length + " people work"} at ${st.name}. Move ${here.length === 1 ? "them" : "everyone"} to another place on their profile first.`);
+    const { data: teams } = await db.from("rota_groups").select("name").eq("store_id", id).eq("kind", "team").eq("active", true);
+    if (teams && teams.length) throw new Http(409, `${teams.map((t: any) => t.name).join(" and ")} ${teams.length === 1 ? "is" : "are"} based at ${st.name}. Change that in Teams and rotas first.`);
+  }
+  const { error } = await db.from("staff_stores").update({ active: on, updated_at: new Date().toISOString() }).eq("id", id);
+  if (error) throw error;
+  if (st.kind === "store") { if (on) await shopRota(c, st); else await shopRotaOff(id); }
+  await audit(c.actor, on ? "place restored" : "place archived", "staff_stores", id, ["active"]);
+  return placesOut();
+}
+
+// The order places are listed in (shops' rotas follow it).
+async function storeOrder(c: Ctx, body: any) {
+  const ids = [...new Set((Array.isArray(body.ids) ? body.ids : []).map(String))] as string[];
+  const { data: all } = await db.from("staff_stores").select("id");
+  if (ids.some((x) => !UUID.test(x)) || ids.length !== (all || []).length || (all || []).some((x: any) => !ids.includes(x.id))) throw new Http(400, "Send every place, in order.");
+  for (let i = 0; i < ids.length; i++) {
+    const { error } = await db.from("staff_stores").update({ sort: i + 1 }).eq("id", ids[i]);
+    if (error) throw error;
+    await db.from("rota_groups").update({ sort: i + 1 }).eq("store_id", ids[i]).eq("kind", "shop");
+  }
+  await audit(c.actor, "places reordered", "staff_stores", null, ["sort"]);
+  return placesOut();
+}
 
 /* ---------- rota (phase 2) ----------
  * A rota belongs to a group: a shop (people based at that location) or a head-office team
@@ -483,6 +667,7 @@ async function rotaGet(c: Ctx, body: any) {
   if (access === "published" && period.status !== "published") {
     return { group: g, period, shifts: [], setup: null, holidays: [], sickness: [], requests: [], access, hidden: true };
   }
+  const set = await settings(c);
   const [shifts, setup, off, requests] = await Promise.all([
     db.from("rota_shifts").select(SHIFT_COLS).eq("group_id", g.id).gte("shift_date", period.start_date).lte("shift_date", period.end_date).order("shift_date").limit(5000),
     db.from("rota_groups").select("setup").eq("id", g.id).single(),
@@ -497,7 +682,7 @@ async function rotaGet(c: Ctx, body: any) {
     if (st) delete st.requests;
     return {
       group: g, period, shifts: shifts.data || [], setup: st, sickness: [], requests: [], access,
-      holidays: off.holidays.filter((h: any) => mem.has(h.employee_id)).map((h: any) => ({ ...h, type: h.type === "holiday" ? "holiday" : "day_off" })),
+      holidays: off.holidays.filter((h: any) => mem.has(h.employee_id)).map((h: any) => ({ ...h, type: leaveOf(set, h.type).allowance ? "holiday" : "day_off" })),
     };
   }
   return { group: g, period, shifts: shifts.data || [], setup: setup.data?.setup || null, ...off, requests, access };
@@ -610,15 +795,16 @@ function niceRange(a: string, b: string) { return a === b ? niceDay(a) : `${nice
 /* ---------- holidays and sickness (phase 3) ----------
  * People ask from My page (requested) and a manager approves or declines; managers and HR can also
  * enter time off directly (approved). Sickness keeps dates only (no medical details). Allowances are days a year. */
-const HOL_COLS = "id,employee_id,start_date,end_date,days,status,type";
+const HOL_COLS = "id,employee_id,start_date,end_date,days,status,type,leave_key";
 const SICK_COLS = "id,employee_id,start_date,end_date,fit_note,rtw_done";
 const REQ_COLS = HOL_COLS + ",note,requested_at,decided_at,decided_by,decision_note,source";
-// Kinds of time off. Only "holiday" comes out of the yearly allowance.
-const TYPES = ["holiday", "day_off", "unpaid", "dependants", "medical", "bereavement", "jury", "other"];
-function typeOf(v: unknown) {
-  const t = String(v || "holiday");
-  if (!TYPES.includes(t)) throw new Http(400, "Unknown kind of time off.");
-  return t;
+// Kinds of time off come from Admin (the preset is the eight from the managers' manual). A kind that's been
+// hidden can't be chosen for new time off, but bookings that already use it keep it.
+async function kindFor(c: Ctx, v: unknown, was: string | null = null) {
+  const key = String(v || "holiday"), t = (await settings(c)).leave.find((x) => x.key === key);
+  if (!t) throw new Http(400, "Unknown kind of time off.");
+  if (!t.on && key !== was) throw new Http(400, `${t.label} isn't offered any more. Choose another kind.`);
+  return key;
 }
 const ME_COLS = "id,full_name,preferred_name,pronouns,job_title,location,additional_locations,line_manager_ids,photo_path,work_email,start_date,working_pattern,active," +
   "personal_mobile,personal_email,emergency_contact_name,emergency_contact_relationship,emergency_contact_number";
@@ -626,8 +812,9 @@ const ME_COLS = "id,full_name,preferred_name,pronouns,job_title,location,additio
 function todayIso() { return L.london(Date.now()).date; }
 function weekdays(a: string, b: string) { return L.weekdays(a, b); }
 // Holiday days used in a year: each booking's days, split by how many of its weekdays fall in the year.
-function usedInYear(list: any[], year: number) {
-  return Math.round(daysIn(list.filter((h) => (h.type || "holiday") === "holiday"), `${year}-01-01`, `${year}-12-31`) * 10) / 10;
+// Only the kinds that come out of the allowance count (just Holiday, unless Admin says otherwise).
+function usedInYear(list: any[], year: number, set: Settings) {
+  return Math.round(daysIn(list.filter((h) => leaveOf(set, L.kindOf(h)).allowance), `${year}-01-01`, `${year}-12-31`) * 10) / 10;
 }
 // Days of bookings that fall between two dates (split by weekdays, like the allowance).
 function daysIn(list: any[], a: string, b: string) {
@@ -655,8 +842,8 @@ async function pendingIn(from: string | null, to: string | null, c: Ctx) {
   if (to) q = q.lte("start_date", to);
   const { data, error } = await q;
   if (error) throw error;
-  const list: any[] = [];
-  for (const r of data || []) if (await canManage(c, r.employee_id)) list.push(r);
+  const list: any[] = [], set = await settings(c);
+  for (const r of kinds(data)) if (await canManage(c, r.employee_id)) list.push(r);
   if (!list.length) return [];
   const ids = [...new Set(list.map((r: any) => r.employee_id))];
   const years = [...new Set(list.map((r: any) => Number(r.start_date.slice(0, 4))))];
@@ -668,8 +855,8 @@ async function pendingIn(from: string | null, to: string | null, c: Ctx) {
       .lte("start_date", `${Math.max(...years)}-12-31`).gte("end_date", `${Math.min(...years)}-01-01`).order("id")),
     pages(() => db.from("rota_shifts").select("employee_id,shift_date").in("employee_id", ids).gte("shift_date", lo).lte("shift_date", hi).order("id")),
     // everyone else off (or asking) on those dates, for the cover checks
-    pages(() => db.from("holiday_bookings").select("id,employee_id,start_date,end_date,status,type,requested_at")
-      .in("status", ["approved", "requested"]).lte("start_date", hi).gte("end_date", lo).order("id")),
+    pages(() => db.from("holiday_bookings").select("id,employee_id,start_date,end_date,status,type,leave_key,requested_at")
+      .in("status", ["approved", "requested"]).lte("start_date", hi).gte("end_date", lo).order("id")).then(kinds),
   ]);
   if (al.error) throw al.error;
   return list.map((r: any) => {
@@ -678,7 +865,7 @@ async function pendingIn(from: string | null, to: string | null, c: Ctx) {
     const onRota = new Set(sh.filter((x: any) => x.employee_id === r.employee_id && x.shift_date >= r.start_date && x.shift_date <= r.end_date).map((x: any) => x.shift_date));
     return {
       ...r, allowance: a && a.days != null ? Number(a.days) : null,
-      used: usedInYear(ap.filter((x: any) => x.employee_id === r.employee_id), y), shift_days: onRota.size,
+      used: usedInYear(ap.filter((x: any) => x.employee_id === r.employee_id), y, set), shift_days: onRota.size,
       others: ov.filter((x: any) => x.id !== r.id && x.employee_id !== r.employee_id && x.start_date <= r.end_date && x.end_date >= r.start_date),
     };
   });
@@ -687,7 +874,7 @@ async function pendingIn(from: string | null, to: string | null, c: Ctx) {
 // Approved holidays and sickness that touch the dates, for showing on rotas.
 async function timeOff(from: string, to: string) {
   const [h, s] = await Promise.all([
-    pages(() => db.from("holiday_bookings").select(HOL_COLS).eq("status", "approved").lte("start_date", to).gte("end_date", from).order("start_date").order("id")),
+    pages(() => db.from("holiday_bookings").select(HOL_COLS).eq("status", "approved").lte("start_date", to).gte("end_date", from).order("start_date").order("id")).then(kinds),
     pages(() => db.from("sickness_records").select(SICK_COLS).lte("start_date", to).or(`end_date.is.null,end_date.gte.${from}`).order("start_date").order("id")),
   ]);
   return { holidays: h, sickness: s };
@@ -711,7 +898,7 @@ async function holidaysGet(c: Ctx, body: any) {
   const mine = (x: any) => sc.all || sc.people.has(x.employee_id);
   return {
     year, holidays: off.holidays.filter(mine), sickness: off.sickness.filter(mine), allowances: (allow.data || []).filter(mine),
-    pending, recent: (recent.data || []).filter(mine),
+    pending, recent: kinds(recent.data).filter(mine),
   };
 }
 
@@ -736,28 +923,30 @@ async function holidaySave(c: Ctx, body: any) {
   const { start_date, end_date } = dateRange(body);
   const days = Number(body.days);
   if (!(days >= 0 && days <= 366) || Math.round(days * 2) !== days * 2) throw new Http(400, "Days must be a whole or half number.");
-  const type = typeOf(body.type);
   const note = body.note === undefined ? undefined : String(body.note || "").trim().slice(0, 300) || null;
   const id = body.id ? String(body.id) : null;
   if (id && !UUID.test(id)) throw new Http(400, "Bad holiday.");
+  let wasKind: string | null = null;
   if (id) {
-    const { data: was } = await db.from("holiday_bookings").select("employee_id").eq("id", id).maybeSingle();
+    const { data: was } = await db.from("holiday_bookings").select("employee_id,type,leave_key").eq("id", id).maybeSingle();
     if (!was) throw new Http(404, "That holiday doesn't exist any more.");
     await mustManage(c, was.employee_id);
+    wasKind = L.kindOf(was);
   }
+  const kind = await kindFor(c, body.type, wasKind);
   let clash = db.from("holiday_bookings").select("id").eq("employee_id", employee_id).eq("status", "approved")
     .lte("start_date", end_date).gte("end_date", start_date).limit(1);
   if (id) clash = clash.neq("id", id);
   const { data: cl } = await clash;
   if (cl && cl.length) throw new Http(409, "They already have holiday booked on some of those days.");
-  const row: Record<string, unknown> = { employee_id, start_date, end_date, days, type, status: "approved", decided_by: c.actor, decided_at: new Date().toISOString() };
+  const row: Record<string, unknown> = { employee_id, start_date, end_date, days, ...L.storeKind(kind), status: "approved", decided_by: c.actor, decided_at: new Date().toISOString() };
   if (note !== undefined) row.note = note;
   const res = id
     ? await db.from("holiday_bookings").update(row).eq("id", id).select(HOL_COLS).single()
     : await db.from("holiday_bookings").insert({ ...row, created_by: c.actor }).select(HOL_COLS).single();
   if (res.error) throw res.error;
   await audit(c.actor, id ? "holiday changed" : "holiday added", "holiday_bookings", res.data.id, ["start_date", "end_date", "days", "type"]);
-  return { holiday: res.data };
+  return { holiday: kinds([res.data])[0] };
 }
 
 // Withdraw your own request, or (managers) cancel booked time off for someone in your team.
@@ -841,10 +1030,12 @@ async function meGet(c: Ctx, body: any) {
   const o = await org(c), t = todayIso();
   const peers = [...new Set(o.groups.filter((g) => (o.members.get(g.id) || []).includes(id)).flatMap((g) => o.members.get(g.id) || []))].filter((x) => x !== id).slice(0, 120);
   const peersOff = peers.length
-    ? await db.from("holiday_bookings").select("employee_id,start_date,end_date,status,type").in("employee_id", peers).in("status", ["approved", "requested"])
+    ? await db.from("holiday_bookings").select("employee_id,start_date,end_date,status,type,leave_key").in("employee_id", peers).in("status", ["approved", "requested"])
       .gte("end_date", t).lte("start_date", addDays(t, 400)).order("start_date").limit(500)
     : { data: [], error: null };
   if (peersOff.error) throw peersOff.error;
+  kinds(peersOff.data);
+  const set = await settings(c);
   const [hol, sick, al, shifts, pubs] = await Promise.all([
     db.from("holiday_bookings").select(REQ_COLS).eq("employee_id", id).neq("status", "cancelled").lte("start_date", hi).gte("end_date", lo).order("start_date").limit(500),
     db.from("sickness_records").select(SICK_COLS).eq("employee_id", id).lte("start_date", hi).or(`end_date.is.null,end_date.gte.${lo}`).order("start_date").limit(500),
@@ -860,10 +1051,10 @@ async function meGet(c: Ctx, body: any) {
   const soon = addDays(t, 56);
   return {
     employee: emp, year, allowance: al.data && al.data.days != null ? Number(al.data.days) : null,
-    holidays: hol.data || [], sickness: sick.data || [], shifts: visible, published,
+    holidays: kinds(hol.data), sickness: sick.data || [], shifts: visible, published,
     peers_off: (peersOff.data || []).map((x: any) => ({ start_date: x.start_date, end_date: x.end_date, status: x.status, type: x.type })),
     team_off: (peersOff.data || []).filter((x: any) => x.status === "approved" && x.start_date <= soon)
-      .map((x: any) => ({ employee_id: x.employee_id, start_date: x.start_date, end_date: x.end_date, holiday: x.type === "holiday" })),
+      .map((x: any) => ({ employee_id: x.employee_id, start_date: x.start_date, end_date: x.end_date, holiday: leaveOf(set, x.type).allowance })),
   };
 }
 
@@ -874,7 +1065,7 @@ async function holidayRequest(c: Ctx, body: any) {
   if (employee_id !== c.employee_id && c.via === "account") throw new Http(403, "You can only ask for your own time off.");
   const { start_date, end_date } = dateRange(body);
   if (start_date < todayIso()) throw new Http(400, "Holiday requests start from today onwards.");
-  const type = typeOf(body.type);
+  const kind = await kindFor(c, body.type), kt = leaveOf(await settings(c), kind);
   const days = Number(body.days);
   if (!(days > 0 && days <= 366) || Math.round(days * 2) !== days * 2) throw new Http(400, "Ask for at least half a day, in whole or half days.");
   const note = String(body.note || "").trim().slice(0, 300) || null;
@@ -883,7 +1074,7 @@ async function holidayRequest(c: Ctx, body: any) {
   if (cl && cl.length) throw new Http(409, "There's already holiday booked or asked for on some of those days.");
   const preview = c.via !== "account" && employee_id !== (await adminSelf());
   const { data, error } = await db.from("holiday_bookings").insert({
-    employee_id, start_date, end_date, days, note, type, status: "requested", requested_at: new Date().toISOString(),
+    employee_id, start_date, end_date, days, note, ...L.storeKind(kind), status: "requested", requested_at: new Date().toISOString(),
     created_by: preview ? `${ADMIN_LABEL} (preview)` : c.actor,
   }).select(REQ_COLS).single();
   if (error) throw error;
@@ -892,10 +1083,10 @@ async function holidayRequest(c: Ctx, body: any) {
     const who = (await org(c)).byId.get(employee_id);
     await notify(await managersOf(c, employee_id), {
       kind: "request", title: `${who ? displayName(who) : "Someone"} asked for time off`,
-      body: `${niceRange(start_date, end_date as string)} · ${days} ${days === 1 ? "day" : "days"}${type === "holiday" ? "" : " · " + type.replace("_", " ")}`, link: "holiday",
+      body: `${niceRange(start_date, end_date as string)} · ${days} ${days === 1 ? "day" : "days"}${kind === "holiday" ? "" : " · " + kt.label.toLowerCase()}`, link: "holiday",
     });
   }
-  return { holiday: data };
+  return { holiday: kinds([data])[0] };
 }
 
 async function holidayDecide(c: Ctx, body: any) {
@@ -917,6 +1108,7 @@ async function holidayDecide(c: Ctx, body: any) {
   }).eq("id", id).eq("status", "requested").select(REQ_COLS).maybeSingle();
   if (error) throw error;
   if (!data) throw new Http(409, "That request has already been dealt with.");
+  kinds([data]);
   await audit(c.actor, approve ? "holiday approved" : "holiday declined", "holiday_bookings", id, ["status"]);
   if (c.via !== "view_as") await notify([h.employee_id], {
     kind: "holiday", title: approve ? "Time off approved" : "Time off not approved",
@@ -1006,9 +1198,14 @@ async function saveFields(c: Ctx, id: string, fields: Record<string, unknown>) {
 }
 
 async function empSave(c: Ctx, body: any) {
-  const { data: stores } = await db.from("staff_stores").select("name");
-  const fields = cleanEmployee(body.employee, (stores || []).map((x: any) => x.name));
+  // Open places, plus wherever they already are (a leaver can be at a place that's since been archived).
   const id = body.id ? String(body.id) : "";
+  const [{ data: stores }, { data: was }] = await Promise.all([
+    db.from("staff_stores").select("name").eq("active", true),
+    UUID.test(id) ? db.from("employees").select("location,additional_locations").eq("id", id).maybeSingle() : Promise.resolve({ data: null }),
+  ]);
+  const names = [...(stores || []).map((x: any) => x.name), ...(was ? [was.location, ...(was.additional_locations || [])].filter(Boolean) : [])];
+  const fields = cleanEmployee(body.employee, names);
   if (id) {
     if (!UUID.test(id)) throw new Http(400, "Bad person.");
     if ((fields.line_manager_ids as string[] | undefined)?.includes(id)) throw new Http(400, "Someone can't be their own line manager.");
@@ -1028,7 +1225,7 @@ async function selfSave(c: Ctx, body: any) {
   const id = mustSelf(c);
   const src = body.employee && typeof body.employee === "object" ? body.employee : {};
   const only: Record<string, unknown> = {};
-  for (const k of SELF_FIELDS) if (k in src) only[k] = src[k];
+  for (const k of selfFields(await settings(c))) if (k in src) only[k] = src[k];
   const fields = cleanEmployee(only, []);
   await saveFields(c, id, fields);
   return getOne(c, id);
@@ -1085,11 +1282,13 @@ async function groupIdList(v: unknown) {
   }
   return ids;
 }
+// Every rota, archived too, with a "days" team's usual day (from its setup) for the Admin form.
 async function groupsAll() {
-  const { data, error } = await db.from("rota_groups").select(GROUP_COLS).order("sort");
+  const { data, error } = await db.from("rota_groups").select(GROUP_COLS + ",setup").order("sort");
   if (error) throw error;
-  return { groups: data || [] };
+  return { groups: (data || []).map(({ setup, ...g }: any) => ({ ...g, day: (setup && setup.day) || null })) };
 }
+const HM = /^([01]\d|2[0-3]):[0-5]\d$/;
 async function groupSave(c: Ctx, body: any) {
   const id = body.id ? String(body.id) : null;
   const name = String(body.name || "").trim().replace(/\s+/g, " ").slice(0, 60);
@@ -1099,11 +1298,34 @@ async function groupSave(c: Ctx, body: any) {
   const { data: same } = await db.from("rota_groups").select("id").ilike("name", name.replace(/[%_\\]/g, (ch) => "\\" + ch)).eq("active", true);
   if ((same || []).some((x: any) => x.id !== id)) throw new Http(409, "There's already a rota with that name.");
   const now = new Date().toISOString();
+  // where a team works from (clock-in falls back to it), and a "days" team's usual day
+  let store_id: string | null | undefined;
+  if (body.store_id !== undefined) {
+    store_id = body.store_id ? String(body.store_id) : null;
+    if (store_id) {
+      if (!UUID.test(store_id)) throw new Http(400, "Bad place.");
+      const { data: st } = await db.from("staff_stores").select("id,active").eq("id", store_id).maybeSingle();
+      if (!st || st.active === false) throw new Http(400, "Choose a place that's open.");
+    }
+  }
+  let day: { start: string; end: string; brk: number } | null = null;
+  if (body.day && mode === "days") {
+    const start = String(body.day.start || ""), end = String(body.day.end || ""), brk = Number(body.day.brk);
+    if (!HM.test(start) || !HM.test(end) || end <= start) throw new Http(400, "A day in needs a start and a later finish, like 09:00 to 17:30.");
+    if (!Number.isInteger(brk) || brk < 0 || brk > 180) throw new Http(400, "The break is 0 to 180 minutes.");
+    day = { start, end, brk };
+  }
   if (id) {
     const g = await groupOf(id);
     const patch: Record<string, unknown> = { name, rota_mode: mode, updated_at: now };
-    if (g.kind === "team") patch.member_ids = await uuidList(body.member_ids);
-    else { patch.include_ids = await uuidList(body.include_ids, 50); patch.exclude_ids = await uuidList(body.exclude_ids, 50); }
+    if (g.kind === "team") {
+      patch.member_ids = await uuidList(body.member_ids);
+      if (store_id !== undefined) patch.store_id = store_id;
+    } else { patch.include_ids = await uuidList(body.include_ids, 50); patch.exclude_ids = await uuidList(body.exclude_ids, 50); }
+    if (day) {
+      const { data: cur } = await db.from("rota_groups").select("setup").eq("id", id).single();
+      patch.setup = { ...((cur && cur.setup) || {}), day };
+    }
     if (body.active !== undefined) {
       if (g.kind === "shop" && !body.active) throw new Http(400, "Shops can't be archived here.");
       patch.active = !!body.active;
@@ -1112,16 +1334,10 @@ async function groupSave(c: Ctx, body: any) {
     if (error) throw error;
     await audit(c.actor, "rota group saved", "rota_groups", id, Object.keys(patch).filter((k) => k !== "updated_at"));
   } else {
-    let store_id: string | null = null;
-    if (body.store_id) {
-      store_id = String(body.store_id);
-      if (!UUID.test(store_id)) throw new Http(400, "Bad location.");
-      const { data: st } = await db.from("staff_stores").select("id").eq("id", store_id).maybeSingle();
-      if (!st) throw new Http(400, "Bad location.");
-    }
     const { data: last } = await db.from("rota_groups").select("sort").order("sort", { ascending: false }).limit(1);
     const { data, error } = await db.from("rota_groups").insert({
-      name, kind: "team", store_id, rota_mode: mode, member_ids: await uuidList(body.member_ids), sort: ((last && last[0] && last[0].sort) || 0) + 10,
+      name, kind: "team", store_id: store_id || null, rota_mode: mode, member_ids: await uuidList(body.member_ids), sort: ((last && last[0] && last[0].sort) || 0) + 10,
+      ...(day ? { setup: { day } } : {}),
     }).select("id").single();
     if (error) throw error;
     await audit(c.actor, "team added", "rota_groups", data.id, ["name", "member_ids"]);
@@ -1130,7 +1346,7 @@ async function groupSave(c: Ctx, body: any) {
 }
 
 async function policySave(c: Ctx, body: any) {
-  const p = body.policy || {}, cur = await policyGet(), out: Record<string, unknown> = { ...cur };
+  const p = body.policy || {}, cur = await policyGet(c), out: Record<string, unknown> = { ...cur };
   const numIn = (k: string, lo: number, hi: number, half = false) => {
     if (p[k] === undefined) return;
     const v = Number(p[k]);
@@ -1139,6 +1355,8 @@ async function policySave(c: Ctx, body: any) {
   };
   numIn("ft_days", 0, 60, true); numIn("ft_days_per_week", 1, 7, true); numIn("deadline_day", 1, 28);
   numIn("max_off_store", 1, 20); numIn("max_off_retail", 0, 50); numIn("decide_within_days", 1, 60);
+  numIn("rota_built_day", 1, 28); numIn("rota_publish_day", 1, 28);
+  if (Number(out.rota_publish_day) < Number(out.rota_built_day)) throw new Http(400, "Rotas are published on or after the day they're built.");
   for (const k of ["blackout_from", "blackout_to"]) if (p[k] !== undefined) {
     const v = String(p[k] || "");
     const m = /^(\d{2})-(\d{2})$/.exec(v);
@@ -1147,6 +1365,11 @@ async function policySave(c: Ctx, body: any) {
   }
   if (!out.blackout_from !== !out.blackout_to) throw new Http(400, "Give both blackout dates, or neither.");
   if (p.office_bank_holidays !== undefined) out.office_bank_holidays = !!p.office_bank_holidays;
+  for (const [k, max] of [["blackout_name", 40], ["escalate_to", 60]] as [keyof typeof POLICY_DEFAULTS, number][]) if (p[k] !== undefined) {
+    const v = String(p[k] || "").trim().replace(/\s+/g, " ");
+    if (v.length > max) throw new Http(400, `Keep ${k === "blackout_name" ? "the blackout's name" : "who decides"} to ${max} characters.`);
+    (out as any)[k] = v || POLICY_DEFAULTS[k];
+  }
   const { error } = await db.from("staff_settings").upsert({ key: "holiday_policy", value: out, updated_at: new Date().toISOString(), updated_by: c.actor });
   if (error) throw error;
   await audit(c.actor, "policy saved", "staff_settings", null, Object.keys(p));
@@ -1183,7 +1406,7 @@ async function allowancesApply(c: Ctx, body: any) {
   ]);
   for (const r of [emps, als, work]) if (r.error) throw r.error;
   const have = new Set((als.data || []).filter((a: any) => a.days != null).map((a: any) => a.employee_id));
-  const dpw = new Map((work.data || []).map((w: any) => [w.employee_id, w.days_per_week == null ? null : Number(w.days_per_week)]));
+  const dpw = new Map<string, number | null>((work.data || []).map((w: any) => [w.employee_id, w.days_per_week == null ? null : Number(w.days_per_week)]));
   const rows: any[] = [], skipped: string[] = [];
   for (const e of emps.data || []) {
     if (e.role_status === "Hiring" || have.has(e.id)) continue;
@@ -1201,23 +1424,160 @@ async function allowancesApply(c: Ctx, body: any) {
   return { filled: rows.length, skipped };
 }
 
+/* Bank holidays: GOV.UK publishes them about two years ahead. The app fetches them by itself when next year's
+ * are missing (at most once a day) and an admin can check now. A day an admin removes never comes back, and a
+ * day an admin adds or renames is never changed. */
+const GOV_BH = "https://www.gov.uk/bank-holidays.json";
+// Work that carries on after the reply has gone.
+function later(p: Promise<unknown>) {
+  const rt = (globalThis as any).EdgeRuntime;
+  if (rt && typeof rt.waitUntil === "function") rt.waitUntil(p);
+}
+async function saveSetting(c: Ctx | null, key: string, value: unknown) {
+  const { error } = await db.from("staff_settings").upsert({ key, value, updated_at: new Date().toISOString(), updated_by: c ? c.actor : "automatic" });
+  if (error) throw error;
+}
+async function bankRefresh(c: Ctx | null, set: Settings, auto = false) {
+  const b = set.bank;
+  if (auto && b.checked_at && Date.now() - Date.parse(b.checked_at) < 864e5) return { added: 0, updated: 0 };
+  await saveSetting(c, "bank_holidays", { ...b, checked_at: new Date().toISOString() });   // first, so two pages don't both fetch
+  const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 8000);
+  let json: any;
+  try {
+    const r = await fetch(GOV_BH, { signal: ctl.signal, headers: { accept: "application/json" } });
+    if (!r.ok) throw new Error(String(r.status));
+    json = await r.json();
+  } catch {
+    throw new Http(502, "Couldn't reach GOV.UK just now. Try again later.");
+  } finally { clearTimeout(t); }
+  const events: any[] = json && json[b.region] && Array.isArray(json[b.region].events) ? json[b.region].events : [];
+  const { data: have, error: he } = await db.from("staff_bank_holidays").select("date,name,region");
+  if (he) throw he;
+  const mine = new Map((have || []).map((x: any) => [x.date, x]));
+  const removed = new Set(b.removed || []);
+  const rows = events.filter((e) => /^\d{4}-\d{2}-\d{2}$/.test(String(e.date)) && e.title && !removed.has(e.date))
+    .map((e) => ({ date: String(e.date), name: String(e.title).trim().slice(0, 80), region: b.region }))
+    .filter((e) => { const h: any = mine.get(e.date); return !h || (h.region === b.region && h.name !== e.name); });
+  if (rows.length) {
+    const { error } = await db.from("staff_bank_holidays").upsert(rows);
+    if (error) throw error;
+    await audit(c ? c.actor : "automatic", "bank holidays from GOV.UK", "staff_bank_holidays", null, rows.map((r) => r.date).slice(0, 40));
+  }
+  return { added: rows.filter((r) => !mine.has(r.date)).length, updated: rows.filter((r) => mine.has(r.date)).length };
+}
 async function bankHolidays(c: Ctx, body: any) {
+  const set = await settings(c), bank = set.bank;
+  let result: unknown = null;
   if (body.add) {
     const date = String(body.date || ""), name = String(body.name || "").trim().slice(0, 80);
     if (!DATE.test(date) || !name) throw new Http(400, "Give the date and its name.");
-    const { error } = await db.from("staff_bank_holidays").upsert({ date, name });
+    const { error } = await db.from("staff_bank_holidays").upsert({ date, name, region: "manual" });
     if (error) throw error;
+    if ((bank.removed || []).includes(date)) await saveSetting(c, "bank_holidays", { ...bank, removed: bank.removed.filter((d) => d !== date) });
     await audit(c.actor, "bank holiday added", "staff_bank_holidays", null, [date]);
   } else if (body.remove) {
     const date = String(body.date || "");
     if (!DATE.test(date)) throw new Http(400, "Bad date.");
     const { error } = await db.from("staff_bank_holidays").delete().eq("date", date);
     if (error) throw error;
+    if (!(bank.removed || []).includes(date)) await saveSetting(c, "bank_holidays", { ...bank, removed: [...(bank.removed || []), date].sort().slice(-60) });
     await audit(c.actor, "bank holiday removed", "staff_bank_holidays", null, [date]);
+  } else if (body.refresh) {
+    result = await bankRefresh(c, set);
   }
   const { data, error } = await db.from("staff_bank_holidays").select("date,name").order("date");
   if (error) throw error;
-  return { bank_holidays: data || [] };
+  return { bank_holidays: data || [], result };
+}
+
+/* ---------- settings: Admin saves one area at a time; each is checked, then kept over its preset ---------- */
+function phraseList(v: unknown, what: string) {
+  const arr = Array.isArray(v) ? v : String(v || "").split(/[\n,]/);
+  const out: string[] = [];
+  for (const x of arr) {
+    const t = String(x || "").trim().replace(/\s+/g, " ");
+    if (!t) continue;
+    if (t.length > 60 || !/^[\p{L}\p{N} &'’\/.-]+$/u.test(t)) throw new Http(400, `“${t.slice(0, 30)}” (${what}): use letters, numbers, spaces and & ' / . - only.`);
+    if (!out.some((y) => y.toLowerCase() === t.toLowerCase())) out.push(t);
+  }
+  if (out.length > 40) throw new Http(400, `Keep ${what} to 40.`);
+  return out;
+}
+function cleanRoles(v: any): L.Roles {
+  const out = {
+    shop_titles: phraseList(v.shop_titles, "job titles on shop rotas"),
+    not_shop_words: phraseList(v.not_shop_words, "words that keep a title off"),
+    manager_words: phraseList(v.manager_words, "manager words"),
+    retail_functions: phraseList(v.retail_functions, "shop functions"),
+  };
+  if (!out.shop_titles.length) throw new Http(400, "Give at least one job title for shop rotas.");
+  return out;
+}
+async function cleanLeave(v: any, set: Settings) {
+  const list = Array.isArray(v.types) ? v.types : null;
+  if (!list || list.length > 40) throw new Http(400, "Send the kinds of time off.");
+  const out: L.LeaveType[] = [], seen: string[] = [];
+  for (const t of list) {
+    const label = String(t.label || "").trim().replace(/\s+/g, " "), short = String(t.short || "").trim();
+    if (!label || label.length > 40) throw new Http(400, "Each kind needs a name of up to 40 characters.");
+    if (!/^[\p{L}\p{N}]{1,3}$/u.test(short)) throw new Http(400, `Give ${label} a short code of 1 to 3 letters or numbers.`);
+    const key = t.key ? String(t.key) : L.leaveKeyFor(label, [...seen, ...set.leave.map((x) => x.key)]);
+    if (!L.BASE_LEAVE.includes(key) && !L.LEAVE_KEY.test(key)) throw new Http(400, "Bad kind of time off.");
+    if (seen.includes(key)) throw new Http(400, "A kind is listed twice.");
+    seen.push(key);
+    out.push({ key, label, short, base: L.BASE_LEAVE.includes(key), allowance: key === "holiday" || !!t.allowance, paid: t.paid !== false, on: key === "holiday" || t.on !== false });
+  }
+  if (out.filter((x) => !x.base).length > 20) throw new Http(400, "Keep added kinds to 20.");
+  if (L.BASE_LEAVE.some((k) => !seen.includes(k))) throw new Http(400, "The built-in kinds can be hidden, not removed.");
+  const lower = (xs: string[]) => new Set(xs.map((x) => x.toLowerCase())).size === xs.length;
+  if (!lower(out.map((x) => x.label))) throw new Http(400, "Two kinds have the same name.");
+  if (!lower(out.map((x) => x.short))) throw new Http(400, "Two kinds have the same short code. Each needs its own for the calendar.");
+  for (const t of set.leave.filter((x) => !x.base && !seen.includes(x.key))) {
+    const { count } = await db.from("holiday_bookings").select("id", { count: "exact", head: true }).eq("leave_key", t.key);
+    if (count) throw new Http(409, `${count} ${count === 1 ? "booking uses" : "bookings use"} ${t.label}. Hide it instead of removing it.`);
+  }
+  return { types: out };
+}
+function cleanClock(v: any) {
+  const int = (k: string, lo: number, hi: number, msg: string) => {
+    const n = Number(v[k]);
+    if (!Number.isInteger(n) || n < lo || n > hi) throw new Http(400, msg);
+    return n;
+  };
+  return {
+    grace_min: int("grace_min", 0, 60, "Minutes before someone counts as late: 0 to 60."),
+    missed_out_hours: int("missed_out_hours", 6, 24, "Hours before a clock-in counts as a missed clock-out: 6 to 24."),
+    default_radius_m: int("default_radius_m", 25, 2000, "The clock-in radius for new places: 25 to 2000 metres."),
+  };
+}
+function cleanProfile(v: any) {
+  const on = (Array.isArray(v.self_edit) ? v.self_edit : []).map(String);
+  return { skills: phraseList(v.skills, "skills"), self_edit: SELF_ALL.filter((k) => on.includes(k)) };
+}
+async function settingsSave(c: Ctx, body: any) {
+  const key = String(body.key || ""), v = body.value;
+  if (!v || typeof v !== "object") throw new Http(400, "Nothing to save.");
+  const set = await settings(c);
+  const value = key === "roles" ? cleanRoles(v)
+    : key === "leave_types" ? await cleanLeave(v, set)
+    : key === "clock" ? cleanClock(v)
+    : key === "profile" ? cleanProfile(v)
+    : key === "bank_holidays" ? { ...set.bank, auto: !!v.auto }
+    : null;
+  if (!value) throw new Http(400, "Unknown setting.");
+  await saveSetting(c, key, value);
+  await audit(c.actor, "settings saved", "staff_settings", null, [key]);
+  c._set = undefined; c._org = undefined; c._scope = undefined;
+  return { settings: pageSettings(await settings(c)) };
+}
+
+// What people can change about themselves (Admin > Profiles; the preset is all of these).
+function selfFields(set: Settings) {
+  const on = set.profile.self_edit || [];
+  return SELF_FIELDS.filter((k) => on.includes(k.startsWith("emergency_contact") ? "emergency_contact" : k));
+}
+async function selfMay(c: Ctx, what: string) {
+  if (!((await settings(c)).profile.self_edit || []).includes(what)) throw new Http(403, "Ask your manager or HR to change that.");
 }
 
 // Everyone's days between two dates (at most 9 weeks): every rota's shifts, rota statuses,
@@ -1229,7 +1589,7 @@ async function calendarGet(c: Ctx, body: any) {
     pages(() => db.from("rota_shifts").select("group_id,store_id,employee_id,shift_date,start_time,end_time,break_minutes,note").gte("shift_date", from).lte("shift_date", to).order("shift_date").order("id")),
     db.from("rota_group_periods").select(PERIOD_COLS).lte("start_date", to).gte("end_date", from).limit(500),
     timeOff(from, to),
-    pages(() => db.from("holiday_bookings").select(REQ_COLS).eq("status", "requested").lte("start_date", to).gte("end_date", from).order("start_date").order("id")),
+    pages(() => db.from("holiday_bookings").select(REQ_COLS).eq("status", "requested").lte("start_date", to).gte("end_date", from).order("start_date").order("id")).then(kinds),
     scope(c),
   ]);
   if (periods.error) throw periods.error;
@@ -1300,7 +1660,7 @@ const dayOut = (d: L.Day) => ({
 });
 
 async function clockStatus(c: Ctx) {
-  const id = mustSelf(c);
+  const id = mustSelf(c), ck = (await settings(c)).clock;
   const nowIso = new Date().toISOString(), today = L.london(nowIso).date, mon = L.mondayOf(today), sun = L.addDays(mon, 6);
   const [sh, pubs, evs, emp, stores, hol, sick] = await Promise.all([
     db.from("rota_shifts").select(SHIFT_COLS).eq("employee_id", id).gte("shift_date", mon).lte("shift_date", sun).order("shift_date").order("start_time"),
@@ -1308,19 +1668,19 @@ async function clockStatus(c: Ctx) {
     db.from("clock_events").select(CLOCK_COLS).eq("employee_id", id).gte("device_at", new Date(Date.parse(mon + "T00:00:00Z") - 2 * 864e5).toISOString()).order("device_at").limit(500),
     db.from("employees").select("location").eq("id", id).maybeSingle(),
     db.from("staff_stores").select("id,name,lat,lng,radius_m,kind"),
-    db.from("holiday_bookings").select("start_date,end_date,type").eq("employee_id", id).eq("status", "approved").lte("start_date", sun).gte("end_date", mon),
+    db.from("holiday_bookings").select("start_date,end_date,type,leave_key").eq("employee_id", id).eq("status", "approved").lte("start_date", sun).gte("end_date", mon),
     db.from("sickness_records").select("start_date,end_date").eq("employee_id", id).lte("start_date", sun).or(`end_date.is.null,end_date.gte.${mon}`),
   ]);
   for (const r of [sh, pubs, evs, stores]) if (r.error) throw r.error;
   const published = (sh.data || []).filter((s: any) => (pubs.data || []).some((p: any) => p.group_id === s.group_id && p.start_date <= s.shift_date && p.end_date >= s.shift_date));
-  const days = L.pairsByDay(evs.data || []);
-  const week: any[] = [];
+  const days = L.pairsByDay(evs.data || [], ck.missed_out_hours);
+  const week: any[] = [], hols = kinds(hol.data);
   for (let d = mon; d <= sun; d = L.addDays(d, 1)) {
-    week.push(dayOut(L.dayOf(d, published.filter((s: any) => s.shift_date === d), days.get(d) || [], offOn(d, hol.data || [], sick.data || []), nowIso, GRACE)));
+    week.push(dayOut(L.dayOf(d, published.filter((s: any) => s.shift_date === d), days.get(d) || [], offOn(d, hols, sick.data || []), nowIso, ck.grace_min, ck.missed_out_hours)));
   }
   const all = (evs.data || []).filter((e: any) => !e.voided);
   const last = all[all.length - 1];
-  const open = last && last.kind === "in" && Date.now() - Date.parse(last.device_at) <= L.MAX_OPEN_H * 3600e3 ? last : null;
+  const open = last && last.kind === "in" && Date.now() - Date.parse(last.device_at) <= ck.missed_out_hours * 3600e3 ? last : null;
   const todays = published.filter((s: any) => s.shift_date === today);
   return {
     now: nowIso, today, shifts: todays.map((s: any) => ({ start: String(s.start_time).slice(0, 5), end: String(s.end_time).slice(0, 5), brk: s.break_minutes || 0, group_id: s.group_id })),
@@ -1330,7 +1690,7 @@ async function clockStatus(c: Ctx) {
 }
 
 async function clock(c: Ctx, body: any) {
-  const id = mustSelf(c);
+  const id = mustSelf(c), ck = (await settings(c)).clock;
   const kind = body.kind === "in" ? "in" : body.kind === "out" ? "out" : null;
   if (!kind) throw new Http(400, "Clock in or out?");
   const client_id = body.client_id ? String(body.client_id) : null;
@@ -1358,7 +1718,7 @@ async function clock(c: Ctx, body: any) {
   if (offline && p && Date.parse(p.device_at) >= at && Date.parse(p.device_at) - at < 15 * 60000) at = Date.parse(p.device_at) + 1000;
   if (p && Date.parse(p.device_at) > at) throw new Http(409, "There's a later clock-in or out already. Ask your manager to fix the times.");
   const atIso = new Date(at).toISOString();
-  const isOpen = !!p && p.kind === "in" && at - Date.parse(p.device_at) <= L.MAX_OPEN_H * 3600e3;
+  const isOpen = !!p && p.kind === "in" && at - Date.parse(p.device_at) <= ck.missed_out_hours * 3600e3;
   if (kind === "in" && isOpen) throw new Http(409, `You're already clocked in, since ${hm(p.device_at)}.`);
   if (kind === "out" && !isOpen) throw new Http(409, "You're not clocked in, so there's nothing to clock out of.");
   const num = (v: unknown) => (v === "" || v == null || !Number.isFinite(Number(v)) ? null : Number(v));
@@ -1405,7 +1765,7 @@ async function clockCheck(c: Ctx, body: any) {
 // Today (HR and admin: every shop and the stock team) or My team (a manager's rotas): who's in, late,
 // not in yet, away or off, and what needs a look, including yesterday's missed clock-outs.
 async function teamToday(c: Ctx) {
-  const o = await org(c), sc = await scope(c);
+  const o = await org(c), sc = await scope(c), ck = (await settings(c)).clock;
   const nowIso = new Date().toISOString(), now = Date.parse(nowIso), today = L.london(nowIso).date, yday = L.addDays(today, -1);
   const groups = o.groups.filter((g) => g.rota_mode !== "none" && (sc.all || sc.manage.has(g.id)));
   const ids = new Set<string>();
@@ -1417,22 +1777,22 @@ async function teamToday(c: Ctx) {
   const [shifts, evs, hol, sick] = list.length ? await Promise.all([
     pages(() => db.from("rota_shifts").select(SHIFT_COLS).in("employee_id", list).gte("shift_date", yday).lte("shift_date", today).order("id")).then(onPublished),
     pages(() => db.from("clock_events").select(CLOCK_COLS).in("employee_id", list).gte("device_at", new Date(Date.parse(yday + "T00:00:00Z") - 864e5).toISOString()).order("device_at")),
-    pages(() => db.from("holiday_bookings").select("employee_id,start_date,end_date,type").in("employee_id", list).eq("status", "approved").lte("start_date", today).gte("end_date", yday).order("id")),
+    pages(() => db.from("holiday_bookings").select("employee_id,start_date,end_date,type,leave_key").in("employee_id", list).eq("status", "approved").lte("start_date", today).gte("end_date", yday).order("id")).then(kinds),
     pages(() => db.from("sickness_records").select("employee_id,start_date,end_date").in("employee_id", list).lte("start_date", today).or(`end_date.is.null,end_date.gte.${yday}`).order("id")),
   ]) : [[], [], [], []];
   const by = (arr: any[], id: string) => arr.filter((x) => x.employee_id === id);
   const needs: any[] = [], rows = new Map<string, any>();
   for (const id of list) {
-    const pd = L.pairsByDay(by(evs, id));
+    const pd = L.pairsByDay(by(evs, id), ck.missed_out_hours);
     const myHol = by(hol, id), mySick = by(sick, id), mine = by(shifts, id);
-    const d = L.dayOf(today, mine.filter((s) => s.shift_date === today), pd.get(today) || [], offOn(today, myHol, mySick), nowIso, GRACE);
-    const y = L.dayOf(yday, mine.filter((s) => s.shift_date === yday), pd.get(yday) || [], offOn(yday, myHol, mySick), nowIso, GRACE);
+    const d = L.dayOf(today, mine.filter((s) => s.shift_date === today), pd.get(today) || [], offOn(today, myHol, mySick), nowIso, ck.grace_min, ck.missed_out_hours);
+    const y = L.dayOf(yday, mine.filter((s) => s.shift_date === yday), pd.get(yday) || [], offOn(yday, myHol, mySick), nowIso, ck.grace_min, ck.missed_out_hours);
     const sh = d.shifts[0], startAt = sh ? Date.parse(L.londonToUtc(today, String(sh.start_time).slice(0, 5))) : null;
     let state = "none";
     if (d.off) state = d.off === "sick" ? "sick" : "off";
     else if (d.open) state = d.late_min ? "late" : "in";
     else if (d.pairs.length) state = "done";
-    else if (sh && startAt! + GRACE * 60000 < now) state = "not_in";
+    else if (sh && startAt! + ck.grace_min * 60000 < now) state = "not_in";
     else if (sh) state = "due";
     const ev1 = d.pairs.find((p) => p.in)?.in || null;
     rows.set(id, {
@@ -1486,7 +1846,7 @@ function weekStartOf(v: unknown) {
 }
 
 async function weekRows(c: Ctx, g: any, ws: string) {
-  const we = L.addDays(ws, 6), o = await org(c), nowIso = new Date().toISOString();
+  const we = L.addDays(ws, 6), o = await org(c), nowIso = new Date().toISOString(), ck = (await settings(c)).clock;
   const { data: gsh } = await db.from("rota_shifts").select("employee_id,group_id,shift_date").eq("group_id", g.id).gte("shift_date", ws).lte("shift_date", we).limit(3000);
   const ids = [...new Set([...(o.members.get(g.id) || []), ...(await onPublished(gsh || [])).map((x: any) => x.employee_id)])];
   if (!ids.length) return [];
@@ -1494,15 +1854,15 @@ async function weekRows(c: Ctx, g: any, ws: string) {
     pages(() => db.from("rota_shifts").select(SHIFT_COLS).in("employee_id", ids).gte("shift_date", ws).lte("shift_date", we).order("id")).then(onPublished),
     pages(() => db.from("clock_events").select(CLOCK_COLS).in("employee_id", ids)
       .gte("device_at", new Date(Date.parse(ws + "T00:00:00Z") - 864e5).toISOString()).lt("device_at", new Date(Date.parse(we + "T00:00:00Z") + 2 * 864e5).toISOString()).order("device_at")),
-    pages(() => db.from("holiday_bookings").select("employee_id,start_date,end_date,type").in("employee_id", ids).eq("status", "approved").lte("start_date", we).gte("end_date", ws).order("id")),
+    pages(() => db.from("holiday_bookings").select("employee_id,start_date,end_date,type,leave_key").in("employee_id", ids).eq("status", "approved").lte("start_date", we).gte("end_date", ws).order("id")).then(kinds),
     pages(() => db.from("sickness_records").select("employee_id,start_date,end_date").in("employee_id", ids).lte("start_date", we).or(`end_date.is.null,end_date.gte.${ws}`).order("id")),
     db.from("timesheet_weeks").select("employee_id,status,signed_by,signed_at,group_id,hours,rota_hours").in("employee_id", ids).eq("week_start", ws),
   ]);
   const by = (arr: any[], id: string) => arr.filter((x) => x.employee_id === id);
   return await Promise.all(ids.map(async (id) => {
-    const pd = L.pairsByDay(by(evs, id)), mine = by(shifts, id), h = by(hol, id), s = by(sick, id);
+    const pd = L.pairsByDay(by(evs, id), ck.missed_out_hours), mine = by(shifts, id), h = by(hol, id), s = by(sick, id);
     const days: L.Day[] = [];
-    for (let d = ws; d <= we; d = L.addDays(d, 1)) days.push(L.dayOf(d, mine.filter((x) => x.shift_date === d), pd.get(d) || [], offOn(d, h, s), nowIso, GRACE));
+    for (let d = ws; d <= we; d = L.addDays(d, 1)) days.push(L.dayOf(d, mine.filter((x) => x.shift_date === d), pd.get(d) || [], offOn(d, h, s), nowIso, ck.grace_min, ck.missed_out_hours));
     const t = (tsw.data || []).find((x: any) => x.employee_id === id);
     return {
       employee_id: id, days, rota_min: days.reduce((a, d) => a + d.rota_min, 0), worked_min: days.reduce((a, d) => a + d.worked_min, 0),
@@ -1609,12 +1969,13 @@ async function payrollGet(c: Ctx, body: any) {
   const month = String(body.month || "");
   const ms = monthStart(month), me = addDays(monthStart(nextMonth(month)), -1);
   const o = await org(c), nowIso = new Date().toISOString(), today = L.london(nowIso).date;
+  const set = await settings(c), ck = set.clock;
   const wsFirst = L.mondayOf(ms);
   const [shifts, evs, hol, sick, tsw, work] = await Promise.all([
     pages(() => db.from("rota_shifts").select(SHIFT_COLS).gte("shift_date", ms).lte("shift_date", me).order("id")).then(onPublished),
     pages(() => db.from("clock_events").select(CLOCK_COLS).eq("voided", false)
       .gte("device_at", new Date(Date.parse(ms + "T00:00:00Z") - 864e5).toISOString()).lt("device_at", new Date(Date.parse(me + "T00:00:00Z") + 2 * 864e5).toISOString()).order("device_at")),
-    pages(() => db.from("holiday_bookings").select("employee_id,start_date,end_date,type,days").eq("status", "approved").lte("start_date", me).gte("end_date", ms).order("id")),
+    pages(() => db.from("holiday_bookings").select("employee_id,start_date,end_date,type,leave_key,days").eq("status", "approved").lte("start_date", me).gte("end_date", ms).order("id")).then(kinds),
     pages(() => db.from("sickness_records").select("employee_id,start_date,end_date").lte("start_date", me).or(`end_date.is.null,end_date.gte.${ms}`).order("id")),
     pages(() => db.from("timesheet_weeks").select("employee_id,week_start,status,hours,signed_by").gte("week_start", wsFirst).lte("week_start", me).order("week_start")),
     db.from("staff_work_settings").select("employee_id,days_per_week"),
@@ -1626,11 +1987,11 @@ async function payrollGet(c: Ctx, body: any) {
   const teamOf = (id: string) => o.groups.find((g) => (o.members.get(g.id) || []).includes(id));
   const rows: any[] = [];
   for (const id of ids) {
-    const e = o.byId.get(id) || {}, pd = L.pairsByDay(by(evs, id)), mine = by(shifts, id), h = by(hol, id), s = by(sick, id), signed = by(tsw, id);
+    const e = o.byId.get(id) || {}, pd = L.pairsByDay(by(evs, id), ck.missed_out_hours), mine = by(shifts, id), h = by(hol, id), s = by(sick, id), signed = by(tsw, id);
     let rota = 0, worked = 0, late = 0;
     const unsigned = new Set<string>(), byWeek: Record<string, number> = {};
     for (let d = ms; d <= me; d = L.addDays(d, 1)) {
-      const day = L.dayOf(d, mine.filter((x) => x.shift_date === d), pd.get(d) || [], offOn(d, h, s), nowIso, GRACE);
+      const day = L.dayOf(d, mine.filter((x) => x.shift_date === d), pd.get(d) || [], offOn(d, h, s), nowIso, ck.grace_min, ck.missed_out_hours);
       rota += day.rota_min;
       const wk = L.mondayOf(d), w = signed.find((x) => x.week_start === wk && x.status === "signed_off");
       const m = w && w.hours && w.hours[d] != null ? Number(w.hours[d]) * 60 : day.worked_min;
@@ -1649,9 +2010,9 @@ async function payrollGet(c: Ctx, body: any) {
     rows.push({
       employee_id: id, team: g ? g.name : "", group_id: g ? g.id : null, pattern: e.working_pattern || "", days_per_week: dpw.get(id) ?? null,
       rota_h: Math.round(rota / 60 * 100) / 100, worked_h: Math.round(worked / 60 * 100) / 100,
-      holiday_days: Math.round(daysIn(h.filter((x) => x.type === "holiday"), ms, me) * 10) / 10,
-      unpaid_days: Math.round(daysIn(h.filter((x) => x.type === "unpaid"), ms, me) * 10) / 10,
-      other_days: Math.round(daysIn(h.filter((x) => x.type !== "holiday" && x.type !== "unpaid"), ms, me) * 10) / 10,
+      holiday_days: Math.round(daysIn(h.filter((x) => leaveOf(set, x.type).allowance), ms, me) * 10) / 10,
+      unpaid_days: Math.round(daysIn(h.filter((x) => !leaveOf(set, x.type).allowance && !leaveOf(set, x.type).paid), ms, me) * 10) / 10,
+      other_days: Math.round(daysIn(h.filter((x) => !leaveOf(set, x.type).allowance && leaveOf(set, x.type).paid), ms, me) * 10) / 10,
       sick_days: sickDays, late_days: late, unsigned_weeks: [...unsigned].sort(),
       by_week: Object.fromEntries(Object.entries(byWeek).map(([k, v]) => [k, Math.round(v / 60 * 100) / 100])),
     });
@@ -1880,8 +2241,8 @@ const ACTIONS: Record<string, [number | "passcode", H]> = {
   rota_get: [S, rotaGet],
   person_rota: [S, personRota],
   self_save: [S, selfSave],
-  self_photo_url: [S, (c, b) => photoUrl(mustSelf(c), b)],
-  self_photo_set: [S, (c, b) => photoSet(c, mustSelf(c), b)],
+  self_photo_url: [S, async (c, b) => { await selfMay(c, "photo"); return photoUrl(mustSelf(c), b); }],
+  self_photo_set: [S, async (c, b) => { await selfMay(c, "photo"); return photoSet(c, mustSelf(c), b); }],
   clock_status: [S, (c) => clockStatus(c)],
   clock: [S, clock],
   notes_list: [S, (c) => notesList(c)],
@@ -1915,6 +2276,9 @@ const ACTIONS: Record<string, [number | "passcode", H]> = {
   payroll_get: [HR, payrollGet],
   groups_all: [HR, () => groupsAll()],
   store_save: [A, saveStore],
+  store_archive: [A, storeArchive],
+  store_order: [A, storeOrder],
+  settings_save: [A, settingsSave],
   policy_save: [A, policySave],
   bank_holidays: [A, bankHolidays],
   group_save: [A, groupSave],

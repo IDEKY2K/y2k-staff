@@ -261,6 +261,146 @@ ok((await call("holiday_save", { view_as: P.m2, employee_id: P.sa3, start_date: 
 r = await call("team_today", { view_as: P.stockm }, ADMIN);
 ok(r.status === 200 && r.body.groups.length === 1 && r.body.groups[0].id === G3, "stock manager's team today");
 
+/* ---------- 10. settings an admin changes in the app ---------- */
+const boot0 = (await call("bootstrap", {}, ADMIN)).body;
+ok(boot0.settings && boot0.settings.roles.shop_titles.includes("Sales Assistant") && boot0.presets.leave_types.length === 8 && boot0.settings.clock.grace_min === 5, "settings and their presets come with the page");
+for (const tk of [HRT, M1]) ok((await call("settings_save", { key: "clock", value: { grace_min: 10, missed_out_hours: 16, default_radius_m: 150 } }, tk)).status === 403, "only admins change settings");
+ok((await call("settings_save", { key: "clock", value: { grace_min: 99, missed_out_hours: 16, default_radius_m: 150 } }, ADMIN)).status === 400, "settings are checked");
+ok((await call("settings_save", { key: "nonsense", value: {} }, ADMIN)).status === 400, "unknown settings are refused");
+
+// job titles: take supervisors off shop rotas and they're off everywhere, then back to the preset
+r = await call("bootstrap", { view_as: P.m2 }, ADMIN);
+ok(r.body.me.member.includes(G2), "a supervisor is on their shop's rota");
+r = await call("settings_save", { key: "roles", value: { shop_titles: ["Sales Assistant", "Store Manager"], not_shop_words: [], manager_words: ["Manager"], retail_functions: ["Retail"] } }, ADMIN);
+ok(r.status === 200 && r.body.settings.roles.shop_titles.length === 2, "admin changes which titles go on shop rotas");
+r = await call("bootstrap", { view_as: P.m2 }, ADMIN);
+ok(!r.body.me.member.includes(G2) && r.body.me.level === "staff", "the change shows straight away, server side too");
+ok((await call("settings_save", { key: "roles", value: { shop_titles: [], not_shop_words: [], manager_words: [], retail_functions: [] } }, ADMIN)).status === 400, "shop rotas need at least one title");
+ok((await call("settings_save", { key: "roles", value: { shop_titles: ["<b>Boss</b>"], not_shop_words: [], manager_words: [], retail_functions: [] } }, ADMIN)).status === 400, "odd characters are refused");
+await call("settings_save", { key: "roles", value: boot0.presets.roles }, ADMIN);
+ok((await call("bootstrap", { view_as: P.m2 }, ADMIN)).body.me.member.includes(G2), "back to the preset");
+
+// clock-in rules: Kit's clock-in, added by the manager, is 5 minutes after the start
+r = await call("team_today", {}, M1);
+ok(!r.body.needs.some((n: any) => n.kind === "late" && n.employee_id === P.sa2), "5 minutes in isn't late with the preset grace");
+await call("settings_save", { key: "clock", value: { grace_min: 0, missed_out_hours: 16, default_radius_m: 120 } }, ADMIN);
+r = await call("team_today", {}, M1);
+ok(r.body.needs.some((n: any) => n.kind === "late" && n.employee_id === P.sa2), "with no grace, it is");
+
+// places: add a shop, rename it, archive and restore it, reorder
+r = await call("store_save", { name: "Shop Three", kind: "store", address: "1 Test Street", postcode: "e1 6aa" }, ADMIN);
+const shop3 = r.body.stores && r.body.stores.find((x: any) => x.name === "Shop Three");
+ok(r.status === 200 && shop3 && shop3.radius_m === 120 && shop3.active && shop3.postcode === "E1 6AA", "admin adds a shop, with the clock-in radius from the settings");
+const S4 = shop3.id;
+ok(r.body.groups.some((g: any) => g.kind === "shop" && g.store_id === S4 && g.name === "Shop Three" && g.rota_mode === "shifts"), "the new shop has its own rota straight away");
+ok((await call("store_save", { name: "shop three", kind: "store" }, ADMIN)).status === 409, "no two places with the same name");
+ok((await call("store_save", { name: "Marketing", kind: "store" }, ADMIN)).status === 409, "or a place named like a team");
+ok((await call("store_save", { name: "Shop Four" }, HRT)).status === 403, "only admins add places");
+ok((await call("emp_save", { id: P.stock1, employee: { location: "Shop Three" } }, HRT)).status === 200, "someone moves to the new shop");
+await call("emp_save", { id: P.sa2, employee: { additional_locations: ["Shop Three"] } }, HRT);
+r = await call("store_save", { id: S4, name: "Shop 3 Brixton" }, ADMIN);
+ok(r.status === 200 && r.body.stores.find((x: any) => x.id === S4).name === "Shop 3 Brixton", "admin renames a shop");
+ok(tables.employees.find((e) => e.id === P.stock1)!.location === "Shop 3 Brixton" && tables.employees.find((e) => e.id === P.sa2)!.additional_locations.includes("Shop 3 Brixton"), "everyone's profile follows the new name");
+ok(r.body.groups.find((g: any) => g.store_id === S4).name === "Shop 3 Brixton", "so does its rota");
+ok(tables.employee_changes.some((x) => x.employee_id === P.stock1 && x.action === "place renamed"), "and it's in their history");
+r = await call("store_archive", { id: S4, active: false }, ADMIN);
+ok(r.status === 409 && /2 people/.test(r.body.error), "can't archive a place people work at");
+await call("emp_save", { id: P.stock1, employee: { location: "Head Office" } }, HRT);
+await call("emp_save", { id: P.sa2, employee: { additional_locations: [] } }, HRT);
+r = await call("store_archive", { id: S4, active: false }, ADMIN);
+ok(r.status === 200 && r.body.stores.find((x: any) => x.id === S4).active === false && !r.body.groups.some((g: any) => g.store_id === S4), "archived, and its rota with it");
+ok((await call("emp_save", { id: P.sa3, employee: { location: "Shop 3 Brixton" } }, HRT)).status === 400, "nobody can be put at an archived place");
+r = await call("store_save", { name: "Shop 3 Brixton", kind: "store" }, ADMIN);
+ok(r.status === 409 && /Restore/.test(r.body.error), "adding an archived name says to restore it");
+const g4 = tables.rota_groups.find((g) => g.store_id === S4)!.id;
+r = await call("store_archive", { id: S4, active: true }, ADMIN);
+ok(r.status === 200 && r.body.groups.filter((g: any) => g.store_id === S4).length === 1 && r.body.groups.find((g: any) => g.store_id === S4).id === g4, "restored, with the same rota");
+ok((await call("store_archive", { id: S3, active: false }, ADMIN)).status === 409, "can't archive the head office while people and teams are there");
+r = await call("store_save", { id: S4, kind: "wholesale" }, ADMIN);
+ok(r.status === 200 && !r.body.groups.some((g: any) => g.store_id === S4), "no longer a shop: no shop rota");
+r = await call("store_save", { id: S4, kind: "store" }, ADMIN);
+ok(r.body.groups.find((g: any) => g.store_id === S4)?.id === g4, "a shop again: the same rota is back");
+r = await call("store_order", { ids: [S4, S1, S2, S3] }, ADMIN);
+ok(r.status === 200 && r.body.stores[0].id === S4 && r.body.groups.find((g: any) => g.store_id === S4).sort === 1, "places reorder, and shop rotas follow");
+ok((await call("store_order", { ids: [S1, S2] }, ADMIN)).status === 400, "the order has every place in it");
+ok((await call("store_save", { id: S4, square_location_id: "not an id!" }, ADMIN)).status === 400, "Square ids are checked");
+
+// a team: where it's based and a usual day
+const stockMembers = tables.rota_groups.find((g) => g.id === G3)!.member_ids.slice();
+r = await call("group_save", { id: G3, name: "Stock team", rota_mode: "days", member_ids: stockMembers, store_id: S4, day: { start: "08:00", end: "16:30", brk: 30 } }, ADMIN);
+ok(r.status === 200 && tables.rota_groups.find((g) => g.id === G3)!.store_id === S4 && tables.rota_groups.find((g) => g.id === G3)!.setup.day.start === "08:00", "a team's base and usual day are set in Admin");
+r = await call("groups_all", {}, ADMIN);
+ok(r.body.groups.find((g: any) => g.id === G3).day.end === "16:30" && !("setup" in r.body.groups[0]), "Admin gets the usual day, not the whole setup");
+ok((await call("group_save", { id: G3, name: "Stock team", rota_mode: "days", member_ids: stockMembers, day: { start: "18:00", end: "09:00", brk: 30 } }, ADMIN)).status === 400, "a day ends after it starts");
+await call("group_save", { id: G3, name: "Stock team", rota_mode: "days", member_ids: stockMembers, store_id: S3 }, ADMIN);
+ok(tables.rota_groups.find((g) => g.id === G3)!.setup.day.end === "16:30", "the usual day stays when it isn't sent");
+
+// kinds of time off: rename one, hide one, add one
+const lt1 = boot0.settings.leave_types.map((t: any) => t.key === "jury" ? { ...t, on: false } : t.key === "day_off" ? { ...t, label: "Day in lieu", short: "L" } : t)
+  .concat([{ label: "Wellbeing day", short: "W", allowance: false, paid: true, on: true }]);
+r = await call("settings_save", { key: "leave_types", value: { types: lt1 } }, ADMIN);
+const well = r.body.settings && r.body.settings.leave_types.find((t: any) => t.label === "Wellbeing day");
+ok(r.status === 200 && well && well.key === "wellbeing_day" && r.body.settings.leave_types.find((t: any) => t.key === "day_off").label === "Day in lieu", "admin renames a kind and adds one");
+ok((await call("settings_save", { key: "leave_types", value: { types: lt1.filter((t: any) => t.key !== "medical") } }, ADMIN)).status === 400, "built-in kinds can be hidden, not removed");
+ok((await call("settings_save", { key: "leave_types", value: { types: lt1.concat([{ label: "holiday", short: "Z" }]) } }, ADMIN)).status === 400, "two kinds can't share a name");
+const lt2 = lt1.map((t: any) => t.label === "Wellbeing day" ? { ...t, key: "wellbeing_day" } : t);
+const d1 = L.addDays(today, 50);
+r = await call("holiday_save", { employee_id: P.sa3, start_date: d1, end_date: d1, days: 1, type: "wellbeing_day" }, ADMIN);
+ok(r.status === 200 && r.body.holiday.type === "wellbeing_day", "time off of the new kind");
+const hRow = tables.holiday_bookings.find((h) => h.id === r.body.holiday.id)!;
+ok(hRow.type === "other" && hRow.leave_key === "wellbeing_day", "stored as other, with its own key, so older code still reads it");
+ok((await call("holiday_save", { employee_id: P.sa3, start_date: L.addDays(d1, 1), end_date: L.addDays(d1, 1), days: 1, type: "jury" }, ADMIN)).status === 400, "a hidden kind can't be picked");
+r = await call("me_get", { employee_id: P.sa3, year: Number(d1.slice(0, 4)), from: d1, to: d1 }, ADMIN);
+ok(r.status === 200 && r.body.holidays.some((h: any) => h.type === "wellbeing_day"), "it reads back as its own kind");
+const sa3pay = async () => (await call("payroll_get", { month: d1.slice(0, 7) }, ADMIN)).body.rows.find((x: any) => x.employee_id === P.sa3);
+let pr = await sa3pay();
+ok(pr && pr.other_days === 1 && pr.holiday_days === 0, "payroll counts it as other paid leave");
+await call("settings_save", { key: "leave_types", value: { types: lt2.map((t: any) => t.key === "wellbeing_day" ? { ...t, allowance: true } : t) } }, ADMIN);
+pr = await sa3pay();
+ok(pr && pr.holiday_days === 1 && pr.other_days === 0, "set it to come out of the allowance, and it does");
+r = await call("settings_save", { key: "leave_types", value: { types: lt2.filter((t: any) => t.key !== "wellbeing_day") } }, ADMIN);
+ok(r.status === 409, "a kind that's been used can be hidden, not removed");
+
+// holiday rules: the blackout's name and who decides
+r = await call("policy_save", { policy: { blackout_name: "Summer sale", escalate_to: "Head of Retail" } }, ADMIN);
+ok(r.status === 200 && r.body.policy.blackout_name === "Summer sale" && r.body.policy.escalate_to === "Head of Retail", "the blackout's name and who decides are settings too");
+r = await call("policy_save", { policy: { rota_built_day: 22, rota_publish_day: 21 } }, ADMIN);
+ok(r.status === 400, "rotas can't be published before they're built");
+r = await call("policy_save", { policy: { rota_built_day: 18, rota_publish_day: 24, escalate_to: "" } }, ADMIN);
+ok(r.status === 200 && r.body.policy.rota_built_day === 18 && r.body.policy.rota_publish_day === 24 && r.body.policy.escalate_to === "Senior Store Manager", "rota days are settings, and an empty 'who decides' goes back to the preset");
+r = await call("bootstrap", {}, ADMIN);
+ok(r.body.presets && r.body.presets.policy.office_bank_holidays === true && r.body.presets.policy.rota_built_day === 20, "the holiday rules preset is how the company works today");
+
+// profiles: what staff change themselves, and the skills list
+await call("settings_save", { key: "profile", value: { skills: ["First Aid", "Fire Marshal", "Forklift"], self_edit: ["preferred_name", "pronouns"] } }, ADMIN);
+r = await call("self_save", { employee: { pronouns: "they/them", personal_mobile: "07700 900777" } }, SA3);
+ok(r.status === 200 && tables.employees.find((e) => e.id === P.sa3)!.pronouns === "they/them" && tables.employees.find((e) => e.id === P.sa3)!.personal_mobile !== "07700 900777", "staff only change what Admin allows");
+ok((await call("self_photo_url", { type: "image/jpeg" }, SA3)).status === 403, "changing your own photo can be turned off");
+r = await call("bootstrap", {}, SA3);
+ok(r.body.settings.profile.skills.includes("Forklift") && r.body.settings.profile.self_edit.length === 2, "pages get the new lists");
+await call("settings_save", { key: "profile", value: boot0.presets.profile }, ADMIN);
+ok((await call("self_photo_url", { type: "image/jpeg" }, SA3)).status === 200, "the preset lets people change their photo");
+
+// bank holidays from GOV.UK (a made-up answer: no network in tests)
+const realFetch = globalThis.fetch, nextY = Number(today.slice(0, 4)) + 1;
+let fetched = 0;
+globalThis.fetch = (async (u: any) => {
+  if (!String(u).startsWith("https://www.gov.uk/bank-holidays.json")) throw new Error("no network in tests");
+  fetched++;
+  return new Response(JSON.stringify({ "england-and-wales": { events: [
+    { title: "New Year’s Day", date: `${nextY}-01-01` }, { title: "Good Friday", date: `${nextY}-04-02` }, { title: "Boxing Day", date: `${nextY}-12-28` },
+  ] }, "scotland": { events: [{ title: "St Andrew’s Day", date: `${nextY}-11-30` }] } }), { status: 200 });
+}) as typeof fetch;
+tables.staff_bank_holidays.push({ date: `${nextY}-12-28`, name: "Our own day", region: "manual" });
+r = await call("bank_holidays", { refresh: true }, ADMIN);
+ok(r.status === 200 && r.body.result.added === 2 && r.body.bank_holidays.some((b: any) => b.date === `${nextY}-04-02`) && !r.body.bank_holidays.some((b: any) => b.date === `${nextY}-11-30`), "next year's bank holidays come from GOV.UK, for England and Wales");
+ok(tables.staff_bank_holidays.find((b) => b.date === `${nextY}-12-28`)!.name === "Our own day", "a day the admin added isn't changed");
+await call("bank_holidays", { remove: true, date: `${nextY}-04-02` }, ADMIN);
+r = await call("bank_holidays", { refresh: true }, ADMIN);
+ok(r.status === 200 && !r.body.bank_holidays.some((b: any) => b.date === `${nextY}-04-02`), "a day the admin removed doesn't come back");
+ok((await call("bank_holidays", { refresh: true }, HRT)).status === 403, "only admins check GOV.UK");
+globalThis.fetch = realFetch;
+
 /* ---------- 9. signing out, and limits ---------- */
 ok((await call("lock", {}, SA3)).status === 200 && (await call("bootstrap", {}, SA3)).status === 401, "signing out ends the session");
 for (let i = 0; i < 5; i++) await call("signin", { email: "jo@example.com", password: "nope-nope-1" + i });

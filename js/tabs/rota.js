@@ -306,7 +306,7 @@
     (s.data.shifts || []).forEach(function (sh) { dmap[sh.employee_id + '|' + sh.shift_date] = { start_time: hm5(sh.start_time), end_time: hm5(sh.end_time), break_minutes: sh.break_minutes, note: sh.note || null }; });
     dayPaint();
   }
-  function offLabel(o) { return o.kind === 'sick' ? 'Sick' : o.type && o.type !== 'holiday' ? (Y.TYPES[o.type] || Y.TYPES.other).label.split(' ')[0] : 'Holiday'; }
+  function offLabel(o) { return o.kind === 'sick' ? 'Sick' : o.type && o.type !== 'holiday' ? Y.leave(o.type).label.split(' ')[0] : Y.leave('holiday').label; }
   function dayPaint() {
     var d = s.data, p = d.period, g = group(), mem = membersOf(g), none = noneMode(), edit = s.mode === 'edit' && !none, u = usualDay();
     var off = {}; timeOff(mem).forEach(function (x) { days(x.start_date, x.end_date).forEach(function (dt) { var k = x.employee_id + '|' + dt; if (!off[k] || x.kind === 'sick') off[k] = x; }); });
@@ -331,7 +331,7 @@
         html += '<tr><td class="nm"><button class="link" type="button" data-person="' + Y.esc(m.id) + '">' + Y.esc(m.name) + '</button></td>' + wk.map(function (dt) {
           var k = m.id + '|' + dt, sh = dmap[k], o = off[k], we = d0(dt).getUTCDay() % 6 === 0, bh = Y.bankHoliday(dt), cls = we ? 'we' : '', inner = '', ttl = '';
           var isUsual = none && usual[m.id].indexOf(d0(dt).getUTCDay()) >= 0;
-          if (o) { cls += ' ' + (o.kind === 'sick' ? 'sick' : o.type && o.type !== 'holiday' ? 'leave' : 'holiday'); inner = offLabel(o); ttl = o.kind === 'sick' ? 'Sick' : (Y.TYPES[o.type || 'holiday'] || Y.TYPES.other).label; }
+          if (o) { cls += ' ' + (o.kind === 'sick' ? 'sick' : Y.leave(o.type).allowance ? 'holiday' : 'leave'); inner = offLabel(o); ttl = o.kind === 'sick' ? 'Sick' : Y.leave(o.type || 'holiday').label; }
           else if (sh) {
             n++; cls += ' in';
             inner = sh.start_time === u.start && sh.end_time === u.end ? 'In' : shortTime(sh.start_time) + '–' + shortTime(sh.end_time);

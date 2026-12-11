@@ -59,7 +59,7 @@
   /* ---------- the page ---------- */
   function cell(x, t) {
     var flags = x.flags.map(function (f) { return f.kind; });
-    if (x.off) return { t: x.off === 'sick' ? 'Sick' : (Y.TYPES[x.off] || Y.TYPES.holiday).label.split(' ')[0], cls: x.off === 'sick' ? 'sick' : 'off' };
+    if (x.off) return { t: x.off === 'sick' ? 'Sick' : Y.leave(x.off).label.split(' ')[0], cls: x.off === 'sick' ? 'sick' : 'off' };
     if (flags.indexOf('no_out') >= 0 || flags.indexOf('no_in') >= 0) return { t: '?', cls: 'q', title: flags.indexOf('no_out') >= 0 ? 'No clock-out' : 'No clock-in' };
     if (x.open) return { t: 'in', cls: 'open', title: 'Clocked in now' };
     if (x.worked_min) return { t: String(hrs(x.worked_min)), cls: (x.late_min ? 'late' : '') + (flags.indexOf('away') >= 0 || flags.indexOf('noloc') >= 0 ? ' away' : ''), title: x.late_min ? x.late_min + ' min late' : '' };
@@ -183,7 +183,7 @@
     };
     Y.dialog('<div class="formgrid ts-day"><h2>' + esc(pname(pid)) + '</h2><p class="muted">' + esc(Y.niceDay(date)) + '</p>' +
       '<p><span class="muted">Rota:</span> ' + (x.shifts.length ? esc(x.shifts.map(function (z) { return z.start + ' to ' + z.end + (z.brk ? ' (' + z.brk + ' min break)' : ''); }).join(', ')) : 'not on the rota') +
-      (x.off ? ' · <b>' + esc(x.off === 'sick' ? 'off sick' : (Y.TYPES[x.off] || Y.TYPES.holiday).label.toLowerCase()) + '</b>' : '') + '</p>' +
+      (x.off ? ' · <b>' + esc(x.off === 'sick' ? 'off sick' : Y.leave(x.off).label.toLowerCase()) + '</b>' : '') + '</p>' +
       (x.pairs.length ? x.pairs.map(function (p) { return '<div class="pair">' + ev(p.in, 'In') + ev(p.out, 'Out') + '</div>'; }).join('') : '<p class="muted">No clock-ins this day.</p>') +
       '<p><span class="muted">Worked:</span> <b>' + hrs(x.worked_min) + ' hours</b>' + (x.rota_min ? ' of ' + hrs(x.rota_min) + ' on the rota' : '') + (x.late_min ? ' · <span class="warn-text">' + x.late_min + ' min late</span>' : '') + '</p>' +
       '<p class="err" role="alert"></p><div class="actions">' + (can ? '<button class="btn small" type="button" data-add="in">Add a clock-in</button><button class="btn small" type="button" data-add="out">Add a clock-out</button><span class="grow"></span>' : '') +
@@ -227,7 +227,7 @@
       var head = ['Name'].concat(dates.map(function (x) { return Y.niceDay(x); })).concat(['Worked hours', 'Rota hours', 'Late days', 'Signed off by', 'Signed off on']);
       var rows = d.rows.slice().sort(function (a, b) { return Y.byName(person(a.employee_id) || {}, person(b.employee_id) || {}); }).map(function (r) {
         return [pname(r.employee_id)].concat(r.days.map(function (x) {
-          if (x.off) return x.off === 'sick' ? 'Sick' : (Y.TYPES[x.off] || Y.TYPES.holiday).label;
+          if (x.off) return x.off === 'sick' ? 'Sick' : Y.leave(x.off).label;
           if (x.flags.some(function (f) { return f.kind === 'no_out' || f.kind === 'no_in'; })) return 'Missing time';
           return x.worked_min ? hrs(x.worked_min) : '';
         })).concat([hrs(r.worked_min), hrs(r.rota_min), r.late_days || '', r.status === 'signed_off' ? r.signed_by || '' : 'Not signed', r.signed_at ? r.signed_at.slice(0, 10) : '']);

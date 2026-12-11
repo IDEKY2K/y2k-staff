@@ -186,9 +186,9 @@
     var cls = (c.we ? 'we' : '') + (c.d === t ? ' now' : ''), inner = '', title = '';
     if (c.off) {
       var ty = c.off.kind === 'sick' ? null : c.off.type;
-      cls += c.off.kind === 'sick' ? ' sick' : ty === 'holiday' ? ' hol' : ' leave';
-      title = c.off.kind === 'sick' ? 'Sick' : (Y.TYPES[ty] || Y.TYPES.other).label;
-      inner = c.off.kind === 'sick' ? (week ? 'Sick' : 'S') : week ? (ty === 'holiday' ? 'Holiday' : (Y.TYPES[ty] || Y.TYPES.other).label.split(' ')[0]) : (Y.TYPES[ty] || Y.TYPES.other).short;
+      cls += c.off.kind === 'sick' ? ' sick' : Y.leave(ty).allowance ? ' hol' : ' leave';
+      title = c.off.kind === 'sick' ? 'Sick' : Y.leave(ty).label;
+      inner = c.off.kind === 'sick' ? (week ? 'Sick' : 'S') : week ? (ty === 'holiday' ? Y.leave(ty).label : Y.leave(ty).label.split(' ')[0]) : Y.leave(ty).short;
     } else if (c.shifts.length) {
       cls += ' in';
       var sh = c.shifts[0];
@@ -224,7 +224,7 @@
     }
     if (board && o.scope !== 'office') {
       var m = board.month, pol = st.policy, prev = shiftMonth(m, -1);
-      var steps = [[prev + '-' + Y.pad(pol.deadline_day || 10), 'Time off requests in'], [prev + '-20', 'Rotas built and sent to the Senior Store Manager'], [prev + '-25', 'Rotas published']];
+      var steps = [[prev + '-' + Y.pad(pol.deadline_day || 10), 'Time off requests in'], [prev + '-' + Y.pad(pol.rota_built_day || 20), 'Rotas built' + (pol.escalate_to ? ' and sent to the ' + pol.escalate_to : '')], [prev + '-' + Y.pad(pol.rota_publish_day || 25), 'Rotas published']];
       var mine = (st.me && st.me.manage) || [];
       var rotas = st.groups.filter(function (g) { return g.rota_mode !== 'none' && (o.scope !== 'shops' || g.kind === 'shop') && (Y.rank() >= 2 || mine.indexOf(g.id) >= 0); });
       html += '<section class="card board"><div class="board-head"><h2>' + esc(Y.MONTHS[+m.slice(5, 7) - 1]) + ' rotas</h2><ol class="steps">' + steps.map(function (s) {

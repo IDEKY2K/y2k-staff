@@ -3,7 +3,8 @@
 (function () {
   'use strict';
   var Y = window.Y2K, esc = Y.esc;
-  var SKILLS = ['First Aid', 'Fire Marshal'];
+  // The skills list comes from Admin > Profiles.
+  function skillList() { var p = Y.state().settings && Y.state().settings.profile; return (p && p.skills) || []; }
   var DOCS = [
     ['documents_folder_url', 'Employee folder'], ['new_starter_checklist_url', 'New starter checklist'],
     ['signed_contract_url', 'Signed contract'], ['right_to_work_url', 'Right to work']
@@ -20,8 +21,9 @@
       return '<option value="' + esc(p.id) + '"' + (p.id === sel ? ' selected' : '') + '>' + esc(Y.name(p) + (p.location ? ' · ' + p.location : '')) + '</option>';
     }).join('');
   }
+  // The kinds Admin offers, plus the one a booking already has.
   function typeOptions(sel) {
-    return Object.keys(Y.TYPES).map(function (k) { return '<option value="' + k + '"' + (k === (sel || 'holiday') ? ' selected' : '') + '>' + esc(Y.TYPES[k].label) + '</option>'; }).join('');
+    return Y.leaveChoices(sel).map(function (k) { return '<option value="' + esc(k) + '"' + (k === (sel || 'holiday') ? ' selected' : '') + '>' + esc(Y.leave(k).label) + '</option>'; }).join('');
   }
 
   /* ---------- time off a manager books (approved straight away) ---------- */
@@ -40,9 +42,9 @@
       var f = d.querySelector('form'), err = f.querySelector('.err'), hint = f.querySelector('.hint'), touched = editing;
       function paint() {
         var p = Y.state().byId[f.who.value], t = f.type.value;
-        f.querySelector('.hint-days').textContent = t === 'holiday' ? 'Comes out of their allowance. Worked out from their usual days; change it for half days.' : 'Recorded for the rota. It doesn’t come out of their allowance.';
+        f.querySelector('.hint-days').textContent = Y.leave(t).allowance ? 'Comes out of their allowance. Worked out from their usual days; change it for half days.' : 'Recorded for the rota. It doesn’t come out of their allowance.';
         var bits = [];
-        if (p && f.a.value && f.b.value && Y.isRetail(p) && Y.blackoutDays(f.a.value, f.b.value)) bits.push('This is in the shops’ Christmas blackout (' + Y.blackoutLabel() + ').');
+        if (p && f.a.value && f.b.value && Y.isRetail(p) && Y.blackoutDays(f.a.value, f.b.value)) bits.push('This is in the shops’ ' + Y.blackoutName() + ' (' + Y.blackoutLabel() + ').');
         if (p && f.a.value && f.b.value && Y.usualDays(p)) {
           var bh = []; for (var x = f.a.value; x <= f.b.value && bh.length < 10; x = Y.addDays(x, 1)) if (Y.bankHoliday(x)) bh.push(Y.niceDay(x));
           if (bh.length) bits.push('Bank holiday' + (bh.length > 1 ? 's' : '') + ' in these dates (' + bh.join(', ') + ') aren’t counted.');
@@ -147,7 +149,7 @@
     };
     var days = []; for (var i = 1; i <= 31; i++) days.push(i);
     var usual = w.usual_days || [];
-    var otherSkills = (e.skills || []).filter(function (x) { return SKILLS.indexOf(x) < 0; });
+    var SKILLS = skillList(), otherSkills = (e.skills || []).filter(function (x) { return SKILLS.indexOf(x) < 0; });
     var html = '<form class="pform" autocomplete="off">' +
       '<div class="head">' + Y.avatar(isNew ? null : e, true) + '<div><span class="eyebrow">' + (isNew ? 'New person' : 'Editing') + '</span><h2>' + esc(isNew ? 'Add someone' : Y.name(e)) + '</h2>' +
       (!isNew ? '<div class="photo-acts"><button class="btn small" type="button" data-f="photo">' + (e.photo_path ? 'Change photo' : 'Add photo') + '</button>' +
@@ -267,7 +269,8 @@
   // Line managers: chips you can remove, and a search box to add more.
   function managers(box, selfId) {
     var st = Y.state();
-    var options = st.employees.filter(function (x) { return x.id !== selfId && Y.live(x) && !/sales assistant|stock coordinator|restocker|grader/i.test(x.job_title || ''); }).sort(Y.byName);
+    // anyone can be a line manager; titles that count as managers (Admin > Job titles) come first
+    var options = st.employees.filter(function (x) { return x.id !== selfId && Y.live(x); }).sort(function (a, b) { return (Y.isManager(b) - Y.isManager(a)) || Y.byName(a, b); });
     function draw() {
       var ids = (box.getAttribute('data-ids') || '').split(',').filter(Boolean);
       box.innerHTML = ids.map(function (id) {
@@ -331,25 +334,30 @@
     });
   }
 
-  // My details: what people change about themselves (decision 3). Everything else is HR's.
+  // My details: what people change about themselves (Admin > Profiles; the preset is decision 3). Everything else is HR's.
+  function selfEdit() { var p = Y.state().settings && Y.state().settings.profile; return (p && p.self_edit) || []; }
   function mine(d, done) {
-    var e = d.employee, esc = Y.esc, v = function (k) { return esc(e[k] || ''); };
+    var e = d.employee, esc = Y.esc, v = function (k) { return esc(e[k] || ''); }, may = selfEdit();
+    var can = function (k) { return may.indexOf(k) >= 0; };
+    var fields = ['preferred_name', 'pronouns', 'personal_mobile', 'personal_email'].filter(can).concat(can('emergency_contact') ? ['emergency_contact_name', 'emergency_contact_relationship', 'emergency_contact_number'] : []);
+    var nameBits = (can('preferred_name') ? '<label>Preferred name<input name="preferred_name" maxlength="80" value="' + v('preferred_name') + '" placeholder="' + esc(String(e.full_name || '').split(' ')[0]) + '"></label>' : '') +
+      (can('pronouns') ? '<label>Pronouns<input name="pronouns" maxlength="40" value="' + v('pronouns') + '" placeholder="she/her"></label>' : '');
     Y.dialog('<form method="dialog" class="formgrid"><h2>My details</h2>' +
-      '<div class="me-photo">' + Y.avatar(e, true) + '<div><button class="btn small" type="button" data-f="photo">' + (e.photo_path ? 'Change photo' : 'Add a photo') + '</button>' +
-      '<input type="file" accept="image/jpeg,image/png,image/webp" hidden><div class="muted small">Your photo shows in People for everyone at Y2K.</div></div></div>' +
-      '<div class="two"><label>Preferred name<input name="preferred_name" maxlength="80" value="' + v('preferred_name') + '" placeholder="' + esc(String(e.full_name || '').split(' ')[0]) + '"></label>' +
-      '<label>Pronouns<input name="pronouns" maxlength="40" value="' + v('pronouns') + '" placeholder="she/her"></label></div>' +
-      '<label>Personal mobile<input name="personal_mobile" type="tel" autocomplete="tel" maxlength="40" value="' + v('personal_mobile') + '"></label>' +
-      '<label>Personal email<input name="personal_email" type="email" autocomplete="email" maxlength="200" value="' + v('personal_email') + '"></label>' +
-      '<fieldset><legend>Emergency contact</legend><label>Name<input name="emergency_contact_name" maxlength="120" value="' + v('emergency_contact_name') + '"></label>' +
-      '<div class="two"><label>Relationship<input name="emergency_contact_relationship" maxlength="60" value="' + v('emergency_contact_relationship') + '" placeholder="Sister"></label>' +
-      '<label>Number<input name="emergency_contact_number" type="tel" maxlength="40" value="' + v('emergency_contact_number') + '"></label></div></fieldset>' +
-      '<p class="muted small">Only your manager, HR and you see your phone, email and emergency contact. Your full name, role, shop and start date are kept by HR: ask your manager if one is wrong.</p>' +
-      '<p class="err" role="alert"></p><div class="actions"><button class="btn" value="close" formnovalidate>Cancel</button><button class="btn primary" type="submit">Save</button></div></form>', function (dl) {
+      (can('photo') ? '<div class="me-photo">' + Y.avatar(e, true) + '<div><button class="btn small" type="button" data-f="photo">' + (e.photo_path ? 'Change photo' : 'Add a photo') + '</button>' +
+        '<input type="file" accept="image/jpeg,image/png,image/webp" hidden><div class="muted small">Your photo shows in People for everyone at Y2K.</div></div></div>' : '') +
+      (nameBits ? '<div class="two">' + nameBits + '</div>' : '') +
+      (can('personal_mobile') ? '<label>Personal mobile<input name="personal_mobile" type="tel" autocomplete="tel" maxlength="40" value="' + v('personal_mobile') + '"></label>' : '') +
+      (can('personal_email') ? '<label>Personal email<input name="personal_email" type="email" autocomplete="email" maxlength="200" value="' + v('personal_email') + '"></label>' : '') +
+      (can('emergency_contact') ? '<fieldset><legend>Emergency contact</legend><label>Name<input name="emergency_contact_name" maxlength="120" value="' + v('emergency_contact_name') + '"></label>' +
+        '<div class="two"><label>Relationship<input name="emergency_contact_relationship" maxlength="60" value="' + v('emergency_contact_relationship') + '" placeholder="Sister"></label>' +
+        '<label>Number<input name="emergency_contact_number" type="tel" maxlength="40" value="' + v('emergency_contact_number') + '"></label></div></fieldset>' : '') +
+      (!may.length ? '<p>Your details are kept by HR. Ask your manager if something needs changing.</p>' :
+        '<p class="muted small">Only your manager, HR and you see your phone, email and emergency contact. Anything else on your profile is kept by HR: ask your manager if something is wrong.</p>') +
+      '<p class="err" role="alert"></p><div class="actions"><button class="btn" value="close" formnovalidate>' + (fields.length ? 'Cancel' : 'Close') + '</button>' + (fields.length ? '<button class="btn primary" type="submit">Save</button>' : '') + '</div></form>', function (dl) {
       var f = dl.querySelector('form'), err = f.querySelector('.err');
       var ph = f.querySelector('[data-f="photo"]'), file = f.querySelector('input[type="file"]');
-      ph.onclick = function () { file.click(); };
-      file.onchange = function () {
+      if (ph) ph.onclick = function () { file.click(); };
+      if (file) file.onchange = function () {
         if (file.files[0]) photo(e, file.files[0], ph, function (res) {
           Y.mergeEmployee(res.employee); e = res.employee; Y.toast('Photo saved');
           f.querySelector('.me-photo .av').outerHTML = Y.avatar(e, true); ph.textContent = 'Change photo';
@@ -359,7 +367,7 @@
         if (ev.submitter && ev.submitter.value === 'close') return;
         ev.preventDefault(); err.textContent = '';
         var out = {};
-        ['preferred_name', 'pronouns', 'personal_mobile', 'personal_email', 'emergency_contact_name', 'emergency_contact_relationship', 'emergency_contact_number'].forEach(function (k) { out[k] = f[k].value.trim(); });
+        fields.forEach(function (k) { out[k] = f[k].value.trim(); });
         Array.prototype.forEach.call(f.querySelectorAll('button'), function (x) { x.disabled = true; });
         Y.api('self_save', { employee: out }).then(function (r) { Y.mergeEmployee(r.employee); dl.close(); Y.toast('Saved'); done(r); })
           .catch(function (x) { Array.prototype.forEach.call(f.querySelectorAll('button'), function (z) { z.disabled = false; }); err.textContent = x.message; });

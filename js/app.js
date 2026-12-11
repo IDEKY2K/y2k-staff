@@ -39,7 +39,7 @@
   var $ = function (id) { return document.getElementById(id); };
   var state = blank({});
   function blank(loaded) {
-    return { employees: [], byId: {}, stores: [], groups: [], me_id: null, loaded: loaded, policy: {}, bh: {}, bankHolidays: [], work: {}, pending: 0, me: null, unread: 0 };
+    return { employees: [], byId: {}, stores: [], storesAll: [], groups: [], me_id: null, loaded: loaded, policy: {}, bh: {}, bankHolidays: [], work: {}, pending: 0, me: null, unread: 0, settings: null, presets: null };
   }
 
   function esc(s) {
@@ -449,15 +449,33 @@
   }
   function toMin(t) { var x = String(t).split(':'); return +x[0] * 60 + +x[1]; }
 
-  /* ---------- how the company is organised (shared by Rota, Time off and My page) ---------- */
-  // Shop rotas list shop-floor roles only (store manager, assistant manager, supervisor, sales assistant,
-  // and floor manager, the Brick Lane equivalent of store manager). Senior and head-office roles never do.
-  var SHOP_ROLE = /\b(store manager|assistant (store )?manager|floor manager|supervisor|sales assistant)\b/i;
-  var NOT_SHOP = /\b(senior|head|area|regional)\b/i;
-  function shopRole(p) { var t = (p && p.job_title) || ''; return SHOP_ROLE.test(t) && !NOT_SHOP.test(t); }
-  function isManager(p) { return /manager|supervisor/i.test((p && p.job_title) || ''); }
-  function isRetail(p) { return !!p && (p['function'] === 'Retail' || shopRole(p)); }
-  function storeName(id) { var st = state.stores.filter(function (x) { return x.id === id; })[0]; return st ? st.name : ''; }
+  /* ---------- how the company is organised (shared by Rota, Time off and My page) ----------
+   * The rules come from Admin (Job titles), over a preset that is how the company works today. The server
+   * uses the same rules, so a change there shows everywhere at once. */
+  var ROLE_FALLBACK = { shop_titles: ['Store Manager', 'Assistant Manager', 'Assistant Store Manager', 'Floor Manager', 'Supervisor', 'Sales Assistant'], not_shop_words: ['Senior', 'Head', 'Area', 'Regional'], manager_words: ['Manager', 'Supervisor', 'Lead', 'Head'], retail_functions: ['Retail'] };
+  // "Store Manager" finds "Assistant Store Manager" but not "Storemanager". Same as the server.
+  function phraseRe(list) {
+    var parts = (list || []).map(function (x) { return String(x).trim(); }).filter(Boolean).map(function (x) { return x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+'); });
+    if (!parts.length) return null;
+    try { return new RegExp('(^|[^\\p{L}\\p{N}])(' + parts.join('|') + ')(?![\\p{L}\\p{N}])', 'iu'); }
+    catch (e) { return new RegExp('(^|[^A-Za-z0-9])(' + parts.join('|') + ')(?![A-Za-z0-9])', 'i'); }   // older phones
+  }
+  function roleRules(r) {
+    r = r || ROLE_FALLBACK;
+    return { shop: phraseRe(r.shop_titles), notShop: phraseRe(r.not_shop_words), mgr: phraseRe(r.manager_words), retail: (r.retail_functions || []).map(function (f) { return String(f).trim().toLowerCase(); }) };
+  }
+  var RULES = roleRules(null);
+  function shopRole(p, R) { R = R || RULES; var t = (p && p.job_title) || ''; return !!t && !!R.shop && R.shop.test(t) && !(R.notShop && R.notShop.test(t)); }
+  function isManager(p, R) { R = R || RULES; var t = (p && p.job_title) || ''; return !!t && !!R.mgr && R.mgr.test(t); }
+  // Shop staff: their function is one of the shop functions, or they're on shop rotas and based at a shop.
+  function isRetail(p) {
+    if (!p) return false;
+    if (RULES.retail.indexOf(String(p['function'] || '').toLowerCase()) >= 0) return true;
+    return shopRole(p) && placeKind(p.location) === 'store';
+  }
+  function placeOf(id) { return state.storesAll.filter(function (x) { return x.id === id; })[0] || null; }
+  function placeKind(name) { var st = state.storesAll.filter(function (x) { return x.name === name; })[0]; return st ? st.kind : ''; }
+  function storeName(id) { var st = placeOf(id); return st ? st.name : ''; }
   function live(p) { return !!p && p.active !== false && p.role_status !== 'Hiring' && !!p.full_name; }
   // Who is on a rota: a team's own list in its order; a shop's shop-floor staff (managers first), plus
   // anyone added to it and minus anyone left out in Admin > Teams and rotas.
@@ -504,13 +522,23 @@
     }).filter(function (x) { return x.people.length; });
   }
 
-  /* ---------- holiday rules ---------- */
-  var TYPES = {
-    holiday: { label: 'Holiday', short: 'H' }, day_off: { label: 'Day off', short: 'D' }, unpaid: { label: 'Unpaid leave', short: 'U' },
-    dependants: { label: 'Time off for dependants', short: 'Dp' }, medical: { label: 'Medical appointment', short: 'M' },
-    bereavement: { label: 'Bereavement', short: 'B' }, jury: { label: 'Jury service', short: 'J' }, other: { label: 'Other leave', short: 'O' }
-  };
+  /* ---------- holiday rules ----------
+   * Kinds of time off come from Admin (Kinds of time off). TYPES keeps the same object, so tabs holding it
+   * see changes. Only the kinds marked "comes out of the allowance" use it (Holiday, unless Admin says so). */
+  var TYPES = {};
+  var LEAVE_FALLBACK = [['holiday', 'Holiday', 'H', 1, 1], ['day_off', 'Day off', 'D', 0, 1], ['unpaid', 'Unpaid leave', 'U', 0, 0], ['dependants', 'Time off for dependants', 'Dp', 0, 1],
+    ['medical', 'Medical appointment', 'M', 0, 1], ['bereavement', 'Bereavement', 'B', 0, 1], ['jury', 'Jury service', 'J', 0, 1], ['other', 'Other leave', 'O', 0, 1]]
+    .map(function (x) { return { key: x[0], label: x[1], short: x[2], allowance: !!x[3], paid: !!x[4], on: true, base: true }; });
+  function setLeaveTypes(list) {
+    Object.keys(TYPES).forEach(function (k) { delete TYPES[k]; });
+    (list && list.length ? list : LEAVE_FALLBACK).forEach(function (t) { TYPES[t.key] = { key: t.key, label: t.label, short: t.short, allowance: !!t.allowance, paid: t.paid !== false, on: t.on !== false, base: !!t.base }; });
+  }
+  setLeaveTypes(null);
+  function leave(key) { return TYPES[key || 'holiday'] || TYPES.other || { key: 'other', label: 'Time off', short: 'O', allowance: false, paid: true, on: true }; }
+  // The kinds someone can pick: the ones offered, plus the one a booking already has.
+  function leaveChoices(current) { return Object.keys(TYPES).filter(function (k) { return TYPES[k].on || k === current; }); }
   function typeOf(h) { return (h && h.type) || 'holiday'; }
+  function blackoutName() { return state.policy.blackout_name || 'Blackout'; }
   // Usual working days (0 = Sunday). Set per person in their profile; office staff default to Monday to Friday.
   // Shop staff have no usual days: their rota says when they work.
   function usualDays(p) {
@@ -527,10 +555,10 @@
   }
   function bankHoliday(date) { return state.bh[date] || ''; }
   // Holiday days used in a year: each booking's days, split by how many of its weekdays fall in the year.
-  // Only "holiday" uses the allowance; days off, unpaid and compassionate leave don't.
+  // Only the kinds that come out of the allowance count (Admin > Kinds of time off).
   function usedDays(list, y) {
     var a = y + '-01-01', b = y + '-12-31';
-    return list.filter(function (h) { return typeOf(h) === 'holiday'; }).reduce(function (t, h) {
+    return list.filter(function (h) { return leave(typeOf(h)).allowance; }).reduce(function (t, h) {
       var from = h.start_date < a ? a : h.start_date, to = h.end_date > b ? b : h.end_date;
       if (from > to) return t;
       var all = weekdays(h.start_date, h.end_date);
@@ -591,13 +619,13 @@
       list.forEach(function (o) { if (!seen[o.employee_id]) { seen[o.employee_id] = 1; var q = state.byId[o.employee_id]; if (q) n.push(first(q)); } });
       return n;
     };
-    if (type !== 'holiday') flag('info', TYPES[type].label + ': doesn’t come out of their allowance');
+    if (!leave(type).allowance) flag('info', leave(type).label + ': doesn’t come out of their allowance');
     else if (r.allowance == null) flag('info', 'No allowance set for ' + y);
     else {
       var left = num(r.allowance - r.used - bhUsed(p, +y) - Number(r.days || 0));
       flag(left < 0 ? 'bad' : 'ok', left < 0 ? days1(-left) + ' over their ' + y + ' allowance' : 'Leaves ' + days1(left) + ' of ' + num(r.allowance));
     }
-    if (retail && pol.blackout_from && blackoutDays(r.start_date, r.end_date)) flag('bad', 'In the Christmas blackout (' + blackoutLabel() + ')');
+    if (retail && pol.blackout_from && blackoutDays(r.start_date, r.end_date)) flag('bad', 'In the ' + blackoutName() + ' (' + blackoutLabel() + ')');
     if (retail && r.requested_at && r.requested_at.slice(0, 10) > deadlineFor(r.start_date)) flag('warn', 'Asked after the deadline (' + niceDay(deadlineFor(r.start_date)) + ')');
     var others = r.others || [];
     var mates = sec ? others.filter(function (o) { return sec.ids[o.employee_id]; }) : [];
@@ -617,8 +645,8 @@
       var we = false; for (var d = r.start_date; d <= r.end_date && !we; d = addDays(d, 1)) we = dow(d) % 6 === 0;
       if (we) flag('info', 'Includes a weekend: another ' + (sec ? sec.name + ' ' : '') + 'manager must be in');
     }
-    if (retail && (({ unpaid: 1, dependants: 1, medical: 1, bereavement: 1, other: 1 })[type] || /\b(store manager|assistant (store )?manager)\b/i.test(p.job_title || '')))
-      flag('info', 'Senior Store Manager decides this one');
+    // From the managers' manual: leave that isn't holiday or a day off, and managers' own time off, go further up.
+    if (retail && pol.escalate_to && ((!leave(type).allowance && type !== 'day_off') || isManager(p))) flag('info', pol.escalate_to + ' decides this one');
     if (r.status === 'requested' && r.requested_at) {
       var waited = daysBetween(r.requested_at.slice(0, 10), t);
       if (waited > (pol.decide_within_days || 7)) flag('warn', 'Waiting ' + waited + ' days (reply within ' + (pol.decide_within_days || 7) + ')');
@@ -644,7 +672,7 @@
     flags.sort(function (a, b) { return order[a.lvl] - order[b.lvl]; });
     return '<div class="req" data-req="' + esc(r.id) + '">' + avatar(p) +
       '<div class="req-main"><div><b>' + (p ? personLink(p) : 'Someone') + '</b>' + (p && p.location ? ' <span class="muted small">' + esc(p.job_title ? p.job_title + ', ' + p.location : p.location) + '</span>' : '') + '</div>' +
-      '<div><span class="muted">' + (type === 'holiday' ? 'Holiday' : esc(TYPES[type].label)) + '</span> <b>' + esc(niceRange(r.start_date, r.end_date)) + '</b> <span class="chip">' + esc(days1(r.days)) + '</span>' +
+      '<div><span class="muted">' + esc(leave(type).label) + '</span> <b>' + esc(niceRange(r.start_date, r.end_date)) + '</b> <span class="chip">' + esc(days1(r.days)) + '</span>' +
       (r.requested_at ? ' <span class="muted small">asked ' + esc(ago(r.requested_at)) + '</span>' : '') + '</div>' +
       (r.note ? '<div class="req-note">“' + esc(r.note) + '”</div>' : '') +
       '<ul class="flags">' + flags.map(function (f) { return '<li class="' + f.lvl + '">' + esc(f.text) + '</li>'; }).join('') + '</ul></div>' +
@@ -910,21 +938,66 @@
     }
   }
 
+  // What the server sends on start (and on each quiet refresh), into memory.
+  function load(r) {
+    state.employees = r.employees || [];
+    state.byId = {}; state.employees.forEach(function (p) { state.byId[p.id] = p; });
+    setStores(r.stores || []);
+    state.groups = r.groups || [];
+    state.me_id = r.me_id || null;
+    state.me = r.me || { level: 'admin', via: 'passcode', manage: [], member: [], team: null, pay: false };
+    state.policy = r.policy || {};
+    setSettings(r.settings || null, r.presets || null);
+    setBankHolidays(r.bank_holidays || []);
+    state.work = {}; (r.work || []).forEach(function (w) { state.work[w.employee_id] = w; });
+    state.pending = r.pending_count || 0;
+    setUnread(r.unread || 0);
+    sig = signature(r); lastLoad = Date.now();
+  }
+  // Places: every one for Admin and old records, the open ones for everything else.
+  function setStores(list) { state.storesAll = list.slice(); state.stores = list.filter(function (x) { return x.active !== false; }); }
+  function setSettings(st, presets) {
+    state.settings = st || { roles: ROLE_FALLBACK, leave_types: LEAVE_FALLBACK, clock: { grace_min: 5, missed_out_hours: 16, default_radius_m: 150 },
+      profile: { skills: ['First Aid', 'Fire Marshal'], self_edit: ['preferred_name', 'pronouns', 'photo', 'personal_mobile', 'personal_email', 'emergency_contact'] }, bank_holidays: { auto: true } };
+    if (presets) state.presets = presets;
+    RULES = roleRules(state.settings.roles);
+    setLeaveTypes(state.settings.leave_types);
+  }
+
+  /* ---------- keeping up by itself ----------
+   * While the app is open (every few minutes, and whenever you come back to it) it quietly reloads what
+   * everyone shares: people, places, rotas and settings. If anything changed, the screen redraws, unless
+   * you're in the middle of something: a form or panel open, typing, or changes not saved yet. */
+  var lastLoad = 0, sig = '', REFRESH_MS = 4 * 60000;
+  function signature(r) {
+    var people = (r.employees || []).map(function (e) { var x = {}; Object.keys(e).forEach(function (k) { if (k !== 'photo_url') x[k] = e[k]; }); return x; });
+    return JSON.stringify([people, r.stores, r.groups, r.policy, r.settings, r.bank_holidays, r.work, r.pending_count, r.me]);
+  }
+  function busy() {
+    if (document.querySelector('dialog[open]') || !$('panel').hidden || window.Y2K.leaving) return true;
+    var a = document.activeElement;
+    return !!(a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) && $('app').contains(a));
+  }
+  function refresh() {
+    if ($('app').hidden || busy()) return;
+    var was = lastLoad;
+    lastLoad = Date.now();
+    api('bootstrap').then(function (r) {
+      // photo links last an hour, so redraw at least that often
+      if (signature(r) === sig && Date.now() - was < 45 * 60000) { setUnread(r.unread || 0); state.pending = r.pending_count || 0; return; }
+      if (busy()) { lastLoad = was; return; }
+      load(r); paintChrome();
+      lastRoute = ''; route();
+    }).catch(function () { lastLoad = was; });
+  }
+  setInterval(function () { if (document.visibilityState === 'visible' && Date.now() - lastLoad >= REFRESH_MS - 5000) refresh(); }, 60000);
+  document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible' && Date.now() - lastLoad > 90000) refresh(); });
+
   function start() {
     $('gate').hidden = true; $('app').hidden = false;
     $('view').innerHTML = '<div class="loading">Loading…</div>';
     api('bootstrap').then(function (r) {
-      state.employees = r.employees || [];
-      state.byId = {}; state.employees.forEach(function (p) { state.byId[p.id] = p; });
-      state.stores = r.stores || [];
-      state.groups = r.groups || [];
-      state.me_id = r.me_id || null;
-      state.me = r.me || { level: 'admin', via: 'passcode', manage: [], member: [], team: null, pay: false };
-      state.policy = r.policy || {};
-      setBankHolidays(r.bank_holidays || []);
-      state.work = {}; (r.work || []).forEach(function (w) { state.work[w.employee_id] = w; });
-      state.pending = r.pending_count || 0;
-      setUnread(r.unread || 0);
+      load(r);
       paintChrome();
       lastRoute = '';
       route();
@@ -946,13 +1019,13 @@
     showPerson: showPerson, newPerson: newPerson, closePanel: closePanel, setPanelDirty: function (v) { panelDirty = !!v; },
     state: function () { return state; }, hashQuery: hashQuery, need: need, form: form, on: on, emit: emit, mergeEmployee: mergeEmployee,
     shopRole: shopRole, isRetail: isRetail, isManager: isManager, live: live, membersOf: membersOf, rotaGroupsFor: rotaGroupsFor,
-    sections: sections, sectionOf: sectionOf, storeName: storeName,
-    TYPES: TYPES, typeOf: typeOf, usualDays: usualDays, daysPerWeek: daysPerWeek, bankHoliday: bankHoliday, usedDays: usedDays,
+    sections: sections, sectionOf: sectionOf, storeName: storeName, placeOf: placeOf, placeKind: placeKind, roleRules: roleRules,
+    TYPES: TYPES, typeOf: typeOf, leave: leave, leaveChoices: leaveChoices, blackoutName: blackoutName, usualDays: usualDays, daysPerWeek: daysPerWeek, bankHoliday: bankHoliday, usedDays: usedDays,
     bhUsed: bhUsed, autoDays: autoDays, sickDays: sickDays, deadlineFor: deadlineFor, blackoutDays: blackoutDays, blackoutLabel: blackoutLabel, requestFlags: requestFlags,
     pad: pad, d0: d0, iso: isoUTC, addDays: addDays, today: today, dow: dow, weekdays: weekdays, daysBetween: daysBetween,
     niceDay: niceDay, niceRange: niceRange, days1: days1, num: num, ago: ago, MONTHS: MONTHS, MON: MON, DAY3: DAY3,
     dialog: dialog, requestHtml: requestHtml, onDecide: onDecide, historyHtml: historyHtml,
-    setStores: function (s) { state.stores = s; },
+    setStores: setStores, setSettings: function (st) { setSettings(st, null); emit('settings'); }, refresh: refresh,
     setGroups: function (g) { state.groups = g.filter(function (x) { return x.active !== false; }); emit('groups'); },
     setPolicy: function (p) { state.policy = p; },
     setBankHolidays: setBankHolidays,

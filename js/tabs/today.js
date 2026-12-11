@@ -35,7 +35,7 @@
 
   // One person's line: the time they came in, or why not.
   function stateLine(r) {
-    var off = r.off && r.off !== 'sick' ? (Y.TYPES[r.off] || Y.TYPES.holiday).label.toLowerCase() : '';
+    var off = r.off && r.off !== 'sick' ? Y.leave(r.off).label.toLowerCase() : '';
     switch (r.state) {
       case 'in': return { t: r.first_in + (r.away_m ? ' · away' : ''), cls: r.away_m ? 'warn' : '' };
       case 'late': return { t: r.first_in + ' · late', cls: 'warn' };

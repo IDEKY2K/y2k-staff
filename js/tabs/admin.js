@@ -1,35 +1,44 @@
-/* Admin: how the company is set up.
- *  Teams and rotas   each shop and team: what kind of rota it has and who's on it.
- *  Shops and offices  address, opening hours and the map pin for clock-in.
- *  Holiday rules      the managers' manual rules the Time off checks use.
- *  Bank holidays      England and Wales, editable.
- *  Working patterns   days a week and usual days, for part-time allowances and office rotas.
- *  Logins and access  who can sign in, at what level, and which rotas each manager looks after.
+/* Admin: how the company is set up. None of it is fixed in code: each part is saved here, over a preset that
+ * is how the company works today, and every page picks up a change by itself (no developer, no redeploy).
+ *  Shops and offices   add, rename, reorder and archive places: address, opening hours, clock-in pin.
+ *  Teams and rotas     each shop and team: what kind of rota it has, who's on it and where it's based.
+ *  Job titles          which titles put someone on their shop's rota, and which count as managers.
+ *  Holiday rules       the managers' manual rules the Time off checks use.
+ *  Kinds of time off   names, short codes, paid or unpaid, and which come out of the allowance.
+ *  Bank holidays       England and Wales, kept up to date from GOV.UK.
+ *  Working patterns    days a week and usual days, for part-time allowances and office rotas.
+ *  Clock-in            when someone counts as late, missed clock-outs, the radius for new places.
+ *  Profiles            skills, and what people can change about themselves.
+ *  Logins and access   who can sign in, at what level, and which rotas each manager looks after.
  *  Passcode (the admin passcode only), and what's coming next. */
 (function () {
   'use strict';
   var Y = window.Y2K, esc = Y.esc;
-  var s = { sec: 'teams', groups: null };
+  var s = { sec: 'shops', groups: null };
   var view;
-  var ALL_SECS = [['teams', 'Teams and rotas'], ['shops', 'Shops and offices'], ['rules', 'Holiday rules'], ['bank', 'Bank holidays'], ['work', 'Working patterns'], ['access', 'Logins and access'], ['lock', 'Passcode'], ['next', 'Coming next']];
+  var ALL_SECS = [['shops', 'Shops and offices'], ['teams', 'Teams and rotas'], ['roles', 'Job titles'], ['rules', 'Holiday rules'], ['leave', 'Kinds of time off'],
+    ['bank', 'Bank holidays'], ['work', 'Working patterns'], ['clock', 'Clock-in'], ['profile', 'Profiles'], ['access', 'Logins and access'], ['lock', 'Passcode'], ['next', 'Coming next']];
   var SECS = ALL_SECS;
   var MODES = [['shifts', 'Shifts', 'Shift times, built in the Builder or Planner. For shops.'], ['days', 'Days in', 'Tap who’s in each day. For teams with set hours, like stock.'], ['none', 'Time off only', 'No shifts: shows usual days, bank holidays and time off, so you can see who’s off.']];
   var WEEK = [1, 2, 3, 4, 5, 6, 0];
 
   function passcode() { return Y.me().via === 'passcode'; }
   function render(el) {
-    view = el;
+    view = el; s.groups = null; dirty(false);
+    view.oninput = view.onchange = function (e) { if (e.target.closest('#a-body form')) dirty(true); };
     var q = Y.hashQuery();
     SECS = ALL_SECS.filter(function (x) { return x[0] !== 'lock' || passcode(); });
     if (SECS.some(function (x) { return x[0] === q.sec; })) s.sec = q.sec;
-    if (!SECS.some(function (x) { return x[0] === s.sec; })) s.sec = 'teams';
+    if (!SECS.some(function (x) { return x[0] === s.sec; })) s.sec = 'shops';
     view.innerHTML = '<div class="admin"><nav class="admin-nav" aria-label="Admin sections">' + SECS.map(function (x) {
       return '<button type="button" data-sec="' + x[0] + '"' + (x[0] === s.sec ? ' aria-current="page"' : '') + '>' + esc(x[1]) + '</button>';
     }).join('') + '</nav><div id="a-body" class="admin-body"></div></div>';
     view.querySelector('.admin-nav').onclick = function (e) {
       var b = e.target.closest('[data-sec]'); if (!b) return;
+      if (Y.leaving && !Y.leaving()) return;
+      dirty(false);
       s.sec = b.getAttribute('data-sec');
-      Array.prototype.forEach.call(view.querySelectorAll('.admin-nav button'), function (x) { x.toggleAttribute('aria-current', x === b); if (x === b) x.setAttribute('aria-current', 'page'); });
+      Array.prototype.forEach.call(view.querySelectorAll('.admin-nav button'), function (x) { x.removeAttribute('aria-current'); if (x === b) x.setAttribute('aria-current', 'page'); });
       history.replaceState(null, '', '#admin?sec=' + s.sec);
       paint();
     };
@@ -38,7 +47,192 @@
   function body() { return view.querySelector('#a-body'); }
   function paint() {
     body().onclick = null;
-    ({ teams: teams, shops: shops, rules: rules, bank: bank, work: work, access: access, lock: lock, next: next })[s.sec]();
+    ({ shops: shops, teams: teams, roles: roles, rules: rules, leave: leaveKinds, bank: bank, work: work, clock: clock, profile: profile, access: access, lock: lock, next: next })[s.sec]();
+  }
+
+  /* ---------- shared bits ---------- */
+  // Changes typed here but not saved yet: the app doesn't redraw over them by itself, and asks before you leave.
+  function dirty(on) { Y.leaving = on ? function () { return window.confirm('You have changes here that aren’t saved. Leave without saving?'); } : null; }
+  function busyOn(f, on) { Array.prototype.forEach.call(f.querySelectorAll('button'), function (x) { x.disabled = on; }); }
+  // The preset for an area (how the company worked when this was built), as a copy to fill a form with.
+  function presetOf(key) { var p = Y.state().presets; return p && p[key] ? JSON.parse(JSON.stringify(p[key])) : null; }
+  function presetBtn(pre) { return pre ? '<button class="btn ghost" type="button" data-x="preset">Back to the preset</button>' : ''; }
+  function presetFilled() { dirty(true); Y.toast('The preset is filled in. Press Save to use it.'); }
+  // Save one area of settings. Every page uses it straight away, and other people's pages within a few minutes.
+  function saveSettings(key, value, f, msg, after) {
+    var err = f.querySelector('.err'); err.textContent = '';
+    busyOn(f, true);
+    Y.api('settings_save', { key: key, value: value }).then(function (r) {
+      busyOn(f, false); dirty(false); Y.setSettings(r.settings); Y.toast(msg || 'Saved'); if (after) after(r);
+    }).catch(function (x) { busyOn(f, false); err.textContent = x.message; });
+  }
+  /* A list of words or titles as tags: type one and press Enter (or a comma) to add it, × to take it off. */
+  function tagHtml(t) { return '<span class="tag" data-v="' + esc(t) + '">' + esc(t) + '<button type="button" aria-label="Take off ' + esc(t) + '">×</button></span>'; }
+  function tagBox(name, list, label, hint) {
+    return '<div class="field"><span class="flabel" id="tl-' + name + '">' + esc(label) + '</span><div class="tags" data-tags="' + name + '">' + (list || []).map(tagHtml).join('') +
+      '<input type="text" maxlength="60" aria-labelledby="tl-' + name + '" placeholder="Add, then press Enter" autocomplete="off"></div>' + (hint ? '<small class="muted">' + esc(hint) + '</small>' : '') + '</div>';
+  }
+  function tagValues(box) {
+    var out = Array.prototype.map.call(box.querySelectorAll('.tag'), function (t) { return t.getAttribute('data-v'); });
+    var v = box.querySelector('input').value.trim();
+    if (v && !out.some(function (x) { return x.toLowerCase() === v.toLowerCase(); })) out.push(v);
+    return out;
+  }
+  function tagsOf(root, name) { return tagValues(root.querySelector('[data-tags="' + name + '"]')); }
+  function setTags(root, name, list) {
+    var box = root.querySelector('[data-tags="' + name + '"]'), inp = box.querySelector('input');
+    Array.prototype.forEach.call(box.querySelectorAll('.tag'), function (t) { t.remove(); });
+    inp.value = '';
+    (list || []).forEach(function (t) { inp.insertAdjacentHTML('beforebegin', tagHtml(t)); });
+  }
+  function wireTags(root, onChange) {
+    Array.prototype.forEach.call(root.querySelectorAll('.tags'), function (box) {
+      var inp = box.querySelector('input');
+      function add() {
+        var v = inp.value.replace(/,/g, ' ').trim().replace(/\s+/g, ' ');
+        inp.value = '';
+        if (!v) return;
+        var had = Array.prototype.some.call(box.querySelectorAll('.tag'), function (t) { return t.getAttribute('data-v').toLowerCase() === v.toLowerCase(); });
+        if (!had) { inp.insertAdjacentHTML('beforebegin', tagHtml(v)); dirty(true); if (onChange) onChange(); }
+      }
+      inp.addEventListener('keydown', function (e) { if (e.key === 'Enter' || e.key === ',') { e.preventDefault(); add(); } });
+      inp.addEventListener('blur', add);
+      box.addEventListener('click', function (e) {
+        var b = e.target.closest('.tag button');
+        if (b) { b.parentNode.remove(); dirty(true); if (onChange) onChange(); inp.focus(); return; }
+        if (e.target === box) inp.focus();
+      });
+    });
+  }
+
+  /* ---------- shops and offices ----------
+   * Adding a place makes it usable everywhere straight away; a shop also gets its own rota. Renaming renames it on
+   * everyone's profile. A place can only be archived once nobody is based there; its history is kept. */
+  var DAYS = [['mon', 'Monday'], ['tue', 'Tuesday'], ['wed', 'Wednesday'], ['thu', 'Thursday'], ['fri', 'Friday'], ['sat', 'Saturday'], ['sun', 'Sunday']];
+  var KINDS = [['store', 'Shop', 'Gets its own rota: shop-floor staff based here are on it by their job title, and the shop rules apply to their time off.'],
+    ['head_office', 'Head office', 'Where the office teams are based.'],
+    ['wholesale', 'Wholesale or other office', 'Anywhere else people work from.']];
+  function kindName(k) { var x = KINDS.filter(function (z) { return z[0] === k; })[0]; return x ? x[1] : k; }
+  function hoursText(h) {
+    if (!h) return 'Opening hours not set';
+    var parts = [], run = null;
+    DAYS.forEach(function (d) {
+      var v = h[d[0]] || 'closed';
+      if (run && run.v === v) run.to = d[1]; else { run = { from: d[1], to: d[1], v: v }; parts.push(run); }
+    });
+    return parts.map(function (r) { return (r.from === r.to ? r.from.slice(0, 3) : r.from.slice(0, 3) + ' to ' + r.to.slice(0, 3)) + ' ' + (r.v === 'closed' ? 'closed' : r.v.replace('-', ' to ')); }).join(', ');
+  }
+  function byOrder(a, b) { return ((a.sort || 0) - (b.sort || 0)) || (a.name < b.name ? -1 : 1); }
+  // Every change to places comes back with all the places and the rotas, so the whole app follows it.
+  function placeCall(action, payload) {
+    return Y.api(action, payload).then(function (r) { Y.setStores(r.stores); Y.setGroups(r.groups); s.groups = null; return r; });
+  }
+  function shops(focus) {
+    var st = Y.state(), all = st.storesAll.slice().sort(byOrder);
+    var open = all.filter(function (x) { return x.active !== false; }), shut = all.filter(function (x) { return x.active === false; });
+    var based = {}, also = {};
+    st.employees.forEach(function (p) {
+      if (!Y.live(p)) return;
+      if (p.location) based[p.location] = (based[p.location] || 0) + 1;
+      (p.additional_locations || []).forEach(function (n) { if (n !== p.location) also[n] = (also[n] || 0) + 1; });
+    });
+    var who = function (x) {
+      var n = based[x.name] || 0, m = also[x.name] || 0;
+      return (n ? n + (n === 1 ? ' person' : ' people') + ' based here' : 'Nobody based here') + (m ? ', ' + m + ' more also work here' : '');
+    };
+    var row = function (x, i) {
+      return '<li data-id="' + esc(x.id) + '"><div><b>' + esc(x.name) + '</b> <span class="chip">' + esc(kindName(x.kind)) + '</span>' +
+        '<div class="muted small">' + esc([x.address, x.postcode].filter(Boolean).join(', ') || 'No address yet') + '</div>' +
+        '<div class="muted small">' + esc(hoursText(x.opening_hours)) + '</div>' +
+        '<div class="muted small">' + (x.lat != null ? 'Pin set, ' + esc(x.radius_m) + ' m radius · <a target="_blank" rel="noopener noreferrer" href="https://www.google.com/maps?q=' + encodeURIComponent(x.lat + ',' + x.lng) + '">check on a map</a>' : 'No map pin yet') + ' · ' + esc(who(x)) + '</div></div>' +
+        '<span class="grow"></span><span class="ord"><button class="btn small ghost" type="button" data-mv="-1" aria-label="Move ' + esc(x.name) + ' up"' + (i ? '' : ' disabled') + '>↑</button>' +
+        '<button class="btn small ghost" type="button" data-mv="1" aria-label="Move ' + esc(x.name) + ' down"' + (i < open.length - 1 ? '' : ' disabled') + '>↓</button></span>' +
+        '<button class="btn small" type="button" data-store="' + esc(x.id) + '">Edit</button></li>';
+    };
+    body().innerHTML = '<section class="card"><div class="card-head"><h2>Shops and offices</h2><span class="grow"></span><button class="btn small primary" type="button" data-x="new">Add a shop or office</button></div>' +
+      '<p class="muted">Every place people work. A new one is ready straight away in profiles, the Rota and Time off tabs and clock-in, and a shop gets its own rota. Renaming a place renames it on everyone’s profile too. Shops are listed everywhere in this order.</p>' +
+      '<ul class="alist places">' + open.map(row).join('') + '</ul>' +
+      (shut.length ? '<h3 class="eyebrow">Archived</h3><ul class="alist">' + shut.map(function (x) {
+        return '<li class="archived"><div><b>' + esc(x.name) + '</b> <span class="chip">' + esc(kindName(x.kind)) + '</span><div class="muted small">Hidden everywhere. Its rotas, time off and history are kept.</div></div>' +
+          '<span class="grow"></span><button class="btn small" type="button" data-restore="' + esc(x.id) + '">Restore</button></li>';
+      }).join('') + '</ul>' : '') +
+      '<p class="muted small">New starters choose where they work on the Zite form. If that form has a list of shops, add a new shop there too, with the same name.</p></section>';
+    if (focus) { var fb = body().querySelector('[data-id="' + focus[0] + '"] [data-mv="' + focus[1] + '"]'); if (fb && !fb.disabled) fb.focus(); }
+    body().onclick = function (e) {
+      var t = e.target.closest('[data-x="new"],[data-store],[data-mv],[data-restore]'); if (!t) return;
+      if (t.hasAttribute('data-store')) { storeForm(Y.placeOf(t.getAttribute('data-store'))); return; }
+      if (t.getAttribute('data-x') === 'new') { storeForm(null); return; }
+      t.disabled = true;
+      if (t.hasAttribute('data-restore')) {
+        placeCall('store_archive', { id: t.getAttribute('data-restore'), active: true }).then(function () { Y.toast('Restored'); shops(); })
+          .catch(function (x) { t.disabled = false; Y.toast(x.message); });
+        return;
+      }
+      var ids = open.map(function (x) { return x.id; }), id = t.closest('li').getAttribute('data-id'), i = ids.indexOf(id), j = i + Number(t.getAttribute('data-mv'));
+      if (i < 0 || j < 0 || j >= ids.length) return;
+      ids.splice(j, 0, ids.splice(i, 1)[0]);
+      placeCall('store_order', { ids: ids.concat(shut.map(function (x) { return x.id; })) }).then(function () { shops([id, t.getAttribute('data-mv')]); })
+        .catch(function (x) { t.disabled = false; Y.toast(x.message); });
+    };
+  }
+  function storeForm(x) {
+    var isNew = !x, set = Y.state().settings || {};
+    x = x || { kind: 'store', radius_m: (set.clock && set.clock.default_radius_m) || 150 };
+    var h = x.opening_hours || {};
+    Y.dialog('<form method="dialog" class="formgrid"><h2>' + (isNew ? 'Add a shop or office' : esc(x.name)) + '</h2>' +
+      '<label>Name<input name="name" required minlength="2" maxlength="60" autocomplete="off" value="' + esc(x.name || '') + '">' + (isNew ? '' : '<small class="muted">Renaming it renames it on everyone’s profile and on its rota.</small>') + '</label>' +
+      '<fieldset><legend>What it is</legend>' + KINDS.map(function (k) {
+        return '<label class="check radio"><input type="radio" name="kind" value="' + k[0] + '"' + (x.kind === k[0] ? ' checked' : '') + '><span><b>' + esc(k[1]) + '</b><small class="muted">' + esc(k[2]) + '</small></span></label>';
+      }).join('') + '</fieldset>' +
+      '<label>Address<input name="address" maxlength="200" value="' + esc(x.address || '') + '"></label>' +
+      '<label>Postcode<input name="postcode" maxlength="10" value="' + esc(x.postcode || '') + '"></label>' +
+      '<fieldset><legend>Opening hours <small class="muted">(empty means closed)</small></legend><div class="hours">' + DAYS.map(function (d) {
+        var v = (h[d[0]] || '').split('-');
+        return '<span>' + d[1].slice(0, 3) + '</span><input type="time" name="o_' + d[0] + '" value="' + esc(v[0] || '') + '" aria-label="' + d[1] + ' opens"><input type="time" name="c_' + d[0] + '" value="' + esc(v[1] || '') + '" aria-label="' + d[1] + ' closes">';
+      }).join('') + '</div><button class="btn small ghost" type="button" data-x="copy">Copy Monday to every day</button></fieldset>' +
+      '<fieldset><legend>Map pin for clock-in</legend><div class="two"><label>Latitude<input name="lat" inputmode="decimal" value="' + esc(x.lat == null ? '' : x.lat) + '"></label><label>Longitude<input name="lng" inputmode="decimal" value="' + esc(x.lng == null ? '' : x.lng) + '"></label></div>' +
+      '<label>Radius (metres)<input name="radius" type="number" min="25" max="2000" value="' + esc(x.radius_m || 150) + '"><small class="muted">Clock-ins further away are allowed but flagged to the manager.</small></label>' +
+      '<p><button class="btn small" type="button" data-x="here">Use my location</button> <small class="muted">The easiest way: stand in the shop and press this.</small></p></fieldset>' +
+      '<label>Square location id <small class="muted">(optional)</small><input name="square" maxlength="32" autocomplete="off" placeholder="Like L1A2B3C4D5E6F" value="' + esc(x.square_location_id || '') + '"></label>' +
+      '<p class="err" role="alert"></p><div class="actions">' + (isNew ? '' : '<button class="btn danger-text" type="button" data-x="archive">Archive</button><span class="grow"></span>') +
+      '<button class="btn" value="close" formnovalidate>Close</button><button class="btn primary" type="submit">' + (isNew ? 'Add' : 'Save') + '</button></div></form>', function (dl) {
+      var f = dl.querySelector('form'), err = f.querySelector('.err');
+      if (isNew) f.elements.namedItem('name').focus();
+      f.querySelector('[data-x="copy"]').onclick = function () { DAYS.forEach(function (d) { f['o_' + d[0]].value = f.o_mon.value; f['c_' + d[0]].value = f.c_mon.value; }); };
+      f.querySelector('[data-x="here"]').onclick = function () {
+        if (!navigator.geolocation) { Y.toast('This device can’t share its location'); return; }
+        navigator.geolocation.getCurrentPosition(function (pos) { f.lat.value = pos.coords.latitude.toFixed(6); f.lng.value = pos.coords.longitude.toFixed(6); Y.toast('Location filled in. Press Save.'); },
+          function () { Y.toast('Couldn’t get your location'); }, { enableHighAccuracy: true, timeout: 15000 });
+      };
+      var ar = f.querySelector('[data-x="archive"]');
+      if (ar) ar.onclick = function () {
+        if (!window.confirm('Archive ' + x.name + '? It’s hidden everywhere' + (x.kind === 'store' ? ', with its rota' : '') + '. Its rotas, time off and history are kept, and you can restore it here.')) return;
+        err.textContent = ''; busyOn(f, true);
+        placeCall('store_archive', { id: x.id, active: false }).then(function () { dl.close(); Y.toast('Archived'); shops(); })
+          .catch(function (x2) { busyOn(f, false); err.textContent = x2.message; });
+      };
+      f.addEventListener('submit', function (e) {
+        if (e.submitter && e.submitter.value === 'close') return;
+        e.preventDefault(); err.textContent = '';
+        var hours = {}, bad = '';
+        DAYS.forEach(function (d) {
+          var a = f['o_' + d[0]].value, b = f['c_' + d[0]].value;
+          if (a && b) hours[d[0]] = a + '-' + b; else if (a || b) bad = 'Give both times for ' + d[1] + ', or neither.';
+        });
+        if (bad) { err.textContent = bad; return; }
+        var kind = (f.querySelector('input[name="kind"]:checked') || {}).value || 'store';
+        if (!isNew && x.kind === 'store' && kind !== 'store' && !window.confirm(x.name + ' won’t be a shop any more, so its shop rota is hidden. Shifts already on it are kept. Carry on?')) return;
+        var payload = { name: f.elements.namedItem('name').value, kind: kind, address: f.address.value, postcode: f.postcode.value, opening_hours: hours,
+          lat: f.lat.value.trim(), lng: f.lng.value.trim(), radius_m: f.radius.value, square_location_id: f.square.value.trim() };
+        if (!isNew) payload.id = x.id;
+        busyOn(f, true);
+        placeCall('store_save', payload).then(function () {
+          dl.close();
+          Y.toast(isNew ? (kind === 'store' ? 'Added. Its rota is ready in Teams and rotas.' : 'Added') : 'Saved');
+          shops();
+        }).catch(function (x2) { busyOn(f, false); err.textContent = x2.message; });
+      });
+    });
   }
 
   /* ---------- teams and rotas ---------- */
@@ -46,19 +240,23 @@
     var b = body();
     if (!s.groups) {
       b.innerHTML = '<div class="loading">Loading…</div>';
-      Y.api('groups_all').then(function (r) { s.groups = r.groups; teams(); }).catch(function (e) { b.innerHTML = '<p class="err">' + esc(e.message) + '</p>'; });
+      Y.api('groups_all').then(function (r) { s.groups = r.groups; if (s.sec === 'teams') teams(); }).catch(function (e) { b.innerHTML = '<p class="err">' + esc(e.message) + '</p>'; });
       return;
     }
     var row = function (g) {
       var mem = Y.membersOf(g), mode = MODES.filter(function (m) { return m[0] === g.rota_mode; })[0];
-      var extra = g.kind === 'shop' ? [(g.include_ids || []).length ? (g.include_ids.length + ' added') : '', (g.exclude_ids || []).length ? (g.exclude_ids.length + ' left out') : ''].filter(Boolean).join(', ') : '';
+      var extra = g.kind === 'shop' ? [(g.include_ids || []).length ? (g.include_ids.length + ' added') : '', (g.exclude_ids || []).length ? (g.exclude_ids.length + ' left out') : '']
+        : [g.store_id && Y.storeName(g.store_id) ? 'Based at ' + Y.storeName(g.store_id) : ''];
+      if (g.rota_mode === 'days' && g.day) extra.push('a day in is ' + g.day.start + ' to ' + g.day.end);
+      extra = extra.filter(Boolean).join(', ');
       return '<li class="' + (g.active === false ? 'archived' : '') + '"><div><b>' + esc(g.name) + '</b> <span class="chip">' + esc(mode ? mode[1] : g.rota_mode) + '</span>' + (g.active === false ? ' <span class="chip">Archived</span>' : '') +
         '<div class="muted small">' + (g.active === false ? 'Not shown anywhere' : mem.length ? esc(mem.map(Y.first).join(', ')) : 'Nobody on it yet') + (extra ? ' · ' + esc(extra) : '') + '</div></div><span class="grow"></span>' +
         '<button class="btn small" type="button" data-edit="' + esc(g.id) + '">Edit</button></li>';
     };
+    var shopList = s.groups.filter(function (g) { return g.kind === 'shop'; });
     b.innerHTML = '<section class="card"><div class="card-head"><h2>Teams and rotas</h2><span class="grow"></span><button class="btn small primary" type="button" data-x="new">Add a team</button></div>' +
-      '<p class="muted">Every shop and team has a rota in the Rota tab. A shop’s rota lists its shop-floor staff (store managers, assistant and floor managers, supervisors and sales assistants) automatically: add cover from elsewhere, or leave someone out, here. A team lists the people you choose, in your order.</p>' +
-      '<h3 class="eyebrow">Shops</h3><ul class="alist">' + s.groups.filter(function (g) { return g.kind === 'shop'; }).map(row).join('') + '</ul>' +
+      '<p class="muted">Every shop and team has a rota in the Rota tab. A shop’s rota lists its shop-floor staff by job title (see Job titles): add cover from elsewhere, or leave someone out, here. A new shop gets its rota when you add it in Shops and offices. A team lists the people you choose, in your order.</p>' +
+      '<h3 class="eyebrow">Shops</h3>' + (shopList.length ? '<ul class="alist">' + shopList.map(row).join('') + '</ul>' : '<p class="muted">No shops yet. Add one in Shops and offices.</p>') +
       '<h3 class="eyebrow">Head office teams</h3><ul class="alist">' + s.groups.filter(function (g) { return g.kind === 'team'; }).map(row).join('') + '</ul></section>';
     b.onclick = function (e) {
       var x = e.target.closest('[data-edit],[data-x="new"]'); if (!x) return;
@@ -68,12 +266,23 @@
   function groupForm(g) {
     var isNew = !g.id, st = Y.state(), shop = g.kind === 'shop';
     var members = (g.member_ids || []).slice(), inc = (g.include_ids || []).slice(), exc = (g.exclude_ids || []).slice();
+    var day = g.day || { start: '09:00', end: '17:30', brk: 30 };
     var autoList = shop ? st.employees.filter(function (p) { var n = Y.storeName(g.store_id); return Y.live(p) && Y.shopRole(p) && (p.location === n || (p.additional_locations || []).indexOf(n) >= 0); }).sort(Y.byName) : [];
+    // where a team works from: the open places, and the one it has now even if that's been archived
+    var places = st.stores.slice();
+    if (g.store_id && !places.some(function (x) { return x.id === g.store_id; }) && Y.placeOf(g.store_id)) places.push(Y.placeOf(g.store_id));
     Y.dialog('<form method="dialog" class="formgrid gform"><h2>' + (isNew ? 'Add a team' : esc(g.name)) + '</h2>' +
       '<label>Name<input name="name" required maxlength="60" value="' + esc(g.name || '') + '"></label>' +
+      (shop ? '' : '<label>Based at<select name="store_id"><option value="">Not set</option>' + places.map(function (x) {
+        return '<option value="' + esc(x.id) + '"' + (g.store_id === x.id ? ' selected' : '') + '>' + esc(x.name) + (x.active === false ? ' (archived)' : '') + '</option>';
+      }).join('') + '</select><small class="muted">Where their shifts are, for clock-in, when someone’s profile doesn’t say where they work.</small></label>') +
       '<fieldset><legend>Kind of rota</legend>' + MODES.map(function (m) {
         return '<label class="check radio"><input type="radio" name="mode" value="' + m[0] + '"' + (g.rota_mode === m[0] ? ' checked' : '') + '><span><b>' + esc(m[1]) + '</b><small class="muted">' + esc(m[2]) + '</small></span></label>';
       }).join('') + '</fieldset>' +
+      '<fieldset class="dayin"' + (g.rota_mode === 'days' ? '' : ' hidden') + '><legend>A day in</legend><div class="three">' +
+      '<label>Starts<input type="time" name="d_start" value="' + esc(day.start) + '"></label><label>Finishes<input type="time" name="d_end" value="' + esc(day.end) + '"></label>' +
+      '<label>Break (mins)<input type="number" name="d_brk" min="0" max="180" step="5" value="' + esc(day.brk) + '"></label></div>' +
+      '<small class="muted">The hours each day in counts for on timesheets. Days already marked keep their times.</small></fieldset>' +
       (shop ? '<fieldset><legend>On this rota automatically</legend><p class="muted small">Untick anyone who shouldn’t be on this shop’s rota.</p><div class="checks col">' + autoList.map(function (p) {
         return '<label class="check"><input type="checkbox" name="auto" value="' + esc(p.id) + '"' + (exc.indexOf(p.id) < 0 ? ' checked' : '') + '> ' + esc(Y.name(p)) + ' <small class="muted">' + esc(p.job_title || '') + '</small></label>';
       }).join('') + '</div></fieldset><fieldset><legend>Also on this rota</legend><p class="muted small">Cover from another shop, or anyone else who works here.</p><ol class="plist" data-list="inc"></ol>' + picker('inc') + '</fieldset>'
@@ -94,6 +303,7 @@
         }).join('') : '<li class="muted">Nobody yet</li>';
       }
       draw('mem'); draw('inc');
+      f.addEventListener('change', function (e) { if (e.target.name === 'mode') f.querySelector('.dayin').hidden = e.target.value !== 'days'; });
       f.addEventListener('click', function (e) {
         var mv = e.target.closest('[data-mv]');
         if (mv) { var a = mv.getAttribute('data-mv').split(':'), arr = list(a[0]), i = +a[1], j = i + +a[2]; var tmp = arr[i]; arr[i] = arr[j]; arr[j] = tmp; draw(a[0]); return; }
@@ -126,12 +336,17 @@
         if (shop) {
           payload.exclude_ids = autoList.filter(function (p) { return !f.querySelector('input[name="auto"][value="' + p.id + '"]').checked; }).map(function (p) { return p.id; });
           payload.include_ids = inc;
-        } else payload.member_ids = members;
+        } else {
+          payload.member_ids = members;
+          var where = f.elements.namedItem('store_id').value;
+          if (where !== (g.store_id || '')) payload.store_id = where || null;
+        }
+        if (mode === 'days') payload.day = { start: f.d_start.value, end: f.d_end.value, brk: Number(f.d_brk.value || 0) };
         Object.assign(payload, extra || {});
-        Array.prototype.forEach.call(f.querySelectorAll('button'), function (x) { x.disabled = true; });
+        busyOn(f, true);
         Y.api('group_save', payload).then(function (r) {
           s.groups = r.groups; Y.setGroups(r.groups); dl.close(); Y.toast('Saved'); teams();
-        }).catch(function (x) { Array.prototype.forEach.call(f.querySelectorAll('button'), function (z) { z.disabled = false; }); err.textContent = x.message; });
+        }).catch(function (x) { busyOn(f, false); err.textContent = x.message; });
       }
       f.addEventListener('submit', function (e) {
         if (e.submitter && e.submitter.value === 'close') return;
@@ -141,101 +356,132 @@
   }
   function picker(key) { return '<div class="pick" data-pick="' + key + '"><input type="search" placeholder="Add someone: type a name" aria-label="Add someone" autocomplete="off"><ul class="mgr-list" hidden></ul></div>'; }
 
-  /* ---------- shops and offices ---------- */
-  var DAYS = [['mon', 'Monday'], ['tue', 'Tuesday'], ['wed', 'Wednesday'], ['thu', 'Thursday'], ['fri', 'Friday'], ['sat', 'Saturday'], ['sun', 'Sunday']];
-  var KINDS = [['store', 'Shop'], ['head_office', 'Head office'], ['wholesale', 'Wholesale and office']];
-  function hoursText(h) {
-    if (!h) return 'Opening hours not set';
-    var parts = [], run = null;
-    DAYS.forEach(function (d) {
-      var v = h[d[0]] || 'closed';
-      if (run && run.v === v) run.to = d[1]; else { run = { from: d[1], to: d[1], v: v }; parts.push(run); }
-    });
-    return parts.map(function (r) { return (r.from === r.to ? r.from.slice(0, 3) : r.from.slice(0, 3) + ' to ' + r.to.slice(0, 3)) + ' ' + (r.v === 'closed' ? 'closed' : r.v.replace('-', ' to ')); }).join(', ');
-  }
-  function shops() {
-    var st = Y.state();
-    body().innerHTML = '<section class="card"><h2>Shops and offices</h2><p class="muted">Addresses and opening hours, and the map pin clock-in will check against. The easiest way to set a pin is to stand in the shop and press “Use my location”.</p>' +
-      '<ul class="alist">' + st.stores.map(function (x) {
-        var kind = KINDS.filter(function (k) { return k[0] === x.kind; })[0];
-        return '<li><div><b>' + esc(x.name) + '</b> <span class="chip">' + esc(kind ? kind[1] : x.kind) + '</span>' +
-          '<div class="muted small">' + esc([x.address, x.postcode].filter(Boolean).join(', ') || 'No address yet') + '</div>' +
-          '<div class="muted small">' + esc(hoursText(x.opening_hours)) + '</div>' +
-          '<div class="muted small">' + (x.lat != null ? 'Pin set, ' + x.radius_m + ' m radius · <a target="_blank" rel="noopener noreferrer" href="https://www.google.com/maps?q=' + encodeURIComponent(x.lat + ',' + x.lng) + '">check on a map</a>' : 'No map pin yet') + '</div></div>' +
-          '<span class="grow"></span><button class="btn small" type="button" data-store="' + esc(x.id) + '">Edit</button></li>';
-      }).join('') + '</ul></section>';
-    body().onclick = function (e) { var b = e.target.closest('[data-store]'); if (b) storeForm(Y.state().stores.filter(function (x) { return x.id === b.getAttribute('data-store'); })[0]); };
-  }
-  function storeForm(x) {
-    var h = x.opening_hours || {};
-    Y.dialog('<form method="dialog" class="formgrid"><h2>' + esc(x.name) + '</h2>' +
-      '<label>Type<select name="kind">' + KINDS.map(function (k) { return '<option value="' + k[0] + '"' + (x.kind === k[0] ? ' selected' : '') + '>' + k[1] + '</option>'; }).join('') + '</select></label>' +
-      '<label>Address<input name="address" maxlength="200" value="' + esc(x.address || '') + '"></label>' +
-      '<label>Postcode<input name="postcode" maxlength="10" value="' + esc(x.postcode || '') + '"></label>' +
-      '<fieldset><legend>Opening hours <small class="muted">(empty means closed)</small></legend><div class="hours">' + DAYS.map(function (d) {
-        var v = (h[d[0]] || '').split('-');
-        return '<span>' + d[1].slice(0, 3) + '</span><input type="time" name="o_' + d[0] + '" value="' + esc(v[0] || '') + '" aria-label="' + d[1] + ' opens"><input type="time" name="c_' + d[0] + '" value="' + esc(v[1] || '') + '" aria-label="' + d[1] + ' closes">';
-      }).join('') + '</div><button class="btn small ghost" type="button" data-x="copy">Copy Monday to every day</button></fieldset>' +
-      '<fieldset><legend>Map pin for clock-in</legend><div class="two"><label>Latitude<input name="lat" inputmode="decimal" value="' + esc(x.lat == null ? '' : x.lat) + '"></label><label>Longitude<input name="lng" inputmode="decimal" value="' + esc(x.lng == null ? '' : x.lng) + '"></label></div>' +
-      '<label>Radius (metres)<input name="radius" type="number" min="25" max="2000" value="' + esc(x.radius_m || 150) + '"><small class="muted">Clock-ins further away are allowed but flagged to the manager.</small></label>' +
-      '<p><button class="btn small" type="button" data-x="here">Use my location</button></p></fieldset>' +
-      (x.square_location_id ? '<p class="muted small">Linked to its Square location.</p>' : '') +
-      '<p class="err" role="alert"></p><div class="actions"><button class="btn" value="close" formnovalidate>Close</button><button class="btn primary" type="submit">Save</button></div></form>', function (dl) {
-      var f = dl.querySelector('form'), err = f.querySelector('.err');
-      f.querySelector('[data-x="copy"]').onclick = function () { DAYS.forEach(function (d) { f['o_' + d[0]].value = f.o_mon.value; f['c_' + d[0]].value = f.c_mon.value; }); };
-      f.querySelector('[data-x="here"]').onclick = function () {
-        if (!navigator.geolocation) { Y.toast('This device can’t share its location'); return; }
-        navigator.geolocation.getCurrentPosition(function (pos) { f.lat.value = pos.coords.latitude.toFixed(6); f.lng.value = pos.coords.longitude.toFixed(6); Y.toast('Location filled in. Press Save.'); },
-          function () { Y.toast('Couldn’t get your location'); }, { enableHighAccuracy: true, timeout: 15000 });
-      };
-      f.addEventListener('submit', function (e) {
-        if (e.submitter && e.submitter.value === 'close') return;
-        e.preventDefault(); err.textContent = '';
-        var hours = {}, bad = '';
-        DAYS.forEach(function (d) {
-          var a = f['o_' + d[0]].value, b = f['c_' + d[0]].value;
-          if (a && b) hours[d[0]] = a + '-' + b; else if (a || b) bad = 'Give both times for ' + d[1] + ', or neither.';
-        });
-        if (bad) { err.textContent = bad; return; }
-        Y.api('store_save', { id: x.id, kind: f.kind.value, address: f.address.value, postcode: f.postcode.value, opening_hours: hours, lat: f.lat.value.trim(), lng: f.lng.value.trim(), radius_m: f.radius.value })
-          .then(function (r) { Y.setStores(r.stores); dl.close(); Y.toast('Saved'); shops(); })
-          .catch(function (x2) { err.textContent = x2.message; });
+  /* ---------- job titles ----------
+   * Which job titles put someone on their shop's rota, and which count as managers. A phrase matches as whole
+   * words, so "Store Manager" also matches "Assistant Store Manager". The table shows what the lists do to
+   * everyone's title before you save. */
+  var ROLE_KEYS = ['shop_titles', 'not_shop_words', 'manager_words', 'retail_functions'];
+  function roles() {
+    var st = Y.state(), r = (st.settings && st.settings.roles) || {}, pre = presetOf('roles');
+    body().innerHTML = '<section class="card"><h2>Job titles</h2><p class="muted">How someone’s job title decides which rota they’re on and who counts as a manager. A title matches when it has one of these as whole words, so “Store Manager” also matches “Assistant Store Manager”.</p>' +
+      '<form class="formgrid wide-form" id="roles">' +
+      tagBox('shop_titles', r.shop_titles, 'On their shop’s rota', 'People with one of these in their job title are on the rota of the shop they’re based at.') +
+      tagBox('not_shop_words', r.not_shop_words, 'Unless their title also has', 'Keeps senior and area roles off a single shop’s rota, like Senior Store Manager.') +
+      tagBox('manager_words', r.manager_words, 'Counts as a manager', 'Listed first on their shop’s rota and offered a manager login. A shop manager’s own time off says the ' + ((st.policy && st.policy.escalate_to) || 'senior manager') + ' decides it.') +
+      tagBox('retail_functions', r.retail_functions, 'Shop staff by function', 'Anyone whose function is one of these follows the shop rules for time off, wherever they’re based.') +
+      '<p class="err" role="alert"></p><div class="btnrow"><button class="btn primary" type="submit">Save</button>' + presetBtn(pre) + '</div></form>' +
+      '<h3 class="eyebrow">Job titles in use</h3><div id="roles-prev"></div></section>';
+    var f = body().querySelector('#roles');
+    function current() { var out = {}; ROLE_KEYS.forEach(function (k) { out[k] = tagsOf(f, k); }); return out; }
+    function preview() {
+      var R = Y.roleRules(current()), titles = {};
+      st.employees.forEach(function (p) {
+        if (!Y.live(p) || !p.job_title) return;
+        var t = p.job_title.trim(), k = t.toLowerCase();
+        if (!titles[k]) titles[k] = { title: t, n: 0, shop: Y.shopRole(p, R), mgr: Y.isManager(p, R) };
+        titles[k].n++;
       });
-    });
+      var list = Object.keys(titles).map(function (k) { return titles[k]; }).sort(function (a, b) { return (b.shop - a.shop) || (b.mgr - a.mgr) || (a.title.toLowerCase() < b.title.toLowerCase() ? -1 : 1); });
+      body().querySelector('#roles-prev').innerHTML = '<p class="muted small">Everyone’s current job title, worked out with the lists above. It changes as you edit them.</p>' +
+        '<div class="scroll"><table class="grid roles-prev"><thead><tr><th>Job title</th><th>People</th><th>Shop rota</th><th>Manager</th></tr></thead><tbody>' + list.map(function (x) {
+          return '<tr><td>' + esc(x.title) + '</td><td>' + x.n + '</td><td>' + (x.shop ? '<span class="chip ok">Yes</span>' : '<span class="muted">No</span>') + '</td><td>' + (x.mgr ? '<span class="chip">Manager</span>' : '<span class="muted">No</span>') + '</td></tr>';
+        }).join('') + '</tbody></table></div>';
+    }
+    wireTags(f, preview); preview();
+    var pb = f.querySelector('[data-x="preset"]');
+    if (pb) pb.onclick = function () { ROLE_KEYS.forEach(function (k) { setTags(f, k, pre[k]); }); preview(); presetFilled(); };
+    f.addEventListener('submit', function (e) { e.preventDefault(); saveSettings('roles', current(), f, 'Saved. Rotas and Time off use these now.', function () { s.groups = null; preview(); }); });
   }
 
   /* ---------- holiday rules ---------- */
+  var POL_NUMS = ['ft_days', 'ft_days_per_week', 'deadline_day', 'rota_built_day', 'rota_publish_day', 'max_off_store', 'max_off_retail', 'decide_within_days'];
+  var POL_TEXT = ['blackout_name', 'blackout_from', 'blackout_to', 'escalate_to'];
   function rules() {
-    var p = Y.state().policy;
+    var p = Y.state().policy, pre = presetOf('policy');
+    var num = function (k, label, min, max, step, hint) {
+      return '<label>' + esc(label) + '<input name="' + k + '" type="number" min="' + min + '" max="' + max + '" step="' + (step || 1) + '" value="' + esc(p[k] == null ? '' : p[k]) + '">' + (hint ? '<small class="muted">' + esc(hint) + '</small>' : '') + '</label>';
+    };
     body().innerHTML = '<section class="card"><h2>Holiday rules</h2><p class="muted">From the managers’ manual. Time off uses these to warn managers; nothing is ever blocked.</p>' +
       '<form class="formgrid wide-form" id="pol">' +
-      '<div class="two"><label>Full-time allowance (days a year)<input name="ft_days" type="number" min="0" max="60" step="0.5" value="' + esc(p.ft_days) + '"></label>' +
-      '<label>A full-time week (days)<input name="ft_days_per_week" type="number" min="1" max="7" step="0.5" value="' + esc(p.ft_days_per_week) + '"></label></div>' +
-      '<label>Ask by this day of the month before<input name="deadline_day" type="number" min="1" max="28" value="' + esc(p.deadline_day) + '"><small class="muted">Rotas are built by the 20th and published by the 25th.</small></label>' +
-      '<div class="two"><label>Shops: most off at one shop<input name="max_off_store" type="number" min="1" max="20" value="' + esc(p.max_off_store) + '"></label>' +
-      '<label>Shops: most off across all shops<input name="max_off_retail" type="number" min="0" max="50" value="' + esc(p.max_off_retail) + '"><small class="muted">0 means no limit.</small></label></div>' +
-      '<div class="two"><label>Christmas blackout from (MM-DD)<input name="blackout_from" pattern="\\d{2}-\\d{2}" placeholder="12-20" value="' + esc(p.blackout_from || '') + '"></label>' +
-      '<label>to (MM-DD)<input name="blackout_to" pattern="\\d{2}-\\d{2}" placeholder="01-07" value="' + esc(p.blackout_to || '') + '"></label></div>' +
-      '<label>Reply to requests within (days)<input name="decide_within_days" type="number" min="1" max="60" value="' + esc(p.decide_within_days) + '"></label>' +
+      '<div class="two">' + num('ft_days', 'Full-time allowance (days a year)', 0, 60, 0.5) + num('ft_days_per_week', 'A full-time week (days)', 1, 7, 0.5) + '</div>' +
+      num('deadline_day', 'Ask by this day of the month before', 1, 28, 1, 'So requests are in before the rota is built.') +
+      '<div class="two">' + num('rota_built_day', 'Rotas built by (day of the month)', 1, 28) + num('rota_publish_day', 'Rotas published by (day of the month)', 1, 28) + '</div>' +
+      '<div class="two">' + num('max_off_store', 'Shops: most off at one shop', 1, 20) + num('max_off_retail', 'Shops: most off across all shops', 0, 50, 1, '0 means no limit.') + '</div>' +
+      '<label>Blackout’s name<input name="blackout_name" maxlength="40" placeholder="Christmas blackout" value="' + esc(p.blackout_name || '') + '"></label>' +
+      '<div class="two"><label>Blackout from (MM-DD)<input name="blackout_from" pattern="\\d{2}-\\d{2}" placeholder="12-20" value="' + esc(p.blackout_from || '') + '"></label>' +
+      '<label>to (MM-DD)<input name="blackout_to" pattern="\\d{2}-\\d{2}" placeholder="01-07" value="' + esc(p.blackout_to || '') + '"><small class="muted">Leave both empty for no blackout. Shops only.</small></label></div>' +
+      '<label>Who decides the harder requests<input name="escalate_to" maxlength="60" placeholder="Senior Store Manager" value="' + esc(p.escalate_to || '') + '"><small class="muted">Shop managers’ own time off, and shop requests for anything but holiday or a day off, say this person decides.</small></label>' +
+      num('decide_within_days', 'Reply to requests within (days)', 1, 60) +
       '<label class="check"><input type="checkbox" name="office_bank_holidays"' + (p.office_bank_holidays ? ' checked' : '') + '> Bank holidays come out of office staff’s allowance <small class="muted">(when the office is shut on a day they’d usually work)</small></label>' +
-      '<p class="err" role="alert"></p><div><button class="btn primary" type="submit">Save rules</button></div></form></section>';
+      '<p class="err" role="alert"></p><div class="btnrow"><button class="btn primary" type="submit">Save rules</button>' + presetBtn(pre) + '</div></form></section>';
     var f = body().querySelector('#pol');
+    var pb = f.querySelector('[data-x="preset"]');
+    if (pb) pb.onclick = function () {
+      POL_NUMS.concat(POL_TEXT).forEach(function (k) { if (pre[k] !== undefined) f[k].value = pre[k] == null ? '' : pre[k]; });
+      f.office_bank_holidays.checked = !!pre.office_bank_holidays;
+      presetFilled();
+    };
     f.addEventListener('submit', function (e) {
       e.preventDefault();
-      var out = {};
-      ['ft_days', 'ft_days_per_week', 'deadline_day', 'max_off_store', 'max_off_retail', 'decide_within_days'].forEach(function (k) { out[k] = Number(f[k].value); });
-      out.blackout_from = f.blackout_from.value.trim(); out.blackout_to = f.blackout_to.value.trim();
+      var out = {}, err = f.querySelector('.err');
+      POL_NUMS.forEach(function (k) { out[k] = Number(f[k].value); });
+      POL_TEXT.forEach(function (k) { out[k] = f[k].value.trim(); });
       out.office_bank_holidays = f.office_bank_holidays.checked;
-      Y.api('policy_save', { policy: out }).then(function (r) { Y.setPolicy(r.policy); Y.toast('Rules saved'); })
-        .catch(function (x) { f.querySelector('.err').textContent = x.message; });
+      err.textContent = ''; busyOn(f, true);
+      Y.api('policy_save', { policy: out }).then(function (r) { busyOn(f, false); dirty(false); Y.setPolicy(r.policy); Y.toast('Rules saved'); })
+        .catch(function (x) { busyOn(f, false); err.textContent = x.message; });
+    });
+  }
+
+  /* ---------- kinds of time off ----------
+   * The built-in kinds can be renamed or hidden; new ones can be added. Holiday always comes out of the allowance. */
+  function leaveKinds() {
+    var st = Y.state(), pre = presetOf('leave_types'), list = ((st.settings && st.settings.leave_types) || []).map(function (t) { return Object.assign({}, t); });
+    body().innerHTML = '<section class="card"><h2>Kinds of time off</h2><p class="muted">What people can ask for in Time off. The short code shows on rotas and calendars. Only kinds that use the allowance count against someone’s holiday days; payroll hours count the rest as paid or unpaid days. Untick “Offered” to stop people picking a kind: bookings that already have it keep it.</p>' +
+      '<form id="lt"><div class="scroll"><table class="grid lt"><thead><tr><th>Name</th><th>Short</th><th>Uses allowance</th><th>Paid</th><th>Offered</th><th></th></tr></thead><tbody></tbody></table></div>' +
+      '<p><button class="btn small" type="button" data-x="add">Add a kind</button></p>' +
+      '<p class="err" role="alert"></p><div class="btnrow"><button class="btn primary" type="submit">Save</button>' + presetBtn(pre) + '</div></form></section>';
+    var f = body().querySelector('#lt'), tb = f.querySelector('tbody');
+    function rowHtml(t) {
+      var hol = t.key === 'holiday', nm = t.label || 'this kind';
+      return '<tr data-key="' + esc(t.key || '') + '"' + (t.base ? ' data-base="1"' : '') + '>' +
+        '<td><input name="label" required maxlength="40" value="' + esc(t.label || '') + '" aria-label="Name" placeholder="For example, Wellbeing day"></td>' +
+        '<td><input name="short" required maxlength="3" class="short" value="' + esc(t.short || '') + '" aria-label="Short code for ' + esc(nm) + '"></td>' +
+        '<td class="c"><label class="lt-c"><input type="checkbox" name="allowance"' + (t.allowance || hol ? ' checked' : '') + (hol ? ' disabled' : '') + ' aria-label="' + esc(nm) + ' uses the allowance"><span>Uses allowance</span></label></td>' +
+        '<td class="c"><label class="lt-c"><input type="checkbox" name="paid"' + (t.paid !== false ? ' checked' : '') + ' aria-label="' + esc(nm) + ' is paid"><span>Paid</span></label></td>' +
+        '<td class="c"><label class="lt-c"><input type="checkbox" name="on"' + (t.on !== false || hol ? ' checked' : '') + (hol ? ' disabled' : '') + ' aria-label="People can pick ' + esc(nm) + '"><span>Offered</span></label></td>' +
+        '<td>' + (t.base ? '' : '<button class="btn small ghost" type="button" data-rm aria-label="Remove ' + esc(nm) + '">×</button>') + '</td></tr>';
+    }
+    function rows() {
+      return Array.prototype.map.call(tb.querySelectorAll('tr'), function (tr) {
+        var q = function (n) { return tr.querySelector('[name="' + n + '"]'); };
+        var out = { label: q('label').value.trim(), short: q('short').value.trim(), allowance: q('allowance').checked, paid: q('paid').checked, on: q('on').checked, base: tr.hasAttribute('data-base') };
+        if (tr.getAttribute('data-key')) out.key = tr.getAttribute('data-key');
+        return out;
+      });
+    }
+    tb.innerHTML = list.map(rowHtml).join('');
+    f.addEventListener('click', function (e) {
+      var t = e.target.closest('[data-x],[data-rm]'); if (!t) return;
+      if (t.hasAttribute('data-rm')) { t.closest('tr').remove(); dirty(true); return; }
+      var x = t.getAttribute('data-x');
+      if (x === 'add') { dirty(true); tb.insertAdjacentHTML('beforeend', rowHtml({ key: '', label: '', short: '', allowance: false, paid: true, on: true, base: false })); tb.lastElementChild.querySelector('input').focus(); }
+      if (x === 'preset') { tb.innerHTML = pre.concat(rows().filter(function (r) { return !r.base; })).map(rowHtml).join(''); presetFilled(); }
+    });
+    f.addEventListener('submit', function (e) {
+      e.preventDefault();
+      saveSettings('leave_types', { types: rows().map(function (r) { delete r.base; return r; }) }, f, 'Saved. Time off uses these now.', function () { leaveKinds(); });
     });
   }
 
   /* ---------- bank holidays ---------- */
   function bank() {
-    var list = Y.state().bankHolidays, t = Y.today(), years = {};
+    var st = Y.state(), list = st.bankHolidays, t = Y.today(), years = {};
+    var auto = !(st.settings && st.settings.bank_holidays && st.settings.bank_holidays.auto === false);
     list.forEach(function (b) { (years[b.date.slice(0, 4)] = years[b.date.slice(0, 4)] || []).push(b); });
-    body().innerHTML = '<section class="card"><h2>Bank holidays</h2><p class="muted">England and Wales. They show on every rota and calendar. Office staff are off on them; shops usually open. Check the official list on gov.uk each year.</p>' +
+    body().innerHTML = '<section class="card"><div class="card-head"><h2>Bank holidays</h2><span class="grow"></span><button class="btn small" type="button" data-x="check">Check GOV.UK now</button></div>' +
+      '<p class="muted">England and Wales, from GOV.UK. They show on every rota and calendar. Office staff are off on them; shops usually open. A day you remove here never comes back from GOV.UK, and days you add are kept.</p>' +
+      '<label class="check bh-auto"><input type="checkbox" id="bh-auto"' + (auto ? ' checked' : '') + '> Add new ones from GOV.UK by itself <small class="muted">(when next year’s are missing, at most once a day)</small></label>' +
       Object.keys(years).sort().map(function (y) {
         return '<h3 class="eyebrow">' + y + '</h3><ul class="alist tight">' + years[y].map(function (b) {
           return '<li class="' + (b.date < t ? 'past' : '') + '"><b>' + esc(Y.niceDay(b.date)) + '</b><span class="muted">' + esc(b.name) + '</span><span class="grow"></span><button class="btn small ghost" type="button" data-rm="' + b.date + '" aria-label="Remove ' + esc(b.name) + '">Remove</button></li>';
@@ -244,13 +490,29 @@
       '<form class="formgrid inline-form" id="bh-add"><div class="two"><label>Date<input type="date" name="date" required></label><label>Name<input name="name" required maxlength="80" placeholder="For example, Coronation bank holiday"></label></div><div><button class="btn small primary" type="submit">Add bank holiday</button></div></form></section>';
     var b = body();
     b.onclick = function (e) {
-      var x = e.target.closest('[data-rm]'); if (!x) return;
-      if (!window.confirm('Remove this bank holiday?')) return;
+      var x = e.target.closest('[data-rm],[data-x="check"]'); if (!x) return;
+      if (x.hasAttribute('data-x')) {
+        x.disabled = true; x.textContent = 'Checking…';
+        Y.api('bank_holidays', { refresh: true }).then(function (r) {
+          Y.setBankHolidays(r.bank_holidays);
+          var res = r.result || {}, n = (res.added || 0) + (res.updated || 0);
+          Y.toast(n ? [res.added ? 'Added ' + res.added : '', res.updated ? 'updated ' + res.updated : ''].filter(Boolean).join(', ') + ' from GOV.UK' : 'Already up to date with GOV.UK');
+          bank();
+        }).catch(function (er) { x.disabled = false; x.textContent = 'Check GOV.UK now'; Y.toast(er.message); });
+        return;
+      }
+      if (!window.confirm('Remove this bank holiday? It won’t come back from GOV.UK.')) return;
       Y.api('bank_holidays', { remove: true, date: x.getAttribute('data-rm') }).then(function (r) { Y.setBankHolidays(r.bank_holidays); bank(); }).catch(function (er) { Y.toast(er.message); });
+    };
+    b.querySelector('#bh-auto').onchange = function (e) {
+      var box = e.target; box.disabled = true;
+      Y.api('settings_save', { key: 'bank_holidays', value: { auto: box.checked } }).then(function (r) {
+        box.disabled = false; Y.setSettings(r.settings); Y.toast(box.checked ? 'It’ll add new ones by itself' : 'It won’t add new ones by itself');
+      }).catch(function (er) { box.disabled = false; box.checked = !box.checked; Y.toast(er.message); });
     };
     b.querySelector('#bh-add').addEventListener('submit', function (e) {
       e.preventDefault();
-      Y.api('bank_holidays', { add: true, date: e.target.elements.namedItem('date').value, name: e.target.elements.namedItem('name').value }).then(function (r) { Y.setBankHolidays(r.bank_holidays); Y.toast('Added'); bank(); }).catch(function (er) { Y.toast(er.message); });
+      Y.api('bank_holidays', { add: true, date: e.target.elements.namedItem('date').value, name: e.target.elements.namedItem('name').value }).then(function (r) { dirty(false); Y.setBankHolidays(r.bank_holidays); Y.toast('Added'); bank(); }).catch(function (er) { Y.toast(er.message); });
     });
   }
 
@@ -391,8 +653,8 @@
   function tile(label, big, small, cls) {
     return '<div class="tile ' + (cls || '') + '"><span class="eyebrow">' + esc(label) + '</span><b>' + esc(String(big)) + '</b><span class="muted small">' + esc(small) + '</span></div>';
   }
-  // A guess for someone new: shop managers and supervisors manage their shop's rota.
-  function guessLevel(p) { return /\b(manager|supervisor|lead|head)\b/i.test(p.job_title || '') ? 'manager' : 'staff'; }
+  // A guess for someone new: titles that count as a manager (Admin > Job titles) look after their shop's rota.
+  function guessLevel(p) { return Y.isManager(p) ? 'manager' : 'staff'; }
   function accessForm(p, a) {
     var st = Y.state(), full = st.byId[p.id] || p, isNew = !a, admin = a && a.level === 'admin';
     var lv = a ? a.level : guessLevel(p);
@@ -483,6 +745,53 @@
     body().innerHTML = '<section class="card"><h2>Coming next</h2><ul class="alist">' + items.map(function (x) {
       return '<li><div><span class="eyebrow">' + esc(x[0]) + '</span><div><b>' + esc(x[1]) + '</b></div><div class="muted small">' + esc(x[2]) + '</div></div></li>';
     }).join('') + '</ul></section>';
+  }
+
+
+  /* ---------- clock-in ---------- */
+  var CLOCK_KEYS = ['grace_min', 'missed_out_hours', 'default_radius_m'];
+  function clock() {
+    var c = (Y.state().settings && Y.state().settings.clock) || {}, pre = presetOf('clock');
+    var num = function (k, label, min, max, hint) {
+      return '<label>' + esc(label) + '<input name="' + k + '" type="number" required min="' + min + '" max="' + max + '" step="1" value="' + esc(c[k] == null ? '' : c[k]) + '"><small class="muted">' + esc(hint) + '</small></label>';
+    };
+    body().innerHTML = '<section class="card"><h2>Clock-in</h2><p class="muted">How clock-ins are checked. Each place’s map pin and radius are in Shops and offices.</p>' +
+      '<form class="formgrid wide-form" id="ck">' +
+      num('grace_min', 'Counts as late after (minutes)', 0, 60, 'Clocking in up to this many minutes after a shift starts still counts as on time.') +
+      num('missed_out_hours', 'Missed clock-out after (hours)', 6, 24, 'A clock-in with no clock-out after this long shows as a missed clock-out for the manager to sort out.') +
+      num('default_radius_m', 'Radius for new places (metres)', 25, 2000, 'Clock-ins further than this from a place’s pin are allowed, but flagged to the manager. Each place can have its own.') +
+      '<p class="err" role="alert"></p><div class="btnrow"><button class="btn primary" type="submit">Save</button>' + presetBtn(pre) + '</div></form></section>';
+    var f = body().querySelector('#ck'), pb = f.querySelector('[data-x="preset"]');
+    if (pb) pb.onclick = function () { CLOCK_KEYS.forEach(function (k) { f[k].value = pre[k]; }); presetFilled(); };
+    f.addEventListener('submit', function (e) {
+      e.preventDefault();
+      var out = {}; CLOCK_KEYS.forEach(function (k) { out[k] = Number(f[k].value); });
+      saveSettings('clock', out, f, 'Saved. Clock-in uses these now.');
+    });
+  }
+
+  /* ---------- profiles ---------- */
+  var SELF = [['preferred_name', 'Preferred name'], ['pronouns', 'Pronouns'], ['photo', 'Photo'], ['personal_mobile', 'Personal mobile'], ['personal_email', 'Personal email'], ['emergency_contact', 'Emergency contact']];
+  function profile() {
+    var pr = (Y.state().settings && Y.state().settings.profile) || {}, pre = presetOf('profile'), on = pr.self_edit || [];
+    body().innerHTML = '<section class="card"><h2>Profiles</h2><p class="muted">The skills you can tick on someone’s profile, and what people can change about themselves in My details.</p>' +
+      '<form class="formgrid wide-form" id="pf">' +
+      tagBox('skills', pr.skills || [], 'Skills', 'Ticked on someone’s profile, like First Aid. Taking one off this list doesn’t take it off anyone’s profile.') +
+      '<fieldset><legend>People can change their own</legend><div class="checks">' + SELF.map(function (x) {
+        return '<label class="check"><input type="checkbox" name="self" value="' + x[0] + '"' + (on.indexOf(x[0]) >= 0 ? ' checked' : '') + '> ' + esc(x[1]) + '</label>';
+      }).join('') + '</div><small class="muted">Everything else (job, place, manager, dates and contract) is kept by HR.</small></fieldset>' +
+      '<p class="err" role="alert"></p><div class="btnrow"><button class="btn primary" type="submit">Save</button>' + presetBtn(pre) + '</div></form></section>';
+    var f = body().querySelector('#pf'), pb = f.querySelector('[data-x="preset"]');
+    wireTags(f);
+    if (pb) pb.onclick = function () {
+      setTags(f, 'skills', pre.skills);
+      Array.prototype.forEach.call(f.querySelectorAll('input[name="self"]'), function (x) { x.checked = pre.self_edit.indexOf(x.value) >= 0; });
+      presetFilled();
+    };
+    f.addEventListener('submit', function (e) {
+      e.preventDefault();
+      saveSettings('profile', { skills: tagsOf(f, 'skills'), self_edit: Array.prototype.map.call(f.querySelectorAll('input[name="self"]:checked'), function (x) { return x.value; }) }, f, 'Saved');
+    });
   }
 
   Y.tabs.admin = { render: render };

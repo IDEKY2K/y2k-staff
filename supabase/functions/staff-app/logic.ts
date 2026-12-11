@@ -1,25 +1,44 @@
 // Pure helpers for the staff app API: no database and no network, so they can be tested on their own
 // (logic_test.ts). Times: rotas are London wall-clock times; clock-ins are stored as instants (UTC).
 
-/* ---------- who is on which rota ---------- */
-// Shop rotas list shop-floor roles only (store manager, assistant manager, floor manager, supervisor,
-// sales assistant). Senior and head-office roles never do. Same rule as the page.
-export const SHOP_ROLE = /\b(store manager|assistant (store )?manager|floor manager|supervisor|sales assistant)\b/i;
-export const NOT_SHOP = /\b(senior|head|area|regional)\b/i;
-export const shopRole = (title?: string | null) => !!title && SHOP_ROLE.test(title) && !NOT_SHOP.test(title);
+/* ---------- who is on which rota ----------
+ * Admin > Job titles sets these, starting from the preset (how the company works today). A job title goes on
+ * shop rotas when it contains one of shop_titles and none of not_shop_words, as whole words in any case.
+ * manager_words mark managers: first on a shop rota, and the "view as" guess. retail_functions are the
+ * functions whose people count as shop staff (with anyone on a shop rota). The page uses the same rules. */
+export type Roles = { shop_titles: string[]; not_shop_words: string[]; manager_words: string[]; retail_functions: string[] };
+export const ROLE_PRESET: Roles = {
+  shop_titles: ["Store Manager", "Assistant Manager", "Assistant Store Manager", "Floor Manager", "Supervisor", "Sales Assistant"],
+  not_shop_words: ["Senior", "Head", "Area", "Regional"],
+  manager_words: ["Manager", "Supervisor", "Lead", "Head"],
+  retail_functions: ["Retail"],
+};
+export type RoleRules = { shop: RegExp | null; notShop: RegExp | null; mgr: RegExp | null; retail: string[] };
+// One pattern for a list of phrases: "Store Manager" finds "Assistant Store Manager" but not "Storemanager".
+export function phraseRe(list: string[] | null | undefined): RegExp | null {
+  const parts = (list || []).map((x) => String(x).trim()).filter(Boolean)
+    .map((x) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+"));
+  return parts.length ? new RegExp("(^|[^\\p{L}\\p{N}])(" + parts.join("|") + ")(?![\\p{L}\\p{N}])", "iu") : null;
+}
+export function roleRules(r?: Partial<Roles> | null): RoleRules {
+  const x = { ...ROLE_PRESET, ...(r || {}) };
+  return { shop: phraseRe(x.shop_titles), notShop: phraseRe(x.not_shop_words), mgr: phraseRe(x.manager_words), retail: (x.retail_functions || []).map((f) => String(f).trim().toLowerCase()) };
+}
+export const PRESET_RULES = roleRules(ROLE_PRESET);
+export const shopRole = (title?: string | null, R: RoleRules = PRESET_RULES) => !!title && !!R.shop && R.shop.test(title) && !(R.notShop && R.notShop.test(title));
+export const leadTitle = (title?: string | null, R: RoleRules = PRESET_RULES) => !!title && !!R.mgr && R.mgr.test(title);
 export const live = (e: any) => !!e && e.active !== false && e.role_status !== "Hiring" && !!e.full_name;
-export const leadTitle = (title?: string | null) => /manager|supervisor|lead\b|head\b/i.test(title || "");
 
 export type Emp = { id: string; full_name?: string | null; preferred_name?: string | null; job_title?: string | null; location?: string | null;
   additional_locations?: string[] | null; line_manager_ids?: string[] | null; role_status?: string | null; active?: boolean | null };
 export type Group = { id: string; kind: string; store_id: string | null; member_ids?: string[] | null; include_ids?: string[] | null; exclude_ids?: string[] | null };
 
 // A team lists its own people in order; a shop lists its shop-floor staff, plus anyone added, minus anyone left out.
-export function membersOf(g: Group, emps: Emp[], storeName: Map<string, string>): string[] {
+export function membersOf(g: Group, emps: Emp[], storeName: Map<string, string>, R: RoleRules = PRESET_RULES): string[] {
   const by = new Map(emps.map((e) => [e.id, e]));
   if (g.kind === "team") return (g.member_ids || []).filter((id) => live(by.get(id)));
   const n = storeName.get(g.store_id || "") || "", ex = new Set(g.exclude_ids || []);
-  const out = emps.filter((e) => live(e) && shopRole(e.job_title) && !ex.has(e.id) &&
+  const out = emps.filter((e) => live(e) && shopRole(e.job_title, R) && !ex.has(e.id) &&
     (e.location === n || (e.additional_locations || []).includes(n))).map((e) => e.id);
   for (const id of g.include_ids || []) if (live(by.get(id)) && !out.includes(id) && !ex.has(id)) out.push(id);
   return out;
@@ -89,19 +108,19 @@ export type Ev = { id: string; employee_id: string; kind: "in" | "out"; device_a
   store_id?: string | null; reason?: string | null; corrected_by?: string | null };
 
 export const shiftMinutes = (s: Shift) => Math.max(0, hm2min(s.end_time) - hm2min(s.start_time) - (Number(s.break_minutes) || 0));
-export const MAX_OPEN_H = 16;       // an "in" with no "out" for longer than this was a missed clock-out
+export const MAX_OPEN_H = 16;       // preset: an "in" with no "out" for longer than this was a missed clock-out (Admin > Clock-in)
 
 export type Pair = { in: Ev | null; out: Ev | null };
 // One person's clock-ins and outs (any order) as in/out pairs, each put on the London day it started.
-// An "in" followed by another "in", or left open for more than 16 hours, is a missed clock-out;
+// An "in" followed by another "in", or left open for more than maxOpenH hours, is a missed clock-out;
 // an "out" with nothing open is a missed clock-in.
-export function pairsByDay(events: Ev[]) {
+export function pairsByDay(events: Ev[], maxOpenH = MAX_OPEN_H) {
   const evs = events.filter((e) => !e.voided).sort((a, b) => a.device_at.localeCompare(b.device_at));
   const days = new Map<string, Pair[]>();
   const put = (p: Pair) => { const k = london((p.in || p.out)!.device_at).date; (days.get(k) || days.set(k, []).get(k)!).push(p); };
   let open: Ev | null = null;
   for (const e of evs) {
-    if (open && Date.parse(e.device_at) - Date.parse(open.device_at) > MAX_OPEN_H * 3600e3) { put({ in: open, out: null }); open = null; }
+    if (open && Date.parse(e.device_at) - Date.parse(open.device_at) > maxOpenH * 3600e3) { put({ in: open, out: null }); open = null; }
     if (e.kind === "in") { if (open) put({ in: open, out: null }); open = e; }
     else if (open) { put({ in: open, out: e }); open = null; }
     else put({ in: null, out: e });
@@ -116,7 +135,7 @@ export type Day = {
 };
 // A person's day: hours on the rota, hours worked (clocked time minus the rota's break), lateness against
 // the earliest shift (beyond the grace minutes), and anything a manager should check.
-export function dayOf(date: string, shifts: Shift[], pairs: Pair[], off: string | null, nowIso: string, grace = 5): Day {
+export function dayOf(date: string, shifts: Shift[], pairs: Pair[], off: string | null, nowIso: string, grace = 5, maxOpenH = MAX_OPEN_H): Day {
   const sh = shifts.slice().sort((a, b) => a.start_time.localeCompare(b.start_time));
   const rota_min = sh.reduce((t, s) => t + shiftMinutes(s), 0);
   const now = Date.parse(nowIso), today = london(nowIso).date;
@@ -125,7 +144,7 @@ export function dayOf(date: string, shifts: Shift[], pairs: Pair[], off: string 
   for (const p of pairs) {
     if (p.in && p.out) clocked += (Date.parse(p.out.device_at) - Date.parse(p.in.device_at)) / 60000;
     else if (p.in && !p.out) {
-      if (now - Date.parse(p.in.device_at) <= MAX_OPEN_H * 3600e3 && date === today) open = true;
+      if (now - Date.parse(p.in.device_at) <= maxOpenH * 3600e3 && date === today) open = true;
       else flags.push({ kind: "no_out", ev: p.in.id });
     } else if (p.out && !p.in) flags.push({ kind: "no_in", ev: p.out.id });
     for (const e of [p.in, p.out]) if (e && e.source !== "manager" && !e.checked_by) {
@@ -151,6 +170,56 @@ export function dayOf(date: string, shifts: Shift[], pairs: Pair[], off: string 
     date, rota_min, worked_min, late_min, first_in: ins[0] ? ins[0].device_at : null, last_out: outs.length ? outs[outs.length - 1].device_at : null,
     open, pairs, shifts: sh, off, flags,
   };
+}
+
+/* ---------- kinds of time off ----------
+ * Admin > Kinds of time off renames them, says which come out of the yearly allowance and which are paid,
+ * hides any that aren't used, and adds new ones. The eight built-in kinds are stored in holiday_bookings.type;
+ * a kind an admin adds is stored as type "other" with its own leave_key, so older code still reads it. */
+export type LeaveType = { key: string; label: string; short: string; allowance: boolean; paid: boolean; on: boolean; base: boolean };
+export const BASE_LEAVE = ["holiday", "day_off", "unpaid", "dependants", "medical", "bereavement", "jury", "other"];
+export const LEAVE_PRESET: LeaveType[] = [
+  { key: "holiday", label: "Holiday", short: "H", allowance: true, paid: true, on: true, base: true },
+  { key: "day_off", label: "Day off", short: "D", allowance: false, paid: true, on: true, base: true },
+  { key: "unpaid", label: "Unpaid leave", short: "U", allowance: false, paid: false, on: true, base: true },
+  { key: "dependants", label: "Time off for dependants", short: "Dp", allowance: false, paid: true, on: true, base: true },
+  { key: "medical", label: "Medical appointment", short: "M", allowance: false, paid: true, on: true, base: true },
+  { key: "bereavement", label: "Bereavement", short: "B", allowance: false, paid: true, on: true, base: true },
+  { key: "jury", label: "Jury service", short: "J", allowance: false, paid: true, on: true, base: true },
+  { key: "other", label: "Other leave", short: "O", allowance: false, paid: true, on: true, base: true },
+];
+export const LEAVE_KEY = /^[a-z][a-z0-9_]{1,30}$/;
+// The saved list over the preset: every built-in kind is always there (holiday always uses the allowance and is
+// always offered), then the added kinds in their saved order.
+export function leaveTypes(saved?: { types?: Partial<LeaveType>[] } | null): LeaveType[] {
+  const list = Array.isArray(saved?.types) ? saved!.types! : [];
+  const by = new Map(list.map((t) => [String(t.key), t]));
+  const out: LeaveType[] = LEAVE_PRESET.map((p) => {
+    const t = by.get(p.key) || {};
+    return {
+      key: p.key, base: true, label: String(t.label || p.label), short: String(t.short || p.short),
+      allowance: p.key === "holiday" ? true : t.allowance ?? p.allowance, paid: t.paid ?? p.paid, on: p.key === "holiday" ? true : t.on ?? p.on,
+    };
+  });
+  for (const t of list) {
+    const k = String(t.key || "");
+    if (BASE_LEAVE.includes(k) || !LEAVE_KEY.test(k) || out.some((x) => x.key === k)) continue;
+    out.push({ key: k, base: false, label: String(t.label || k), short: String(t.short || k[0].toUpperCase()), allowance: !!t.allowance, paid: t.paid !== false, on: t.on !== false });
+  }
+  return out;
+}
+// The kind a booking row is: its leave_key if an admin added the kind, else its type.
+export const kindOf = (row: { type?: string | null; leave_key?: string | null }) => row.leave_key || row.type || "holiday";
+// What to store for a kind: built-in kinds in type; added kinds as type "other" plus leave_key.
+export const storeKind = (key: string) => BASE_LEAVE.includes(key) ? { type: key, leave_key: null } : { type: "other", leave_key: key };
+// A short key for a new kind from its name: "Wellbeing day" -> "wellbeing_day".
+export function leaveKeyFor(label: string, taken: string[]) {
+  let k = String(label).toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 24);
+  if (!/^[a-z]/.test(k)) k = "k_" + k;
+  if (k.length < 2) k = "kind";
+  let out = k, n = 2;
+  while (taken.includes(out) || BASE_LEAVE.includes(out)) out = `${k}_${n++}`;
+  return out;
 }
 
 /* ---------- passwords for staff logins ---------- */

@@ -118,7 +118,7 @@
     // today's shift
     html += '<section class="card clock-shift">';
     if (!st) html += '<span class="eyebrow">Today</span><b class="big">Can’t check your shift</b><span class="muted">There’s no signal, so your shift can’t be loaded. You can still clock in.</span>';
-    else if (day && day.off) html += '<span class="eyebrow">Today</span><b class="big">' + esc(day.off === 'sick' ? 'Off sick' : (Y.TYPES[day.off] || Y.TYPES.holiday).label) + '</b><span class="muted">Enjoy your day. You don’t need to clock in.</span>';
+    else if (day && day.off) html += '<span class="eyebrow">Today</span><b class="big">' + esc(day.off === 'sick' ? 'Off sick' : Y.leave(day.off).label) + '</b><span class="muted">Enjoy your day. You don’t need to clock in.</span>';
     else if (shifts.length) html += '<span class="eyebrow">Your shift today</span><b class="big">' + shifts.map(function (x) { return x.start + ' to ' + x.end; }).join(', ') + '</b>' + (pl ? '<span class="muted">' + esc(pl.name) + '</span>' : '');
     else html += '<span class="eyebrow">Today</span><b class="big">Not on the rota</b><span class="muted">If you’re working anyway, you can still clock in.</span>';
     html += '</section>';
@@ -152,7 +152,7 @@
   function longDay(d) { return ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'][d.getUTCDay()]; }
   // One line for a day: worked times, lateness and anything odd, or the shift still to come.
   function dayLine(x, today) {
-    if (x.off) return esc(x.off === 'sick' ? 'Off sick' : (Y.TYPES[x.off] || Y.TYPES.holiday).label);
+    if (x.off) return esc(x.off === 'sick' ? 'Off sick' : Y.leave(x.off).label);
     var sh = x.shifts.map(function (z) { return z.start + ' to ' + z.end; }).join(', ');
     if (x.date > today) return esc(sh);
     if (!x.pairs.length) return x.date === today ? esc(sh) : '<span class="muted">No clock-in' + (sh ? ' (shift ' + esc(sh) + ')' : '') + '</span>';
