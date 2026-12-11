@@ -58,7 +58,7 @@
       (managers.length ? '<div class="muted small">Manager: ' + esc(managers.join(' and ')) + '</div>' : '') + '</div>' +
       '<span class="grow"></span><button class="btn primary" type="button" data-x="ask">Ask for time off</button></div>';
 
-    html += '<div class="tiles">' +
+    html += '<div class="me-grid">' + (s.mode === 'page' ? details(e) : '') + '<div class="me-main"><div class="tiles">' +
       tile('Holiday left', left == null ? '–' : left, left == null ? 'Allowance not set yet' : 'of ' + num(d.allowance) + ' days in ' + y, left != null && left < 0 ? 'bad' : '') +
       tile('Holiday used', num(used), 'days booked in ' + y + (bh ? ', with ' + bh + ' bank holidays' : '')) +
       tile('Waiting', num(waitDays), waiting.length ? (waiting.length === 1 ? '1 request with your manager' : waiting.length + ' requests with your manager') : 'nothing waiting', waiting.length ? 'warn' : '') +
@@ -89,20 +89,28 @@
         (x.fit_note ? '<span class="chip">Fit note</span>' : '') + '</li>';
     }).join('') + '</ul>' : '<p class="muted">None this year.</p>') + '</section>';
 
+    html += '</div><section class="me-sect me-rules"><h2>How time off works</h2>' + rules(p) + '</section></div>';
+
+    view.querySelector('#me-body').innerHTML = html;
+    var dt = view.querySelector('.me-details');
+    if (dt) dt.addEventListener('toggle', function () { s.detailsOpen = dt.open; });
+  }
+  // Their details, under their name: open beside the page on a wide screen, folded on a phone so their
+  // next four weeks stay near the top.
+  function details(e) {
     var ec = [e.emergency_contact_name, e.emergency_contact_relationship ? '(' + e.emergency_contact_relationship + ')' : '', e.emergency_contact_number].filter(Boolean).join(' ');
     var may = (Y.state().settings && Y.state().settings.profile && Y.state().settings.profile.self_edit) || [];
     var NAMES = { preferred_name: 'preferred name', pronouns: 'pronouns', photo: 'photo', personal_mobile: 'personal mobile', personal_email: 'personal email', emergency_contact: 'emergency contact' };
     var mayText = may.map(function (k) { return NAMES[k]; }).filter(Boolean);
     mayText = mayText.length > 1 ? mayText.slice(0, -1).join(', ') + ' and ' + mayText[mayText.length - 1] : mayText.join('');
-    html += '<div class="me-two">' + (s.mode === 'page' ? '<section class="me-sect"><div class="sect-head"><h2>My details</h2>' +
-      (Y.viewing() || !may.length ? '' : '<button class="btn small" type="button" data-x="edit">Change</button>') + '</div><dl class="kv">' +
-      kvRow('Preferred name', e.preferred_name) + kvRow('Pronouns', e.pronouns) + kvRow('Role', e.job_title) + kvRow('Store', e.location) +
-      kvRow('Manager', managers.join(', ')) + kvRow('Started', e.start_date ? Y.fmtDate(e.start_date) : '') + kvRow('Work email', e.work_email) +
+    var open = s.detailsOpen != null ? s.detailsOpen : !!(window.matchMedia && window.matchMedia('(min-width: 900px)').matches);
+    var missing = [!e.personal_mobile && may.indexOf('personal_mobile') >= 0 && 'mobile', !ec && may.indexOf('emergency_contact') >= 0 && 'emergency contact'].filter(Boolean);
+    var glance = missing.length ? 'No ' + missing.join(' or ') + ' yet' : 'Contact details and emergency contact';
+    return '<details class="me-sect me-details"' + (open ? ' open' : '') + '><summary><span class="md-t"><h2>My details</h2><span class="small ' + (missing.length ? 'warn-text' : 'muted') + '">' + esc(glance) + '</span></span>' +
+      (Y.viewing() || !may.length ? '' : '<button class="btn small" type="button" data-x="edit">Change</button>') + '<span class="chev" aria-hidden="true"></span></summary><dl class="kv">' +
+      kvRow('Preferred name', e.preferred_name) + kvRow('Pronouns', e.pronouns) + kvRow('Started', e.start_date ? Y.fmtDate(e.start_date) : '') + kvRow('Work email', e.work_email) +
       kvRow('Personal mobile', e.personal_mobile) + kvRow('Personal email', e.personal_email) + kvRow('Emergency contact', ec) +
-      '</dl><p class="muted small">' + (may.length ? 'You can change your ' + esc(mayText) + '. Anything else, ask HR.' : 'Your details are kept by HR. Ask your manager if something needs changing.') + '</p></section>' : '') +
-      '<section class="me-sect"><h2>How time off works</h2>' + rules(p) + '</section></div>';
-
-    view.querySelector('#me-body').innerHTML = html;
+      '</dl><p class="muted small">' + (may.length ? 'You can change your ' + esc(mayText) + '. Anything else, ask HR.' : 'Your details are kept by HR. Ask your manager if something needs changing.') + '</p></details>';
   }
   function tile(label, big, small, cls) {
     return '<div class="tile ' + (cls || '') + '"><span class="eyebrow">' + esc(label) + '</span><b>' + esc(String(big)) + '</b><span class="muted small">' + esc(small) + '</span></div>';
@@ -187,7 +195,7 @@
   }
 
   function onBody(e) {
-    if (e.target.closest('[data-x="edit"]')) { editMine(); return; }
+    if (e.target.closest('[data-x="edit"]')) { e.preventDefault(); editMine(); return; }
     var b = e.target.closest('[data-x="ask"]'); if (b) { askForm(); return; }
     var w = e.target.closest('[data-withdraw]');
     if (w) {
