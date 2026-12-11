@@ -1056,3 +1056,16 @@ table.grid.pr .chip { margin-top: 2px; display: inline-block; }
   .me-days .day .g { display: inline; margin-left: auto; font-size: 12px; }
   .me-days .day.off, .me-days .day.tbc { padding-top: 5px; padding-bottom: 5px; font-size: 12.5px; }
 }
+
+/* Photo cropper: drag and zoom so the circle sits where the person wants */
+.crop-wrap { border: 0; padding: 16px; background: transparent; max-width: 100vw; max-height: 100vh; width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; }
+.crop-wrap::backdrop { background: rgba(0,0,0,.55); }
+.crop-card { background: var(--card, #fff); border-radius: 14px; padding: 18px 20px; max-width: 340px; width: 100%; box-shadow: 0 10px 40px rgba(0,0,0,.25); }
+.crop-card h2 { margin: 0 0 4px; font-size: 18px; }
+.crop-frame { position: relative; margin: 12px auto; border-radius: 10px; overflow: hidden; background: #eee; }
+.crop-frame canvas { width: 100%; height: 100%; display: block; cursor: grab; }
+.crop-frame canvas:active { cursor: grabbing; }
+.crop-ring { position: absolute; inset: 0; pointer-events: none; border-radius: 50%; box-shadow: 0 0 0 999px rgba(255,255,255,.6); outline: 2px solid rgba(255,255,255,.9); }
+.crop-zoom { display: flex; align-items: center; gap: 10px; font-size: 14px; }
+.crop-zoom input { flex: 1; accent-color: var(--accent, #222); }
+.crop-card .btnrow { justify-content: flex-end; margin-top: 12px; }

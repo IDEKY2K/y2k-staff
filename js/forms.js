@@ -302,34 +302,87 @@
     draw();
   }
 
-  // Photos are shrunk on the phone or laptop to 400px before uploading, so they load fast and the store stays small.
+  // Photos: the person drags and zooms so the circle sits where they want, then a 400px square JPEG is made
+  // on the phone or laptop before uploading, so photos load fast and the store stays small.
   // self: someone changing their own photo from My page.
   function photo(e, file, btn, then, self) {
-    var label = btn.textContent; btn.disabled = true; btn.textContent = 'Uploading…';
+    var label = btn.textContent;
     var pre = self ? 'self_photo' : 'emp_photo';
-    shrink(file).then(function (blob) {
+    crop(file).then(function (blob) {
+      if (blob === false) return; // cancelled
       if (!blob) throw new Error('Pick a JPG, PNG or WebP photo.');
+      btn.disabled = true; btn.textContent = 'Uploading…';
       return Y.api(pre + '_url', { id: e.id, type: 'image/jpeg' }).then(function (u) {
         return fetch(u.signedUrl, { method: 'PUT', headers: { 'Content-Type': 'image/jpeg', 'x-upsert': 'false' }, body: blob }).then(function (res) {
           if (!res.ok) throw new Error('The photo didn’t upload. Try again.');
           return Y.api(pre + '_set', { id: e.id, path: u.path });
         });
-      });
-    }).then(function (res) { btn.disabled = false; btn.textContent = label; then(res); })
-      .catch(function (x) { btn.disabled = false; btn.textContent = label; Y.toast(x.message); });
+      }).then(function (res) { btn.disabled = false; btn.textContent = label; then(res); });
+    }).catch(function (x) { btn.disabled = false; btn.textContent = label; Y.toast(x.message); });
   }
-  function shrink(file) {
+  // Resolves a Blob, null (not a usable image) or false (cancelled).
+  function crop(file) {
     return new Promise(function (resolve) {
       if (!/^image\/(jpeg|png|webp)$/.test(file.type)) return resolve(null);
       var img = new Image(), url = URL.createObjectURL(file);
-      img.onload = function () {
-        var max = 400, k = Math.min(1, max / Math.max(img.width, img.height));
-        var c = document.createElement('canvas'); c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
-        c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
-        URL.revokeObjectURL(url);
-        c.toBlob(function (b) { resolve(b); }, 'image/jpeg', 0.85);
-      };
       img.onerror = function () { URL.revokeObjectURL(url); resolve(null); };
+      img.onload = function () {
+        var S = 280; // frame size on screen, px
+        // A dialog of its own, so it sits above the profile dialog it was opened from.
+        var box = document.createElement('dialog');
+        box.className = 'crop-wrap';
+        box.innerHTML = '<div class="crop-card" aria-label="Place your photo">' +
+          '<h2>Place your photo</h2><p class="muted small">Drag to move. Use the slider, pinch or scroll to zoom.</p>' +
+          '<div class="crop-frame" style="width:' + S + 'px;height:' + S + 'px"><canvas width="' + S * 2 + '" height="' + S * 2 + '"></canvas><div class="crop-ring"></div></div>' +
+          '<label class="crop-zoom">Zoom<input type="range" min="1" max="4" step="0.01" value="1"></label>' +
+          '<div class="btnrow"><button class="btn ghost" type="button" data-x="cancel">Cancel</button><button class="btn" type="button" data-x="ok">Use photo</button></div></div>';
+        document.body.appendChild(box);
+        box.showModal();
+        var cv = box.querySelector('canvas'), g = cv.getContext('2d'), zoom = box.querySelector('input');
+        var base = Math.max(S / img.width, S / img.height); // smallest scale that fills the frame
+        var z = 1, x = 0, y = 0; // zoom and offset of the photo's centre from the frame's centre, in screen px
+        function clamp() {
+          var w = img.width * base * z, h = img.height * base * z;
+          x = Math.max(-(w - S) / 2, Math.min((w - S) / 2, x));
+          y = Math.max(-(h - S) / 2, Math.min((h - S) / 2, y));
+        }
+        function paint(ctx, size) {
+          var k = size / S, w = img.width * base * z * k, h = img.height * base * z * k;
+          ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, size, size);
+          ctx.drawImage(img, size / 2 + x * k - w / 2, size / 2 + y * k - h / 2, w, h);
+        }
+        function draw() { clamp(); paint(g, cv.width); }
+        function setZoom(nz) { z = Math.max(1, Math.min(4, nz)); zoom.value = z; draw(); }
+        draw();
+        zoom.oninput = function () { setZoom(Number(zoom.value)); };
+        var pts = {}, last = null, pinch = null;
+        cv.style.touchAction = 'none';
+        cv.addEventListener('pointerdown', function (ev) { cv.setPointerCapture(ev.pointerId); pts[ev.pointerId] = [ev.clientX, ev.clientY]; last = [ev.clientX, ev.clientY]; pinch = null; });
+        cv.addEventListener('pointermove', function (ev) {
+          if (!pts[ev.pointerId]) return;
+          pts[ev.pointerId] = [ev.clientX, ev.clientY];
+          var ids = Object.keys(pts);
+          if (ids.length >= 2) {
+            var a = pts[ids[0]], b = pts[ids[1]], d = Math.hypot(a[0] - b[0], a[1] - b[1]);
+            if (pinch) setZoom(z * d / pinch);
+            pinch = d; return;
+          }
+          x += ev.clientX - last[0]; y += ev.clientY - last[1]; last = [ev.clientX, ev.clientY]; draw();
+        });
+        function up(ev) { delete pts[ev.pointerId]; pinch = null; var ids = Object.keys(pts); if (ids.length) last = pts[ids[0]]; }
+        cv.addEventListener('pointerup', up); cv.addEventListener('pointercancel', up);
+        cv.addEventListener('wheel', function (ev) { ev.preventDefault(); setZoom(z * (ev.deltaY < 0 ? 1.08 : 1 / 1.08)); }, { passive: false });
+        var closed = false;
+        function close(v) { if (closed) return; closed = true; if (box.open) box.close(); box.remove(); URL.revokeObjectURL(url); resolve(v); }
+        box.addEventListener('cancel', function (ev) { ev.preventDefault(); close(false); }); // Escape
+        box.querySelector('[data-x="cancel"]').onclick = function () { close(false); };
+        box.onclick = function (ev) { if (ev.target === box) close(false); };
+        box.querySelector('[data-x="ok"]').onclick = function () {
+          var out = document.createElement('canvas'); out.width = out.height = 400;
+          paint(out.getContext('2d'), 400);
+          out.toBlob(function (b) { close(b); }, 'image/jpeg', 0.85);
+        };
+      };
       img.src = url;
     });
   }
