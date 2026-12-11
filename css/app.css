@@ -1083,3 +1083,20 @@ a.gate-switch { display: block; text-align: center; margin-top: 6px; }
 body.demo .top { top: 40px; }
 body.demo .viewbar { top: 40px; }
 body.demo.looking .top { top: 89px; }
+
+/* My team: flags beside each person, the to-do list and what's coming up */
+.team-count .chip { align-self: center; }
+.team-list .tl-main { flex: 1; min-width: 0; display: grid; gap: 1px; }
+.team-list .tl-note { color: var(--muted); font-style: italic; }
+.tl-chips { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; max-width: 48%; }
+.tl-chips .chip + .chip { margin-left: 0; }
+.chip.muted-chip { background: transparent; border: 1px solid var(--line); color: var(--muted); font-weight: 600; }
+.todo h2 { font-size: 15px; }
+.todo-row { border-top: 1px solid var(--line); }
+.todo-row a { display: flex; align-items: center; gap: 10px; padding: 11px 0; color: inherit; text-decoration: none; }
+.todo-row a > div { flex: 1; display: grid; gap: 2px; min-width: 0; }
+.todo-sec { border-top: 1px solid var(--line); padding: 11px 0 4px; }
+.todo-head { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
+.coming h2 + ul { margin-bottom: 14px; }
+.coming h2 { margin-top: 2px; }
+.todo-list > li:first-child { border-top: 0; }

@@ -1800,6 +1800,8 @@ async function teamToday(c: Ctx) {
       employee_id: id, state, shift: sh ? { start: String(sh.start_time).slice(0, 5), end: String(sh.end_time).slice(0, 5), group_id: sh.group_id, store_id: sh.store_id } : null,
       first_in: hm(d.first_in), last_out: hm(d.last_out), late_min: d.late_min, off: d.off,
       away_m: ev1 && ev1.inside_fence === false ? ev1.distance_m : null, note: ev1 ? ev1.note : null, offline: !!(ev1 && ev1.offline),
+      // how far from the shop they clocked in, in or out of the radius (null: no location shared)
+      dist_m: ev1 && ev1.distance_m != null ? ev1.distance_m : null, noloc: !!(ev1 && ev1.inside_fence == null),
     });
     if (state === "not_in") needs.push({ kind: "not_in", employee_id: id, start: String(sh!.start_time).slice(0, 5), mins: Math.round((now - startAt!) / 60000) });
     if (d.late_min && state !== "not_in") needs.push({ kind: "late", employee_id: id, late_min: d.late_min, at: hm(d.first_in) });
