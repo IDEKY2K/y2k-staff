@@ -62,8 +62,10 @@ clock_events, timesheet_weeks. RLS on, no policies, no grants to anon/authentica
   (from `line_manager_ids`, zoom and fit; on phones an indented list with each team folding open, and the filters
   fold behind one button). Profile panel with edit form, managers, photo and change history.
 - **Rota**: Everyone, All shops or Head office calendar (week with times, or month), who's in today, next month's
-  rota deadlines and warnings. Every team is listed: shops are shift rotas, Stock team is a days grid,
-  other teams are time-off only, so the office still shows who is off.
+  rota deadlines and warnings. Shops are shift rotas (Builder or Planner, saved then published). Head office teams
+  work set hours: each person's usual week fills their rota by itself, and a day that's different (other hours,
+  or off) is changed on the rota with a note. People whose hours aren't set yet show faded until someone sets
+  them or uses the team's hours.
 - **Time off**: Requests (approve or decline with a reason, clash and allowance checks), Calendar, Balances
   (allowance, taken, booked, asked, left, other leave), Sickness (dates only, back-to-work chats to do). Eight leave types.
 - **Today** (HR and admin) and **My team** (managers): who's in, late, not in yet, away from the shop or off, and a
@@ -75,7 +77,7 @@ clock_events, timesheet_weeks. RLS on, no policies, no grants to anon/authentica
 - **Payroll** (HR and admin): a calendar month of hours from signed weeks (weeks across months split by day),
   holiday, sick, unpaid and late days, which rotas still need signing, Excel. **Pay** is locked and empty.
 - **Admin**: Teams and rotas (members, extra people, people left out, archive), Shops and offices (address,
-  opening hours, Square location), Holiday rules, Bank holidays, Working patterns (days a week, usual days),
+  opening hours, Square location), Holiday rules, Bank holidays, Working patterns (days a week, usual days, set hours),
   Logins and access (invite, level, rotas, reset, turn off, who sees what), Passcode.
 
 ## Data and rules
@@ -90,6 +92,12 @@ clock_events, timesheet_weeks. RLS on, no policies, no grants to anon/authentica
   pro rata, ask-by day, shop blackout dates, people off at once, reply within days, bank holidays for office staff.
 - `staff_bank_holidays` (England and Wales) and `staff_work_settings` (days a week and usual days per person)
   drive allowances, the calendar hatching and the "usual day" marks.
+- A rota group is a shop rota when `rota_groups.rota_mode` is `shifts`; any other value is a head office team that
+  works set hours. Set hours are `staff_work_settings.hours`, keyed by weekday (0 is Sunday):
+  `{"1": {"s": "08:00", "e": "16:30", "b": 30}}`. Empty means no set hours; missing means not set yet. A day that's
+  different is one row in `rota_changes` (one per person per day; no start time means off). Bank holidays are off
+  unless changed, and a published shop shift that day wins. These planned days feed My page, Clock in, Today,
+  My team, timesheets and payroll the same way published shop shifts do.
 - `holiday_bookings.source` is `notion` for rows imported from the Notion time-off tracker, with `source_ref` set to
   the Notion page so a row is never imported twice. Bookings made in the app leave it empty.
 - Pay, bank, NI and passport data are never stored here.
