@@ -32,9 +32,13 @@
     Y.dialog('<form method="dialog" class="formgrid"><h2>' + (editing ? 'Time off' : 'Add time off') + '</h2>' +
       '<label>Who<select name="who" required>' + people(h.employee_id) + '</select></label>' +
       '<label>Kind<select name="type">' + typeOptions(h.type) + '</select></label>' +
-      '<div class="two"><label>First day<input type="date" name="a" required value="' + esc(h.start_date || '') + '"></label>' +
-      '<label>Last day<input type="date" name="b" required value="' + esc(h.end_date || h.start_date || '') + '"></label></div>' +
-      '<label>Days<input type="number" name="days" min="0" max="366" step="0.5" required value="' + esc(h.days != null ? Y.num(h.days) : '') + '"><small class="muted hint-days"></small></label>' +
+      '<div class="rp" aria-label="Tap the first day, then the last"></div>' +
+      '<div class="two"><label>From<input type="date" name="a" required value="' + esc(h.start_date || '') + '"></label>' +
+      '<label>To<input type="date" name="b" required value="' + esc(h.end_date || h.start_date || '') + '"></label></div>' +
+      '<div class="rp-sum"><span class="rp-sum-t muted">Tap the first day on the calendar, then the last, or type the dates.</span>' +
+      '<label class="check rp-half" hidden><input type="checkbox" name="half"> Half day</label>' +
+      '<button class="link small rp-change" type="button" hidden>Change the number of days</button></div>' +
+      '<label class="rp-days"' + (editing ? '' : ' hidden') + '>Days<input type="number" name="days" min="0" max="366" step="0.5" value="' + esc(h.days != null ? Y.num(h.days) : '') + '"><small class="muted hint-days"></small></label>' +
       '<label><span>Note <small class="muted">(optional)</small></span><textarea name="note" rows="2" maxlength="300">' + esc(h.note || '') + '</textarea></label>' +
       '<p class="hint" aria-live="polite"></p><p class="err" role="alert"></p>' +
       '<div class="actions">' + (editing ? '<button class="btn danger-text" type="button" data-x="cancel-hol">Cancel this booking</button><span class="grow"></span>' : '') +
@@ -53,15 +57,36 @@
       }
       function auto() {
         if (f.a.value && (!f.b.value || f.b.value < f.a.value)) f.b.value = f.a.value;
-        if (!touched && f.a.value && f.b.value) f.days.value = Y.autoDays(Y.state().byId[f.who.value], f.a.value, f.b.value);
+        var single = !!f.a.value && f.a.value === f.b.value;
+        f.querySelector('.rp-half').hidden = !single; if (!single) f.half.checked = false;
+        if (!touched && f.a.value && f.b.value) f.days.value = f.half.checked ? 0.5 : Y.autoDays(Y.state().byId[f.who.value], f.a.value, f.b.value);
+        f.querySelector('.rp-change').hidden = !f.a.value || !f.querySelector('.rp-days').hidden;
+        if (f.a.value && f.b.value) {
+          var st = f.querySelector('.rp-sum-t');
+          st.innerHTML = '<b>' + esc(Y.niceRange(f.a.value, f.b.value)) + '</b> · ' + esc(Y.days1(Number(f.days.value || 0)));
+          st.classList.remove('muted');
+        }
         paint();
       }
+      // the calendar and the two date boxes stay in step, whichever is used
+      var cal = Y.rangePicker(f.querySelector('.rp'), { a: f.a, b: f.b, keyBlackout: true, mark: function (x) {
+        var who = Y.state().byId[f.who.value], u = Y.usualDays(who), c = [];
+        if (Y.bankHoliday(x)) c.push('bh');
+        if (who && Y.isRetail(who) && Y.blackoutDays(x, x)) c.push('black');
+        if (u && u.indexOf(Y.dow(x)) < 0) c.push('off');
+        return c.join(' ');
+      } });
       [f.a, f.b, f.who, f.type].forEach(function (x) { x.addEventListener('change', auto); });
-      f.days.addEventListener('input', function () { touched = true; });
+      f.who.addEventListener('change', function () { cal.paint(); });
+      f.half.addEventListener('change', function () { touched = false; auto(); });
+      f.days.addEventListener('input', function () { touched = true; auto(); });
+      f.querySelector('.rp-change').onclick = function () { f.querySelector('.rp-days').hidden = false; this.hidden = true; f.days.focus(); };
       auto();
       f.addEventListener('submit', function (e) {
         if (e.submitter && e.submitter.value === 'close') return;
-        e.preventDefault(); err.textContent = ''; busy(f, true);
+        e.preventDefault(); err.textContent = '';
+        if (f.days.value === '' || Number(f.days.value) < 0) { err.textContent = 'How many days is that?'; f.querySelector('.rp-days').hidden = false; return; }
+        busy(f, true);
         Y.api('holiday_save', { id: h.id || null, employee_id: f.who.value, type: f.type.value, start_date: f.a.value, end_date: f.b.value, days: Number(f.days.value), note: f.note.value })
           .then(function (r) { d.close(); Y.toast(editing ? 'Updated' : 'Added'); done(r.holiday); })
           .catch(function (x) { busy(f, false); err.textContent = x.message; });

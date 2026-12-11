@@ -1047,6 +1047,54 @@
     state.bh = {}; state.bankHolidays.forEach(function (b) { state.bh[b.date] = b.name; });
   }
 
+  /* ---------- a month calendar for picking a run of days, linked both ways to two date boxes ----------
+   * Tap a day to start, tap another to finish (tap again to start over); typing in either box moves the
+   * calendar. Bank holidays, the shops' blackout and the person's non-working days are marked. */
+  function rangePicker(box, o) {
+    var a = o.a, b = o.b, min = o.min || '', pickEnd = false;
+    var shown = (a.value || today()).slice(0, 7);
+    function set(x, y) {
+      a.value = x; b.value = y;
+      [a, b].forEach(function (el) { el.dispatchEvent(new Event('change', { bubbles: true })); });
+    }
+    function paint() {
+      var y = +shown.slice(0, 4), m = +shown.slice(5, 7), first = shown + '-01', lead = (dow(first) + 6) % 7;
+      var days = new Date(Date.UTC(y, m, 0)).getUTCDate(), from = a.value, to = b.value || a.value, t = today();
+      var cells = ['M', 'T', 'W', 'T', 'F', 'S', 'S'].map(function (x) { return '<span class="rp-dow">' + x + '</span>'; });
+      for (var i = 0; i < lead; i++) cells.push('<span></span>');
+      for (var dd = 1; dd <= days; dd++) {
+        var d = shown + '-' + pad(dd), cls = ['rp-day'];
+        if (min && d < min) cls.push('past');
+        if (from && d >= from && d <= to) cls.push('in');
+        if (d === from) cls.push('start'); if (d === to) cls.push('end');
+        if (d === t) cls.push('today');
+        if (o.mark) cls.push(o.mark(d) || '');
+        var bh = bankHoliday(d);
+        cells.push('<button type="button" class="' + cls.join(' ') + '" data-d="' + d + '"' + (min && d < min ? ' disabled' : '') + ' title="' + esc(niceDay(d) + (bh ? ' · ' + bh : '')) + '">' + dd + '</button>');
+      }
+      var prevOk = !min || shown > min.slice(0, 7);
+      box.innerHTML = '<div class="rp-head"><button type="button" class="btn small ghost" data-m="-1" aria-label="Previous month"' + (prevOk ? '' : ' disabled') + '>‹</button><b>' + MONTHS[m - 1] + ' ' + y + '</b>' +
+        '<button type="button" class="btn small ghost" data-m="1" aria-label="Next month">›</button></div><div class="rp-grid">' + cells.join('') + '</div>' +
+        '<div class="rp-key"><span><i class="rp-k bh"></i>Bank holiday</span>' + (o.keyBlackout ? '<span><i class="rp-k black"></i>' + esc(blackoutName()) + '</span>' : '') + (o.keyNowork ? '<span><i class="rp-k off"></i>Not a working day</span>' : '') + '</div>';
+    }
+    box.addEventListener('click', function (e) {
+      var mv = e.target.closest('[data-m]');
+      if (mv) { var y = +shown.slice(0, 4), m = +shown.slice(5, 7) + Number(mv.getAttribute('data-m')); if (m < 1) { m = 12; y--; } if (m > 12) { m = 1; y++; } shown = y + '-' + pad(m); paint(); return; }
+      var c = e.target.closest('[data-d]'); if (!c || c.disabled) return;
+      var d = c.getAttribute('data-d');
+      if (min && d < min) return;
+      if (pickEnd && a.value && d >= a.value) { set(a.value, d); pickEnd = false; }
+      else { set(d, d); pickEnd = true; }
+      paint();
+    });
+    function fromBoxes() { if (a.value) shown = a.value.slice(0, 7); pickEnd = false; paint(); }
+    a.addEventListener('input', fromBoxes); b.addEventListener('input', function () { if (b.value) shown = b.value.slice(0, 7); paint(); });
+    a.addEventListener('change', function () { if (a.value && a.value.slice(0, 7) !== shown && !pickEnd) shown = a.value.slice(0, 7); paint(); });
+    b.addEventListener('change', paint);
+    paint();
+    return { paint: paint };
+  }
+
   /* ---------- demo mode: pick who to be, and a bar to switch or leave ---------- */
   var DEMO_PEOPLE = [
     ['passcode', 'Admin', 'Everything, like your passcode'],
@@ -1103,7 +1151,7 @@
     bhUsed: bhUsed, autoDays: autoDays, sickDays: sickDays, deadlineFor: deadlineFor, blackoutDays: blackoutDays, blackoutLabel: blackoutLabel, requestFlags: requestFlags,
     pad: pad, d0: d0, iso: isoUTC, addDays: addDays, today: today, dow: dow, weekdays: weekdays, daysBetween: daysBetween,
     niceDay: niceDay, niceRange: niceRange, days1: days1, num: num, ago: ago, MONTHS: MONTHS, MON: MON, DAY3: DAY3,
-    dialog: dialog, requestHtml: requestHtml, onDecide: onDecide, historyHtml: historyHtml,
+    dialog: dialog, requestHtml: requestHtml, onDecide: onDecide, historyHtml: historyHtml, rangePicker: rangePicker,
     setStores: setStores, setSettings: function (st) { setSettings(st, null); emit('settings'); }, refresh: refresh,
     setGroups: function (g) { state.groups = g.filter(function (x) { return x.active !== false; }); emit('groups'); },
     setPolicy: function (p) { state.policy = p; },

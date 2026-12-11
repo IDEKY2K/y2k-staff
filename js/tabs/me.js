@@ -206,9 +206,13 @@
     Y.dialog('<form method="dialog" class="formgrid"><h2>Ask for time off</h2>' +
       '<label>What for<select name="type">' + types.map(function (k) { return '<option value="' + esc(k) + '">' + esc(Y.leave(k).label) + '</option>'; }).join('') + '</select>' +
       '<small class="muted kind-hint"></small></label>' +
-      '<div class="two"><label>First day<input type="date" name="a" required min="' + t + '"></label>' +
-      '<label>Last day<input type="date" name="b" required min="' + t + '"></label></div>' +
-      '<label>Days<input type="number" name="days" min="0.5" max="366" step="0.5" required><small class="muted">Worked out from your usual days. Change it for a half day.</small></label>' +
+      '<div class="rp" aria-label="Tap your first day, then your last"></div>' +
+      '<div class="two"><label>From<input type="date" name="a" required min="' + t + '"></label>' +
+      '<label>To<input type="date" name="b" required min="' + t + '"></label></div>' +
+      '<div class="rp-sum"><span class="rp-sum-t muted">Tap your first day on the calendar, then your last, or type the dates.</span>' +
+      '<label class="check rp-half" hidden><input type="checkbox" name="half"> Half day</label>' +
+      '<button class="link small rp-change" type="button" data-x="days" hidden>Change the number of days</button></div>' +
+      '<label class="rp-days" hidden>Days off<input type="number" name="days" min="0.5" max="366" step="0.5"><small class="muted">Worked out from your usual days.</small></label>' +
       '<label><span>Note for your manager <small class="muted">(optional)</small></span><textarea name="note" rows="2" maxlength="300" placeholder="For example, flights already booked"></textarea></label>' +
       '<ul class="ask-hints" aria-live="polite"></ul><p class="err" role="alert"></p>' +
       '<div class="actions"><button class="btn" value="close" formnovalidate>Close</button><button class="btn primary" type="submit">Send request</button></div></form>', function (dl) {
@@ -243,15 +247,34 @@
       function auto() {
         if (f.a.value && (!f.b.value || f.b.value < f.a.value)) f.b.value = f.a.value;
         if (f.b.value) f.b.min = f.a.value || t;
-        if (!touched && f.a.value && f.b.value) f.days.value = Y.autoDays(p, f.a.value, f.b.value) || 1;
+        var single = !!f.a.value && f.a.value === f.b.value;
+        f.querySelector('.rp-half').hidden = !single; if (!single) f.half.checked = false;
+        if (!touched && f.a.value && f.b.value) f.days.value = f.half.checked ? 0.5 : (Y.autoDays(p, f.a.value, f.b.value) || 1);
+        f.querySelector('.rp-change').hidden = !f.a.value || !f.querySelector('.rp-days').hidden;
+        if (f.a.value && f.b.value) {
+          var n = Number(f.days.value || 0);
+          f.querySelector('.rp-sum-t').innerHTML = '<b>' + esc(Y.niceRange(f.a.value, f.b.value)) + '</b> · ' + esc(Y.days1(n)) + ' off';
+          f.querySelector('.rp-sum-t').classList.remove('muted');
+        }
         sum();
       }
+      // the calendar and the two date boxes stay in step, whichever is used
+      Y.rangePicker(f.querySelector('.rp'), { a: f.a, b: f.b, min: t, keyBlackout: Y.isRetail(p), keyNowork: !!Y.usualDays(p), mark: function (x) {
+        var u = Y.usualDays(p), c = [];
+        if (Y.bankHoliday(x)) c.push('bh');
+        if (Y.isRetail(p) && Y.blackoutDays(x, x)) c.push('black');
+        if (u && u.indexOf(Y.dow(x)) < 0) c.push('off');
+        return c.join(' ');
+      } });
       f.a.addEventListener('change', auto); f.b.addEventListener('change', auto); f.type.addEventListener('change', sum);
-      f.days.addEventListener('input', function () { touched = true; sum(); });
+      f.half.addEventListener('change', function () { touched = false; auto(); });
+      f.days.addEventListener('input', function () { touched = true; auto(); });
+      f.querySelector('.rp-change').onclick = function () { f.querySelector('.rp-days').hidden = false; this.hidden = true; f.days.focus(); };
       sum();
       f.addEventListener('submit', function (ev) {
         if (ev.submitter && ev.submitter.value === 'close') return;
         ev.preventDefault(); err.textContent = '';
+        if (!(Number(f.days.value) > 0)) { err.textContent = 'How many days off is that? Tap “Change the number of days”.'; f.querySelector('.rp-days').hidden = false; return; }
         Array.prototype.forEach.call(f.querySelectorAll('button'), function (x) { x.disabled = true; });
         Y.api('holiday_request', { employee_id: s.who, type: f.type.value, start_date: f.a.value, end_date: f.b.value, days: Number(f.days.value), note: f.note.value })
           .then(function () { dl.close(); Y.toast('Sent to your manager'); Y.bumpPending(1); load(); })
