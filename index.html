@@ -10,9 +10,51 @@
 <link rel="stylesheet" href="/css/app.css">
 </head>
 <body>
-<!-- Lock screen: one-time setup, or unlock. Phase 4 replaces this with per-person logins. -->
+<!-- Signing in: staff use their email and password; Sameer can also use the admin passcode.
+     An invite or reset link (#invite=...) opens the "set your password" form. -->
 <section id="gate" class="gate" hidden>
-  <form id="gate-form" class="gate-card" autocomplete="off">
+  <form id="signin-form" class="gate-card" autocomplete="on">
+    <div class="brand big"><span class="logo">Y2K</span><span>Staff</span></div>
+    <p class="muted">Your rota, holiday and hours in one place.</p>
+    <label>Email
+      <input id="si-email" type="email" autocomplete="username" inputmode="email" required>
+    </label>
+    <label><span class="lbl-row">Password <button class="link small" type="button" id="si-show">Show</button></span>
+      <input id="si-pass" type="password" autocomplete="current-password" required>
+    </label>
+    <label class="check"><input id="si-keep" type="checkbox" checked> Keep me signed in on this device</label>
+    <p id="si-err" class="err" role="alert"></p>
+    <button id="si-btn" class="btn primary" type="submit">Sign in</button>
+    <div class="gate-help">
+      <p><b>First time here?</b> Use the link your manager sent you to set your password. Links last 7 days.</p>
+      <p><b>Forgot your password?</b> Ask your manager for a reset link.</p>
+    </div>
+    <button class="link small gate-switch" type="button" id="to-passcode">Admin passcode</button>
+  </form>
+
+  <form id="invite-form" class="gate-card" autocomplete="on" hidden>
+    <div class="brand big"><span class="logo">Y2K</span><span>Staff</span></div>
+    <h1 id="inv-title">Set your password</h1>
+    <p id="inv-help" class="muted"></p>
+    <input id="inv-email" type="email" autocomplete="username" hidden>
+    <label>New password
+      <input id="inv-pass" type="password" autocomplete="new-password" required>
+    </label>
+    <label>Type it again
+      <input id="inv-pass2" type="password" autocomplete="new-password" required>
+    </label>
+    <ul id="inv-rules" class="rules">
+      <li data-rule="len">At least 10 characters</li>
+      <li data-rule="mix">Letters and at least one number</li>
+      <li data-rule="match">Both match</li>
+    </ul>
+    <label class="check"><input id="inv-keep" type="checkbox" checked> Keep me signed in on this device</label>
+    <p id="inv-err" class="err" role="alert"></p>
+    <button id="inv-btn" class="btn primary" type="submit">Set password and sign in</button>
+  </form>
+
+  <!-- The admin passcode: one-time setup, or unlock. -->
+  <form id="gate-form" class="gate-card" autocomplete="off" hidden>
     <div class="brand"><span class="logo">Y2K</span><span>Staff</span></div>
     <h1 id="gate-title">Unlock</h1>
     <p id="gate-help" class="muted"></p>
@@ -34,16 +76,21 @@
     </ul>
     <p id="gate-err" class="err" role="alert"></p>
     <button id="gate-btn" class="btn primary" type="submit">Unlock</button>
+    <button class="link small gate-switch" type="button" id="to-signin">Sign in with email instead</button>
   </form>
 </section>
 
 <div id="app" hidden>
+  <div id="viewbar" class="viewbar" hidden></div>
   <header class="top">
     <div class="brand"><span class="logo">Y2K</span><span>Staff</span></div>
     <nav id="tabs" class="tabs" aria-label="Sections"></nav>
-    <button id="lock-btn" class="btn ghost small" type="button" title="Lock">Lock</button>
+    <button id="viewas-btn" class="btn ghost small" type="button" hidden>View as…</button>
+    <button id="bell" class="bell" type="button" aria-label="Notifications"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22a2.5 2.5 0 0 0 2.45-2h-4.9A2.5 2.5 0 0 0 12 22Zm7-6V11a7 7 0 0 0-5.5-6.84V3.5a1.5 1.5 0 0 0-3 0v.66A7 7 0 0 0 5 11v5l-2 2v1h18v-1Z" fill="currentColor"/></svg><span id="bell-n" class="badge" hidden></span></button>
+    <button id="lock-btn" class="btn ghost small" type="button">Sign out</button>
   </header>
   <main id="view" class="view" tabindex="-1"></main>
+  <nav id="bnav" class="bnav" aria-label="Menu"></nav>
 </div>
 
 <aside id="panel" class="panel" hidden aria-label="Profile">

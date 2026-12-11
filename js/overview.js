@@ -80,7 +80,7 @@
   function build() {
     var r = range(), dates = [], t = Y.today(), pol = Y.state().policy;
     for (var x = r.from; x <= r.to; x = addDays(x, 1)) dates.push(x);
-    var all = Y.sections().filter(function (s) {
+    var all = Y.mySections().filter(function (s) {
       if (o.scope === 'shops') return s.kind === 'shop';
       if (o.scope === 'office') return s.kind !== 'shop';
       return true;
@@ -225,7 +225,8 @@
     if (board && o.scope !== 'office') {
       var m = board.month, pol = st.policy, prev = shiftMonth(m, -1);
       var steps = [[prev + '-' + Y.pad(pol.deadline_day || 10), 'Time off requests in'], [prev + '-20', 'Rotas built and sent to the Senior Store Manager'], [prev + '-25', 'Rotas published']];
-      var rotas = st.groups.filter(function (g) { return g.rota_mode !== 'none' && (o.scope !== 'shops' || g.kind === 'shop'); });
+      var mine = (st.me && st.me.manage) || [];
+      var rotas = st.groups.filter(function (g) { return g.rota_mode !== 'none' && (o.scope !== 'shops' || g.kind === 'shop') && (Y.rank() >= 2 || mine.indexOf(g.id) >= 0); });
       html += '<section class="card board"><div class="board-head"><h2>' + esc(Y.MONTHS[+m.slice(5, 7) - 1]) + ' rotas</h2><ol class="steps">' + steps.map(function (s) {
         var past = t > s[0], isToday = t === s[0];
         return '<li class="' + (past ? 'done' : isToday ? 'today' : '') + '"><b>' + esc(Y.niceDay(s[0])) + '</b><span>' + esc(s[1]) + '</span></li>';

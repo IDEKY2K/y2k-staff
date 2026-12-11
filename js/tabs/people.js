@@ -1,4 +1,6 @@
-/* People tab: the staff directory in three views.
+/* People tab: the staff directory in four views.
+ *  Shops      birthdays this week, then your own shop or team, then every other shop and team (folded on
+ *             a phone). The view staff and phones open on.
  *  Cards      everyone A to Z (or by store), tap for their profile.
  *  Grid       a spreadsheet of everyone: pick columns, sort, and edit a cell in place.
  *  Org chart  who reports to whom, from each person's line managers (two managers draw as one joint box).
@@ -10,7 +12,7 @@
   var Y = window.Y2K, esc = Y.esc;
   var f = { q: '', loc: '', fn: '', status: 'current' };
   var ui = {
-    view: pref('view') || 'cards', group: pref('group') || '', cols: (pref('cols') || '').split(',').filter(Boolean),
+    view: pref('view') || '', group: pref('group') || '', cols: (pref('cols') || '').split(',').filter(Boolean),
     sort: { key: 'name', dir: 1 }, zoom: +(pref('zoom') || 1) || 1, orgState: {}, orgDefault: null, orgJust: null
   };
   var DEFAULT_COLS = ['job_title', 'location', 'line_manager_ids', 'start_date', 'working_pattern', 'work_email'];
@@ -42,10 +44,16 @@
     });
   }
 
+  // Grid, adding people, and vacant roles and leavers are for HR and the admin.
+  function hr() { return Y.rank() >= 2; }
+  function views() { return [['places', 'Shops'], ['cards', 'A to Z']].concat(hr() ? [['grid', 'Grid']] : []).concat([['org', 'Org chart']]); }
   function render(el) {
     view = el;
     var qs = Y.hashQuery();
-    if (/^(cards|grid|org)$/.test(qs.view || '')) ui.view = qs.view;
+    var ok = views().map(function (v) { return v[0]; });
+    if (ok.indexOf(qs.view) >= 0) ui.view = qs.view;
+    if (ok.indexOf(ui.view) < 0) ui.view = hr() && window.innerWidth >= 700 ? 'cards' : 'places';
+    if (!hr()) f.status = 'current';
     var st = Y.state();
     var fns = st.employees.map(function (p) { return p['function']; }).filter(Boolean).filter(function (x, i, a) { return a.indexOf(x) === i; }).sort();
     view.innerHTML =
@@ -54,19 +62,19 @@
       '<button type="button" class="btn small pf-btn" id="pfbtn" aria-expanded="false">Filters<span class="pf-n" id="pfcount"></span></button>' +
       '<select id="ploc" aria-label="Store"><option value="">All stores and offices</option>' + locOrder().map(function (l) { return '<option' + (l === f.loc ? ' selected' : '') + '>' + esc(l) + '</option>'; }).join('') + '</select>' +
       '<select id="pfn" aria-label="Function"><option value="">All functions</option>' + fns.map(function (l) { return '<option' + (l === f.fn ? ' selected' : '') + '>' + esc(l) + '</option>'; }).join('') + '</select>' +
-      '<select id="pst" aria-label="Status">' + [['current', 'Current staff'], ['vacant', 'Vacant roles'], ['leaver', 'Leavers'], ['all', 'Everyone']].map(function (o) {
+      (hr() ? '<select id="pst" aria-label="Status">' + [['current', 'Current staff'], ['vacant', 'Vacant roles'], ['leaver', 'Leavers'], ['all', 'Everyone']].map(function (o) {
         return '<option value="' + o[0] + '"' + (o[0] === f.status ? ' selected' : '') + '>' + o[1] + '</option>';
-      }).join('') + '</select></div>' +
+      }).join('') + '</select>' : '') + '</div>' +
       '<div class="bar people-tools"><div class="seg" role="group" aria-label="View">' +
-      [['cards', 'Cards'], ['grid', 'Grid'], ['org', 'Org chart']].map(function (v) { return '<button type="button" data-view="' + v[0] + '" aria-pressed="' + (ui.view === v[0]) + '">' + v[1] + '</button>'; }).join('') +
+      views().map(function (v) { return '<button type="button" data-view="' + v[0] + '" aria-pressed="' + (ui.view === v[0]) + '">' + v[1] + '</button>'; }).join('') +
       '</div><span class="count" id="pcount"></span><span class="grow"></span>' +
-      '<span id="pextra"></span><button class="btn small primary" type="button" id="padd">Add person</button></div>' +
+      '<span id="pextra"></span>' + (hr() && !Y.viewing() ? '<button class="btn small primary" type="button" id="padd">Add person</button>' : '') + '</div>' +
       '<div id="plist"></div>';
     var qT = null, q = view.querySelector('#pq');
     q.addEventListener('input', function () { clearTimeout(qT); qT = setTimeout(function () { f.q = q.value; paint(); }, 90); });
     view.querySelector('#ploc').onchange = function (e) { f.loc = e.target.value; filterCount(); paint(); };
     view.querySelector('#pfn').onchange = function (e) { f.fn = e.target.value; filterCount(); paint(); };
-    view.querySelector('#pst').onchange = function (e) { f.status = e.target.value; filterCount(); paint(); };
+    if (view.querySelector('#pst')) view.querySelector('#pst').onchange = function (e) { f.status = e.target.value; filterCount(); paint(); };
     // phones: the three filters fold away behind one button
     view.querySelector('#pfbtn').onclick = function () {
       var bar = view.querySelector('.people-bar'), open = !bar.classList.contains('open');
@@ -75,12 +83,12 @@
     filterCount();
     view.querySelector('.seg').onclick = function (e) {
       var b = e.target.closest('[data-view]'); if (!b) return;
-      ui.view = b.getAttribute('data-view'); setPref('view', ui.view === 'cards' ? '' : ui.view);
+      ui.view = b.getAttribute('data-view'); setPref('view', ui.view);
       history.replaceState(null, '', '#people?view=' + ui.view);
       Array.prototype.forEach.call(view.querySelectorAll('[data-view]'), function (x) { x.setAttribute('aria-pressed', String(x === b)); });
       paint();
     };
-    view.querySelector('#padd').onclick = function () { Y.newPerson(f.loc ? { location: f.loc } : {}); };
+    if (view.querySelector('#padd')) view.querySelector('#padd').onclick = function () { Y.newPerson(f.loc ? { location: f.loc } : {}); };
     var list = view.querySelector('#plist');
     list.addEventListener('click', onList);
     list.addEventListener('keydown', function (ev) {
@@ -108,6 +116,7 @@
       if (!grid) { loadGrid(); return; }
       paintGrid();
     } else if (ui.view === 'org') { extra.innerHTML = ''; paintOrg(); }
+    else if (ui.view === 'places') { extra.innerHTML = ''; paintPlaces(); }
     else {
       extra.innerHTML = '<button class="btn small ghost" type="button" data-x="group" aria-pressed="' + (ui.group === 'location') + '">' + (ui.group === 'location' ? 'A to Z' : 'By store') + '</button>';
       paintCards();
@@ -116,10 +125,10 @@
   function setCount(n, more) { view.querySelector('#pcount').textContent = n + (n === 1 ? ' person' : ' people') + (more || ''); }
 
   /* ---------- cards ---------- */
-  function card(p) {
+  function card(p, me) {
     var s = statusOf(p), m = managerNames(p).map(function (x) { return x.split(' ')[0]; });
     return '<button class="row" type="button" data-person="' + esc(p.id) + '">' + Y.avatar(p) +
-      '<span class="who"><b>' + esc(Y.name(p) || 'Vacant role') + (p.pronouns ? ' <span class="pro">' + esc(p.pronouns) + '</span>' : '') + '</b><span>' +
+      '<span class="who"><b>' + esc(Y.name(p) || 'Vacant role') + (p.pronouns ? ' <span class="pro">' + esc(p.pronouns) + '</span>' : '') + (me && me === p ? ' <span class="chip you">You</span>' : '') + '</b><span>' +
       esc([p.job_title, p.location].filter(Boolean).join(' · ')) + '</span>' + (m.length ? '<span class="mgr">Reports to ' + esc(m.join(' & ')) + '</span>' : '') + '</span>' +
       (s === 'vacant' ? '<span class="chip warn">Vacant</span>' : s === 'leaver' ? '<span class="chip">Leaver</span>' : p.old_profile ? '<span class="chip">Old profile</span>' : '') +
       '</button>';
@@ -131,7 +140,7 @@
       var by = {};
       rows.forEach(function (p) { (by[p.location || 'No store'] = by[p.location || 'No store'] || []).push(p); });
       html = locOrder().concat(Object.keys(by).filter(function (l) { return locOrder().indexOf(l) < 0; })).filter(function (l) { return by[l]; }).map(function (l) {
-        return '<div class="letter">' + esc(l) + ' <span class="muted">' + by[l].length + '</span></div><div class="rows cards">' + by[l].map(card).join('') + '</div>';
+        return '<div class="letter">' + esc(l) + ' <span class="muted">' + by[l].length + '</span></div><div class="rows cards">' + by[l].map(function (p) { return card(p); }).join('') + '</div>';
       }).join('');
     } else {
       var letter = '';
@@ -142,6 +151,49 @@
       });
       if (letter) html += '</div>';
     }
+    view.querySelector('#plist').innerHTML = html || '<div class="empty-note">No one matches.</div>';
+  }
+
+  /* ---------- shops and teams ----------
+   * Birthdays in the next seven days, your own shop or team (open), then everyone else by shop and team,
+   * each folded to a row of faces and a count until you open it. Searching or filtering opens them all. */
+  function birthdays(list) {
+    var t = Y.today(), out = [];
+    for (var i = 0; i < 7; i++) {
+      var d = Y.addDays(t, i), dd = +d.slice(8), mm = +d.slice(5, 7);
+      list.forEach(function (p) { if (p.birthday_day === dd && p.birthday_month === mm) out.push({ p: p, d: d, i: i }); });
+    }
+    return out;
+  }
+  function paintPlaces() {
+    var st = Y.state(), shown = {}, searching = !!(f.q.trim() || f.loc || f.fn || f.status !== 'current');
+    filtered().forEach(function (p) { shown[p.id] = 1; });
+    var secs = Y.sections().map(function (x) {
+      return { id: x.id, name: x.name, kind: x.kind, people: x.people.filter(function (p) { return shown[p.id]; }) };
+    }).filter(function (x) { return x.people.length; });
+    // people the sections leave out (vacant roles and leavers, when asked for)
+    var placed = {}; secs.forEach(function (x) { x.people.forEach(function (p) { placed[p.id] = 1; }); });
+    var rest = filtered().filter(function (p) { return !placed[p.id]; }).sort(Y.byName);
+    if (rest.length) secs.push({ id: 'rest', name: f.status === 'current' ? 'Others' : 'Not on a team', kind: 'other', people: rest });
+    var me = st.byId[st.me_id], mine = me ? secs.filter(function (x) { return x.people.indexOf(me) >= 0; })[0] : null;
+    if (mine) secs = [mine].concat(secs.filter(function (x) { return x !== mine; }));
+    var total = 0; secs.forEach(function (x) { total += x.people.length; });
+    setCount(total);
+    var html = '';
+    var bd = searching ? [] : birthdays(st.employees.filter(Y.live));
+    if (bd.length) {
+      html += '<section class="bdays"><h3 class="eyebrow">Birthdays this week</h3><div class="bday-row">' + bd.map(function (b) {
+        return '<button type="button" class="bd-card" data-person="' + esc(b.p.id) + '">' + Y.avatar(b.p) + '<b>' + esc(Y.first(b.p)) + '</b><span>' +
+          (b.i === 0 ? 'Today' : b.i === 1 ? 'Tomorrow' : Y.DAY3[Y.dow(b.d)]) + '</span></button>';
+      }).join('') + '</div></section>';
+    }
+    html += secs.map(function (x) {
+      var open = searching || x === mine || secs.length === 1;
+      var faces = x.people.slice(0, 4).map(function (p) { return Y.avatar(p); }).join('');
+      return '<details class="place"' + (open ? ' open' : '') + '><summary><span class="pl-name"><b>' + esc(x.name) + '</b>' + (x === mine ? '<span class="muted small"> · yours</span>' : '') +
+        '</span><span class="faces">' + faces + '</span><span class="pl-n">' + x.people.length + '</span></summary>' +
+        '<div class="rows cards">' + x.people.map(function (p) { return card(p, me); }).join('') + '</div></details>';
+    }).join('');
     view.querySelector('#plist').innerHTML = html || '<div class="empty-note">No one matches.</div>';
   }
 

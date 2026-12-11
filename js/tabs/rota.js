@@ -3,7 +3,9 @@
  *  - the stock team (and any team set to "days"): who's in each day, drawn here;
  *  - office teams (set to "holidays only"): their usual days, bank holidays and time off, to see who's off.
  * Overviews (Everyone, All shops, Head office) show the whole company by week or month, with rota statuses
- * and deadlines (js/overview.js). A rota opens to read; Edit rota brings up the tools. Draft = only Sameer sees it. */
+ * and deadlines (js/overview.js). A rota opens to read; Edit rota brings up the tools.
+ * Who sees what: admin edits every rota; a manager edits the rotas they look after and sees the overviews for
+ * their own people; HR reads every rota; staff see the rotas they're on, once published (a draft stays hidden). */
 (function () {
   'use strict';
   var Y = window.Y2K;
@@ -24,7 +26,17 @@
 
   /* ---------- groups and their people ---------- */
   function isOverview(id) { return OVERVIEWS.some(function (o) { return o[0] === id; }); }
-  function groups() { return Y.state().groups || []; }
+  // The rotas this person can open: every one for HR and admin, otherwise the ones they look after or are on.
+  function groups() {
+    var all = Y.state().groups || [], me = Y.me();
+    if (Y.rank() >= 2) return all;
+    var ok = {}; (me.manage || []).concat(me.member || []).forEach(function (id) { ok[id] = 1; });
+    return all.filter(function (g) { return ok[g.id]; });
+  }
+  function overviews() { return Y.rank() >= 1; }
+  function canEdit() { return !!s.data && s.data.access === 'edit' && !Y.viewing(); }
+  // Booking time off from the rota: managers and up, for anyone on it but themselves (the admin can).
+  function canBook(pid) { return Y.rank() >= 1 && !Y.viewing() && !!s.data && s.data.access !== 'published' && (pid == null || pid !== Y.state().me_id || Y.rank() >= 3); }
   function group() { return groups().filter(function (g) { return g.id === s.groupId; })[0]; }
   function daysMode() { var g = group(); return !!g && g.rota_mode === 'days'; }
   function noneMode() { var g = group(); return !!g && g.rota_mode === 'none'; }
@@ -80,6 +92,7 @@
     });
   }
   function putSetup(gid, cfg) {
+    if (!canEdit()) return Promise.resolve();
     return Y.api('setup_save', { group_id: gid, setup: cfg }).catch(function (e) { Y.toast('Setup not saved: ' + e.message); });
   }
   // Builder or Planner: saved with the rota's setup, so everyone sees the same one.
@@ -100,19 +113,24 @@
   function render(el) {
     view = el;
     var gs = groups(), q = Y.hashQuery();
-    if (q.group && (isOverview(q.group) || gs.some(function (g) { return g.id === q.group; }))) s.groupId = q.group;
+    if (q.group && ((isOverview(q.group) && overviews()) || gs.some(function (g) { return g.id === q.group; }))) s.groupId = q.group;
     if (/^\d{4}-\d{2}$/.test(q.month || '')) s.month = q.month;
     if (/^\d{4}-\d{2}-\d{2}$/.test(q.week || '')) s.week = q.week;
-    if (!isOverview(s.groupId) && !group()) s.groupId = 'all';
+    if (isOverview(s.groupId) && !overviews()) s.groupId = '';
+    if (!isOverview(s.groupId) && !group()) s.groupId = overviews() ? 'all' : homeGroup();
+    if (!s.groupId) {
+      view.innerHTML = '<div class="empty-note">You’re not on a rota yet. When your manager adds you to one and publishes it, it shows here.</div>';
+      return;
+    }
     if (!s.month) s.month = thisMonth();
     s.mode = 'view';
     var opt = function (id, label, hint) { return '<option value="' + Y.esc(id) + '"' + (id === s.groupId ? ' selected' : '') + '>' + Y.esc(label) + (hint ? ' · ' + hint : '') + '</option>'; };
     var hint = function (g) { return g.rota_mode === 'none' ? 'time off' : g.rota_mode === 'days' ? 'days' : ''; };
     view.innerHTML =
       '<div class="bar rota-bar">' +
-      '<select id="r-group" aria-label="Rota"><optgroup label="Whole company">' + OVERVIEWS.map(function (o) { return opt(o[0], o[1]); }).join('') + '</optgroup>' +
-      '<optgroup label="Shops">' + gs.filter(function (g) { return g.kind === 'shop'; }).map(function (g) { return opt(g.id, g.name, hint(g)); }).join('') +
-      '</optgroup><optgroup label="Head office teams">' + gs.filter(function (g) { return g.kind === 'team'; }).map(function (g) { return opt(g.id, g.name, hint(g)); }).join('') + '</optgroup></select>' +
+      '<select id="r-group" aria-label="Rota">' + (overviews() ? '<optgroup label="' + (Y.rank() >= 2 ? 'Whole company' : 'Your people') + '">' + OVERVIEWS.map(function (o) { return opt(o[0], o[1]); }).join('') + '</optgroup>' : '') +
+      optgroup('Shops', gs.filter(function (g) { return g.kind === 'shop'; }).map(function (g) { return opt(g.id, g.name, hint(g)); }).join('')) +
+      optgroup('Head office teams', gs.filter(function (g) { return g.kind === 'team'; }).map(function (g) { return opt(g.id, g.name, hint(g)); }).join('')) + '</select>' +
       '<div class="monthnav" id="r-nav"><button class="btn small ghost" id="r-prev" type="button" aria-label="Previous month">‹</button><b id="r-month"></b><button class="btn small ghost" id="r-next" type="button" aria-label="Next month">›</button></div>' +
       '</div><div id="rota-tools" class="actions rota-tools"></div><div id="rota-reqs"></div><div id="rota-body"></div>';
     view.querySelector('#r-group').onchange = function (e) { if (leave()) { s.groupId = e.target.value; s.mode = 'view'; load(); } else e.target.value = s.groupId; };
@@ -122,6 +140,13 @@
     Y.onDecide(view.querySelector('#rota-reqs'), decided);
     Y.leaving = function () { return !s.dirty || leave(); };
     load();
+  }
+  function optgroup(label, inner) { return inner ? '<optgroup label="' + label + '">' + inner + '</optgroup>' : ''; }
+  // Staff land on the rota they're on (their home shop first).
+  function homeGroup() {
+    var me = Y.state().byId[Y.state().me_id], gs = groups();
+    var mine = me ? Y.rotaGroupsFor(me).filter(function (g) { return gs.indexOf(g) >= 0; }) : [];
+    return (mine[0] || gs[0] || {}).id || '';
   }
   function leave() { return !s.dirty || window.confirm('This rota has changes that aren’t saved. Leave without saving?'); }
   function setHash() {
@@ -165,6 +190,11 @@
     s.dirty = false; s.saving = false; frame = null;
     tools(); reqPaint();
     var body = view.querySelector('#rota-body');
+    if (s.data.hidden) {
+      body.onclick = null;
+      body.innerHTML = '<div class="empty-note">The ' + Y.esc(monthLabel(s.month)) + ' rota isn’t out yet. It shows here as soon as your manager publishes it.</div>';
+      return;
+    }
     if (daysMode() || noneMode()) { dayStart(); return; }
     body.onclick = null;
     body.innerHTML = '<iframe class="builder" title="Rota" src="/rota/' + tool() + '.html"></iframe>';
@@ -185,21 +215,24 @@
     var d = s.data;
     if (!d) { el.innerHTML = ''; return; }
     var p = d.period, when = '<span class="muted small">' + Y.esc(niceDate(p.start_date) + ' to ' + niceDate(p.end_date)) + '</span>';
+    if (d.hidden) { el.innerHTML = '<span class="chip">Not out yet</span>' + when; return; }
     if (noneMode()) {
       el.innerHTML = '<span class="chip" title="This team has no shifts: the rota shows usual days and time off">Time off only</span>' + when + '<span class="grow"></span>' +
-        '<button class="btn small" type="button" data-act="sick">Add sick day</button><button class="btn small primary" type="button" data-act="hol">Add time off</button>';
+        (canBook() ? '<button class="btn small" type="button" data-act="sick">Add sick day</button><button class="btn small primary" type="button" data-act="hol">Add time off</button>' : '');
       return;
     }
-    var pub = p.status === 'published', edit = s.mode === 'edit';
+    var pub = p.status === 'published', edit = s.mode === 'edit' && canEdit();
     var chip = !p.id ? '<span class="chip">Not started</span>'
-      : pub ? '<span class="chip ok" title="Staff can see this rota">Published</span>'
-      : '<span class="chip warn" title="Only you can see this rota">Draft</span>';
+      : pub ? '<span class="chip ok" title="Everyone on this rota can see it">Published</span>'
+      : '<span class="chip warn" title="Only managers can see this rota until it’s published">Draft</span>';
     if (s.dirty) chip = '<span class="chip warn">Unsaved changes</span>';
     var html = chip + when + '<span class="grow"></span>';
     if (!edit) {
-      html += '<button class="btn small ghost" type="button" data-act="hol">Add time off</button>';
-      if (p.id) html += '<button class="btn small" type="button" data-act="publish">' + (pub ? 'Unpublish' : 'Publish') + '</button>';
-      html += '<button class="btn small primary" type="button" data-act="edit">Edit rota</button>';
+      if (canBook()) html += '<button class="btn small ghost" type="button" data-act="hol">Add time off</button>';
+      if (canEdit()) {
+        if (p.id) html += '<button class="btn small" type="button" data-act="publish">' + (pub ? 'Unpublish' : 'Publish') + '</button>';
+        html += '<button class="btn small primary" type="button" data-act="edit">Edit rota</button>';
+      }
     } else {
       if (!daysMode()) {
         var t = tool();
@@ -218,7 +251,7 @@
     var tb = e.target.closest('[data-tool]'); if (tb) { setTool(tb.getAttribute('data-tool')); return; }
     var b = e.target.closest('[data-act]'); if (!b) return;
     var act = b.getAttribute('data-act');
-    if (act === 'edit') setMode('edit');
+    if (act === 'edit') { if (canEdit()) setMode('edit'); }
     if (act === 'done') setMode('view');
     if (act === 'upload') pickFile();
     if (act === 'hol') { if (leave()) Y.form('holiday', {}, reloadAfter); }
@@ -231,7 +264,7 @@
     if (act === 'publish') {
       var p = s.data.period; b.disabled = true;
       Y.api('rota_publish', { period_id: p.id, publish: p.status !== 'published' }).then(function (r) {
-        s.data.period = r.period; tools(); Y.toast(r.period.status === 'published' ? 'Published. Staff can see it.' : 'Back to draft. Only you can see it.');
+        s.data.period = r.period; tools(); Y.toast(r.period.status === 'published' ? 'Published. Everyone on it can see it.' : 'Back to draft. Only managers can see it.');
       }).catch(function (x) { b.disabled = false; Y.toast(x.message); });
     }
   }
@@ -308,7 +341,7 @@
           var label = Y.esc(m.name + ' ' + niceDate(dt));
           var cell = inner ? '<span>' + inner + '</span>' : '';
           if (edit && !o) cell = '<button type="button" data-k="' + Y.esc(k) + '" aria-label="' + label + '">' + cell + '</button>';
-          else if (none) cell = '<button type="button" data-tap="' + Y.esc(k) + '"' + (o && o.kind !== 'sick' ? ' data-hol="' + Y.esc(o.id) + '"' : o ? ' data-sick="' + Y.esc(o.id) + '"' : '') + ' aria-label="' + label + '">' + cell + '</button>';
+          else if (none && canBook(m.id)) cell = '<button type="button" data-tap="' + Y.esc(k) + '"' + (o && o.kind !== 'sick' ? ' data-hol="' + Y.esc(o.id) + '"' : o ? ' data-sick="' + Y.esc(o.id) + '"' : '') + ' aria-label="' + label + '">' + cell + '</button>';
           return '<td class="' + cls + '"' + (ttl ? ' title="' + Y.esc(ttl) + '"' : '') + '>' + cell + '</td>';
         }).join('') + '<td class="tot">' + (n || '') + '</td></tr>';
       });

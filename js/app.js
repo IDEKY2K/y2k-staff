@@ -2,27 +2,44 @@
  * Plain JS, no build step. Each tab's code lives in /js/tabs/<name>.js and is loaded only when
  * the tab is first opened, so the first screen stays small. Forms (profile editing, time off) live in
  * /js/forms.js and the company calendar in /js/overview.js, both loaded the first time they're needed.
- * Data is held in memory only. The browser keeps the lock session token and a few view settings
- * (which view, columns and zoom you last used): nothing about anyone. Locking clears the token. */
+ * Data is held in memory only. The browser keeps the sign-in token, a few view settings (which view,
+ * columns and zoom you last used) and, on a phone with no signal, clock-ins waiting to send. Signing out
+ * clears the token.
+ * Everyone signs in with their email and password; Sameer can also use the admin passcode, and "view as"
+ * anyone (read only) to see exactly what they'd see. What shows depends on the level the server returns:
+ * staff (themselves), manager (their team), HR (everyone) and admin (everything). The server checks
+ * every action again, so hiding a button here is only for tidiness. */
 (function () {
   'use strict';
 
-  var API = 'https://xotyvlaeuyujoqrtdxiy.supabase.co/functions/v1/staff-app';
+  var API = 'https://xotyvlaeuyujoqrtdxiy.supabase.co/functions/v1/staff-app-v2';
   var TOKEN_KEY = 'staff.token';
 
-  // Clock in, timesheets and payroll are listed under Admin > Coming next until they're built.
+  // Who sees which tab: min = lowest level (0 staff, 1 manager, 2 HR, 3 admin), max = highest,
+  // self = only with a directory record of their own, pay = only with pay access.
   var TABS = [
-    { id: 'me', label: 'My page' },
+    { id: 'today', label: 'Today', min: 2 },
+    { id: 'team', label: 'My team', min: 1, max: 1, phone: 'My team' },
+    { id: 'me', label: 'My page', self: true, phone: 'Me' },
+    { id: 'clock', label: 'Clock in', self: true },
     { id: 'people', label: 'People' },
     { id: 'rota', label: 'Rota' },
     { id: 'holiday', label: 'Time off' },
-    { id: 'admin', label: 'Admin' }
+    { id: 'timesheets', label: 'Timesheets', min: 1 },
+    { id: 'payroll', label: 'Payroll', min: 2 },
+    { id: 'pay', label: 'Pay', pay: true },
+    { id: 'admin', label: 'Admin', min: 3 }
   ];
+  // The phone's bottom menu for each level; any other tabs go under More.
+  var PHONE = [['me', 'rota', 'clock', 'holiday', 'people'], ['me', 'team', 'rota', 'clock', 'holiday'], ['today', 'me', 'rota', 'holiday'], ['today', 'rota', 'holiday', 'people']];
+  var FILES = { team: 'today', pay: 'payroll' };    // tabs that share a file
+  var RANK = { staff: 0, manager: 1, hr: 2, admin: 3 };
+  var OPEN = ['status', 'setup', 'unlock', 'signin', 'invite_get', 'invite_accept'];   // no sign-in needed
 
   var $ = function (id) { return document.getElementById(id); };
   var state = blank({});
   function blank(loaded) {
-    return { employees: [], byId: {}, stores: [], groups: [], me_id: null, loaded: loaded, policy: {}, bh: {}, bankHolidays: [], work: {}, pending: 0 };
+    return { employees: [], byId: {}, stores: [], groups: [], me_id: null, loaded: loaded, policy: {}, bh: {}, bankHolidays: [], work: {}, pending: 0, me: null, unread: 0 };
   }
 
   function esc(s) {
@@ -34,15 +51,24 @@
   function token() { try { return localStorage.getItem(TOKEN_KEY) || ''; } catch (e) { return ''; } }
   function setToken(t) { try { t ? localStorage.setItem(TOKEN_KEY, t) : localStorage.removeItem(TOKEN_KEY); } catch (e) {} }
 
+  // Sameer looking as someone else: { id, level } (read only), kept for this browser tab only.
+  var viewAs = null;
+  try { viewAs = JSON.parse(sessionStorage.getItem('staff.viewas') || 'null'); } catch (e) { viewAs = null; }
+  function setViewAs(v) {
+    viewAs = v && v.id ? { id: v.id, level: v.level || '' } : null;
+    try { if (viewAs) sessionStorage.setItem('staff.viewas', JSON.stringify(viewAs)); else sessionStorage.removeItem('staff.viewas'); } catch (e) { /* private mode */ }
+  }
+
   function api(action, data) {
     var body = Object.assign({ action: action }, data || {});
+    if (viewAs && OPEN.indexOf(action) < 0 && action !== 'lock') { body.view_as = viewAs.id; if (viewAs.level) body.view_level = viewAs.level; }
     var headers = { 'Content-Type': 'application/json' };
     var t = token();
-    if (t) headers.Authorization = 'Bearer ' + t;
+    if (t && OPEN.indexOf(action) < 0) headers.Authorization = 'Bearer ' + t;
     return fetch(API, { method: 'POST', headers: headers, body: JSON.stringify(body) })
       .then(function (r) {
         return r.json().catch(function () { return {}; }).then(function (j) {
-          if (r.status === 401 && action !== 'unlock' && action !== 'setup') { lockNow(true); }
+          if (r.status === 401 && OPEN.indexOf(action) < 0) { lockNow(true); }
           if (!r.ok) { var e = new Error(j.error || 'Something went wrong. Try again.'); e.status = r.status; throw e; }
           return j;
         });
@@ -54,8 +80,68 @@
     clearTimeout(toast._t); toast._t = setTimeout(function () { t.hidden = true; }, 2600);
   }
 
-  /* ---------- lock screen ---------- */
-  var mode = 'unlock';
+  /* ---------- signing in ---------- */
+  var mode = 'signin', inviteCode = '';
+  function showForm(which) {
+    $('app').hidden = true; $('gate').hidden = false;
+    $('signin-form').hidden = which !== 'signin';
+    $('invite-form').hidden = which !== 'invite';
+    $('gate-form').hidden = which !== 'unlock' && which !== 'setup';
+  }
+  function showSignin() {
+    mode = 'signin'; showForm('signin'); $('si-err').textContent = '';
+    setTimeout(function () { ($('si-email').value ? $('si-pass') : $('si-email')).focus(); }, 0);
+  }
+  $('si-show').addEventListener('click', function () {
+    var p = $('si-pass'), show = p.type === 'password';
+    p.type = show ? 'text' : 'password'; this.textContent = show ? 'Hide' : 'Show';
+  });
+  $('signin-form').addEventListener('submit', function (e) {
+    e.preventDefault();
+    var btn = $('si-btn'); $('si-err').textContent = ''; btn.disabled = true;
+    setViewAs(null);
+    api('signin', { email: $('si-email').value, password: $('si-pass').value, keep: $('si-keep').checked }).then(function (r) {
+      setToken(r.token); $('si-pass').value = ''; start();
+    }).catch(function (err) { $('si-err').textContent = err.message; }).then(function () { btn.disabled = false; });
+  });
+  $('to-passcode').addEventListener('click', function () {
+    api('status').then(function (st) { showGate(st.lock_set ? 'unlock' : 'setup'); }).catch(function () { showGate('unlock'); });
+  });
+  $('to-signin').addEventListener('click', showSignin);
+
+  // A link from an admin (#invite=<code>): set a password, then straight in. Links work once, for 7 days.
+  function invRules() {
+    var p = $('inv-pass').value, p2 = $('inv-pass2').value;
+    var r = { len: p.length >= 10, mix: /[A-Za-z]/.test(p) && /[0-9]/.test(p), match: !!p && p === p2 };
+    Array.prototype.forEach.call(document.querySelectorAll('#inv-rules li'), function (li) { li.classList.toggle('ok', !!r[li.getAttribute('data-rule')]); });
+    return r.len && r.mix && r.match;
+  }
+  function showInvite(code) {
+    inviteCode = code; mode = 'invite'; showForm('invite');
+    $('inv-err').textContent = ''; $('inv-help').textContent = 'Checking your link…'; $('inv-btn').disabled = true;
+    api('invite_get', { code: code }).then(function (r) {
+      var reset = r.kind === 'reset';
+      $('inv-title').textContent = reset ? 'Choose a new password' : 'Welcome' + (r.name ? ', ' + r.name : '');
+      $('inv-help').textContent = reset ? 'Choose a new password for ' + r.email + '.' : 'Choose a password. From now on you sign in with ' + r.email + ' and this password.';
+      $('inv-email').value = r.email;
+      $('inv-btn').disabled = false; $('inv-pass').focus();
+    }).catch(function (err) { $('inv-help').textContent = ''; $('inv-err').textContent = err.message; });
+  }
+  $('inv-pass').addEventListener('input', invRules);
+  $('inv-pass2').addEventListener('input', invRules);
+  $('invite-form').addEventListener('submit', function (e) {
+    e.preventDefault();
+    if (!invRules()) { $('inv-err').textContent = 'The password doesn’t meet every rule yet.'; return; }
+    var btn = $('inv-btn'); btn.disabled = true; $('inv-err').textContent = '';
+    setViewAs(null);
+    api('invite_accept', { code: inviteCode, password: $('inv-pass').value, keep: $('inv-keep').checked }).then(function (r) {
+      setToken(r.token); $('inv-pass').value = ''; $('inv-pass2').value = ''; inviteCode = '';
+      history.replaceState(null, '', location.pathname + '#me');
+      start();
+    }).catch(function (err) { $('inv-err').textContent = err.message; btn.disabled = false; });
+  });
+
+  // The admin passcode: one-time setup, or unlock.
   function rulesFor(p, p2) {
     return {
       len: p.length >= 16,
@@ -73,13 +159,12 @@
     return r.len && r.case && r.num && r.sym && r.match;
   }
   function showGate(m) {
-    mode = m;
-    $('app').hidden = true; $('gate').hidden = false;
+    mode = m; showForm(m);
     var setup = m === 'setup';
-    $('gate-title').textContent = setup ? 'Set your passcode' : 'Unlock';
+    $('gate-title').textContent = setup ? 'Set your passcode' : 'Admin passcode';
     $('gate-help').textContent = setup
       ? 'This is a one-time step. Confirm it is you with your current directory passcode, then choose a new passcode for this site. Only you will have it.'
-      : 'Enter your passcode.';
+      : 'For Sameer. Everyone else signs in with their email.';
     $('dir-wrap').hidden = !setup; $('pass2-wrap').hidden = !setup; $('rules').hidden = !setup;
     $('dir-pass').required = setup; $('pass2').required = setup;
     $('pass-label').textContent = setup ? 'New passcode' : 'Passcode';
@@ -112,15 +197,14 @@
 
   function lockNow(silent) {
     var had = token();
-    setToken('');
+    setToken(''); setViewAs(null);
     state = blank(state.loaded);
     $('view').innerHTML = ''; closePanel(true);
     if (had && !silent) api('lock').catch(function () {});
-    api('status').then(function (s) { showGate(s.lock_set ? 'unlock' : 'setup'); })
-      .catch(function () { showGate('unlock'); });
+    showSignin();
   }
   $('lock-btn').addEventListener('click', function () {
-    // Send the lock call while the token is still set, then clear everything.
+    // Send the sign-out while the token is still set, then clear everything.
     var t = token();
     if (t) fetch(API, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + t }, body: '{"action":"lock"}' }).catch(function () {});
     lockNow(true);
@@ -141,6 +225,10 @@
   function niceRange(a, b) { return !b ? niceDay(a) + ' onwards' : a === b ? niceDay(a) : niceDay(a) + ' to ' + niceDay(b); }
   function days1(x) { var n = Math.round(Number(x || 0) * 10) / 10; return n + (n === 1 ? ' day' : ' days'); }
   function num(x) { return Math.round(Number(x || 0) * 10) / 10; }
+  function since(ts) {
+    var m = Math.round((Date.now() - Date.parse(ts)) / 60000);
+    return m < 1 ? 'just now' : m < 60 ? m + ' min' : m < 1440 ? Math.round(m / 60) + ' hr' : ago(ts);
+  }
   function ago(ts) {
     if (!ts) return '';
     var n = daysBetween(String(ts).slice(0, 10), today());
@@ -239,6 +327,7 @@
   }
   function paintPerson() {
     var e = panelData.employee, y = +today().slice(0, 4);
+    var access = panelData.access || 'full', canEdit = rank() >= 2 && !viewAs, team = access !== 'public';
     var managers = (e.line_manager_ids || []).map(function (m) { return state.byId[m]; }).filter(Boolean);
     var reports = state.employees.filter(function (x) { return x.active !== false && (x.line_manager_ids || []).indexOf(e.id) >= 0; }).sort(byName);
     var status = e.active === false ? 'Leaver' : e.role_status === 'Hiring' ? 'Vacant role' : e.old_profile ? 'Old profile' : '';
@@ -250,9 +339,10 @@
       (fullShown ? '<div class="muted small">' + esc(e.full_name) + '</div>' : '') +
       '<div class="muted">' + esc([e.job_title, e.location].filter(Boolean).join(' · ')) + '</div>' +
       (status ? '<span class="chip warn">' + esc(status) + '</span>' : '') + '</div></div>' +
-      '<div class="panel-acts"><button class="btn small primary" type="button" data-p="edit">Edit profile</button>' +
-      (e.active === false ? '<button class="btn small" type="button" data-p="restore">Restore</button>'
-        : e.role_status !== 'Hiring' ? '<button class="btn small ghost" type="button" data-p="leaver">Mark as leaver</button>' : '') + '</div>' +
+      (canEdit ? '<div class="panel-acts"><button class="btn small primary" type="button" data-p="edit">Edit profile</button>' +
+        (e.active === false ? '<button class="btn small" type="button" data-p="restore">Restore</button>'
+          : e.role_status !== 'Hiring' ? '<button class="btn small ghost" type="button" data-p="leaver">Mark as leaver</button>' : '') + '</div>'
+        : e.id === state.me_id && !viewAs ? '<div class="panel-acts"><a class="btn small" href="#me?edit=1">Change my details</a></div>' : '') +
       '<section class="sect"><h3>Role</h3>' + kv([
         ['Employee ID', esc(e.employee_id)],
         ['Function', esc([e['function'], e.sub_function].filter(Boolean).join(' / '))],
@@ -261,7 +351,7 @@
         ['Line manager' + (managers.length > 1 ? 's' : ''), managers.map(personLink).join(', ')],
         ['Their team (' + reports.length + ')', reports.map(personLink).join(', ')]
       ]) + '</section>' +
-      '<section class="sect"><h3>Employment</h3>' + kv([
+      (!team ? '' : '<section class="sect"><h3>Employment</h3>' + kv([
         ['Start date', esc(fmtDate(e.start_date))],
         ['Contract', esc(e.employment_type)],
         ['Pattern', esc([e.working_pattern, dpw ? num(dpw) + ' days a week' : ''].filter(Boolean).join(', '))],
@@ -269,7 +359,7 @@
         ['Probation ends', esc(fmtDate(e.probation_end_date))],
         ['Last role change', esc(fmtDate(e.last_role_change_date))],
         ['Skills', esc((e.skills || []).join(', '))]
-      ]) + '</section>' +
+      ]) + '</section>') +
       '<section class="sect"><h3>Contact</h3>' + kv([
         ['Work email', e.work_email ? '<a href="mailto:' + esc(e.work_email) + '">' + esc(e.work_email) + '</a>' : ''],
         ['Personal mobile', e.personal_mobile ? '<a href="tel:' + esc(String(e.personal_mobile).replace(/[^+\d]/g, '')) + '">' + esc(e.personal_mobile) + '</a>' : ''],
@@ -277,17 +367,17 @@
         ['Birthday', esc(bday)],
         ['Emergency contact', esc([e.emergency_contact_name, e.emergency_contact_relationship ? '(' + e.emergency_contact_relationship + ')' : '', e.emergency_contact_number].filter(Boolean).join(' '))]
       ]) + '</section>' +
-      '<section class="sect"><h3>Documents</h3>' + kv([
+      (access !== 'full' ? '' : '<section class="sect"><h3>Documents</h3>' + kv([
         ['Folder', urlLink(e.documents_folder_url, 'Open folder')],
         ['New starter checklist', urlLink(e.new_starter_checklist_url, 'Open')],
         ['Signed contract', urlLink(e.signed_contract_url, 'Open')],
         ['Right to work', urlLink(e.right_to_work_url, 'Open')]
-      ]) + '</section>' +
-      '<section class="sect"><h3>Time off in ' + y + '</h3><div id="p-off" class="muted">Loading…</div></section>' +
-      '<section class="sect"><h3>Rota</h3><div id="p-rota" class="muted">Loading…</div></section>' +
-      '<section class="sect"><h3>Change history</h3>' + historyHtml(panelData.history) + '</section>'
+      ]) + '</section>') +
+      (!team ? '' : '<section class="sect"><h3>Time off in ' + y + '</h3><div id="p-off" class="muted">Loading…</div></section>' +
+        '<section class="sect"><h3>Rota</h3><div id="p-rota" class="muted">Loading…</div></section>') +
+      (access !== 'full' ? '' : '<section class="sect"><h3>Change history</h3>' + historyHtml(panelData.history) + '</section>')
     );
-    personRota(e); personOff(e, y);
+    if (team) { personRota(e); personOff(e, y); }
   }
   $('panel-body').addEventListener('click', function (ev) {
     var b = ev.target.closest('[data-p]'); if (!b || !panelData) return;
@@ -332,7 +422,7 @@
       box.innerHTML = '<div class="mini-tiles">' +
         mini('Allowance', r.allowance == null ? '–' : num(r.allowance)) + mini('Taken', num(used)) + mini('Booked', num(ahead)) +
         mini('Left', left == null ? '–' : left, left != null && left < 0 ? 'bad' : '') + mini('Asked', waiting.length) + mini('Sick days', sick) + '</div>' +
-        '<p><button class="btn small" type="button" data-p="timeoff">Open in Time off</button></p>';
+        (rank() >= 1 ? '<p><button class="btn small" type="button" data-p="timeoff">Open in Time off</button></p>' : '');
     }).catch(function () { var box = $('p-off'); if (box) box.textContent = 'Couldn’t load their time off.'; });
   }
   function mini(k, v, cls) { return '<div class="mini ' + (cls || '') + '"><b>' + esc(String(v)) + '</b><span>' + esc(k) + '</span></div>'; }
@@ -402,6 +492,17 @@
     return out.filter(function (x) { return x.people.length; });
   }
   function sectionOf(pid, secs) { return (secs || sections()).filter(function (x) { return x.ids[pid]; })[0] || null; }
+  // The same, cut down to a manager's own team (HR and admin see everyone).
+  function mySections() {
+    var team = state.me && state.me.team;
+    if (!team) return sections();
+    var ok = {}; team.forEach(function (id) { ok[id] = 1; });
+    return sections().map(function (x) {
+      var people = x.people.filter(function (p) { return ok[p.id]; }), ids = {};
+      people.forEach(function (p) { ids[p.id] = 1; });
+      return { id: x.id, name: x.name, kind: x.kind, group: x.group, people: people, ids: ids };
+    }).filter(function (x) { return x.people.length; });
+  }
 
   /* ---------- holiday rules ---------- */
   var TYPES = {
@@ -582,6 +683,40 @@
       toast(err.message);
     });
   }
+  // Add a missing clock-in, clock-out or both for someone (managers), always with a reason. Their week's
+  // timesheet goes back to open if it was signed. o: { employee_id, date, kind: 'in' | 'out' | 'both', time, end, reason }
+  function fixTime(o, done) {
+    var p = state.byId[o.employee_id], both = o.kind === 'both';
+    dialog('<form method="dialog" class="formgrid"><h2>' + (both ? 'Add the times' : o.kind === 'in' ? 'Add a clock-in' : 'Add a clock-out') + '</h2>' +
+      '<p class="muted">' + esc((p ? name(p) + ', ' : '') + niceDay(o.date)) + '</p>' +
+      (both ? '<div class="two"><label>Came in<input type="time" name="t" required value="' + esc(o.time || '') + '"></label><label>Left<input type="time" name="t2" required value="' + esc(o.end || '') + '"></label></div>'
+        : '<label>' + (o.kind === 'in' ? 'Came in at' : 'Left at') + '<input type="time" name="t" required value="' + esc(o.time || '') + '"></label>') +
+      '<label>Why<input name="why" required maxlength="200" value="' + esc(o.reason || '') + '" placeholder="For example: forgot to clock out"></label>' +
+      '<p class="muted small">This is logged with your name. If the week was signed off, it goes back to be signed again.</p>' +
+      '<p class="err" role="alert"></p><div class="actions"><button class="btn" value="close" formnovalidate>Cancel</button><button class="btn primary" type="submit">Save</button></div></form>', function (d) {
+      var f = d.querySelector('form'), err = f.querySelector('.err');
+      f.t.focus();
+      f.addEventListener('submit', function (e) {
+        if (e.submitter && e.submitter.value === 'close') return;
+        e.preventDefault(); err.textContent = '';
+        if (both && f.t2.value <= f.t.value) { err.textContent = 'They need to leave after they came in.'; return; }
+        var btns = f.querySelectorAll('button'); Array.prototype.forEach.call(btns, function (x) { x.disabled = true; });
+        var base = { employee_id: o.employee_id, date: o.date, reason: f.why.value };
+        var call = api('ts_fix', Object.assign({ kind: both ? 'in' : o.kind, time: f.t.value }, base));
+        if (both) call = call.then(function () { return api('ts_fix', Object.assign({ kind: 'out', time: f.t2.value }, base)); });
+        call.then(function () { d.close(); toast('Saved'); if (done) done(); })
+          .catch(function (x) { err.textContent = x.message; Array.prototype.forEach.call(btns, function (z) { z.disabled = false; }); });
+      });
+    });
+  }
+  // A manager says a flagged clock-in is fine (away from the shop, or no location).
+  function clockFine(id, btn, done) {
+    if (btn) btn.disabled = true;
+    api('clock_check', { id: id }).then(function () { toast('Marked as fine'); if (done) done(); })
+      .catch(function (x) { if (btn) btn.disabled = false; toast(x.message); });
+  }
+  function far(m) { return m == null ? '' : m >= 1000 ? (Math.round(m / 100) / 10) + ' km' : (Math.round(m / 10) * 10) + ' m'; }
+
   document.addEventListener('click', function (e) {
     var a = e.target.closest && e.target.closest('#panel a[href^="#"]');
     if (a && !closePanel()) { e.preventDefault(); return; }
@@ -614,23 +749,70 @@
   function setPending(n) { state.pending = Math.max(0, n || 0); paintBadge(); }
   function bumpPending(d) { setPending(state.pending + d); }
 
-  /* ---------- tabs ---------- */
+  /* ---------- tabs: the header on a computer, a bottom menu on a phone ---------- */
+  function rank() { return state.me ? RANK[state.me.level] || 0 : 0; }
+  function tabsFor() {
+    var r = rank(), me = state.me || {};
+    return TABS.filter(function (t) {
+      return !(t.min != null && r < t.min) && !(t.max != null && r > t.max) && !(t.self && !state.me_id) && !(t.pay && !me.pay);
+    });
+  }
+  function homeTab() { var r = rank(); return r >= 2 ? 'today' : state.me_id ? 'me' : 'people'; }
+  var ICON = {
+    me: 'M12 12a4.5 4.5 0 1 0 0-9 4.5 4.5 0 0 0 0 9Zm0 2c-4.4 0-8 2.2-8 5v2h16v-2c0-2.8-3.6-5-8-5Z',
+    team: 'M8 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Zm8 0a3 3 0 1 0 0-6 3 3 0 0 0 0 6ZM8 13c-3.3 0-6 1.8-6 4v2h12v-2c0-2.2-2.7-4-6-4Zm8 0c-.6 0-1.2.1-1.8.2 1.1.9 1.8 2.1 1.8 3.8v2h6v-2c0-2.2-2.7-4-6-4Z',
+    today: 'M12 7a5 5 0 1 0 0 10 5 5 0 0 0 0-10Zm-1-6h2v3h-2V1Zm0 19h2v3h-2v-3ZM1 11h3v2H1v-2Zm19 0h3v2h-3v-2Z',
+    rota: 'M7 2h2v2h6V2h2v2h3a1 1 0 0 1 1 1v15a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h3V2Zm12 8H5v9h14v-9Z',
+    clock: 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm1 5v5.4l3.6 2.1-1 1.7L11 13.6V7h2Z',
+    holiday: 'M3 20h18v2H3v-2Zm8.2-16.9c3.6-1 7.4.9 8.8 4.3l-6.5 1.8 2.8 9.8h-2.1l-2.6-9.2-6.5 1.8c-.4-3.7 2.4-7.5 6.1-8.5Z',
+    people: 'M5 3h12a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5V3Zm6 5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5Zm-4 10h8c0-2.2-1.8-3.5-4-3.5S7 15.8 7 18ZM20 6h2v3h-2V6Zm0 5h2v3h-2v-3Z',
+    timesheets: 'M5 2h10l5 5v15H5V2Zm9 1.5V8h4.5L14 3.5ZM8 12v2h8v-2H8Zm0 4v2h8v-2H8Z',
+    payroll: 'M4 4h16v16H4V4Zm2 2v3h12V6H6Zm0 5v2h3v-2H6Zm5 0v2h3v-2h-3Zm5 0v2h2v-2h-2ZM6 15v2h3v-2H6Zm5 0v2h3v-2h-3Zm5 0v2h2v-2h-2Z',
+    pay: 'M7 10V7a5 5 0 0 1 10 0v3h1a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V11a1 1 0 0 1 1-1h1Zm2 0h6V7a3 3 0 0 0-6 0v3Z',
+    admin: 'M19.4 13a7.6 7.6 0 0 0 0-2l2.1-1.6-2-3.5-2.5 1a7.8 7.8 0 0 0-1.7-1L15 3h-4l-.4 2.9a7.8 7.8 0 0 0-1.7 1l-2.5-1-2 3.5L6.6 11a7.6 7.6 0 0 0 0 2l-2.1 1.6 2 3.5 2.5-1c.5.4 1.1.7 1.7 1L11 21h4l.4-2.9c.6-.3 1.2-.6 1.7-1l2.5 1 2-3.5-2.2-1.6ZM13 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7Z',
+    more: 'M5 10a2 2 0 1 0 0 4 2 2 0 0 0 0-4Zm7 0a2 2 0 1 0 0 4 2 2 0 0 0 0-4Zm7 0a2 2 0 1 0 0 4 2 2 0 0 0 0-4Z'
+  };
+  function icon(id) { return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="' + ICON[id] + '" fill="currentColor"/></svg>'; }
   var activeTab = '';
+  function badgeFor(id) {
+    return id === 'holiday' && state.pending && rank() >= 1 ? '<span class="badge" title="Requests waiting">' + state.pending + '</span>' : '';
+  }
   function paintTabs(active) {
     if (active) activeTab = active;
-    $('tabs').innerHTML = TABS.map(function (t) {
-      var badge = t.id === 'holiday' && state.pending ? ' <span class="badge" title="Requests waiting">' + state.pending + '</span>' : '';
-      return '<button class="tab" type="button" data-tab="' + t.id + '"' + (t.id === activeTab ? ' aria-current="page"' : '') + '>' + esc(t.label) + badge + '</button>';
+    var list = tabsFor();
+    $('tabs').innerHTML = list.map(function (t) {
+      return '<button class="tab" type="button" data-tab="' + t.id + '"' + (t.id === activeTab ? ' aria-current="page"' : '') + '>' + esc(t.label) + ' ' + badgeFor(t.id) + '</button>';
     }).join('');
+    // phone: up to five at the bottom, the rest under More
+    var ids = list.map(function (t) { return t.id; });
+    var main = PHONE[rank()].filter(function (id) { return ids.indexOf(id) >= 0; });
+    var more = ids.filter(function (id) { return main.indexOf(id) < 0; });
+    if (more.length === 1 && main.length < 5) { main.push(more[0]); more = []; }
+    var lab = function (id) { var t = TABS.filter(function (x) { return x.id === id; })[0]; return t.phone || t.label; };
+    $('bnav').innerHTML = main.map(function (id) {
+      return '<button type="button" data-tab="' + id + '"' + (id === activeTab ? ' aria-current="page"' : '') + '>' + icon(id) + '<span>' + esc(lab(id)) + '</span>' + badgeFor(id) + '</button>';
+    }).join('') + (more.length ? '<button type="button" data-more="' + more.join(',') + '"' + (more.indexOf(activeTab) >= 0 ? ' aria-current="page"' : '') + '>' + icon('more') + '<span>More</span></button>' : '');
   }
   function paintBadge() { if (!$('app').hidden) paintTabs(); }
   $('tabs').addEventListener('click', function (e) {
-    var b = e.target.closest('[data-tab]'); if (b) location.hash = b.getAttribute('data-tab');
+    var b = e.target.closest('button[data-tab]'); if (b) location.hash = b.getAttribute('data-tab');
+  });
+  $('bnav').addEventListener('click', function (e) {
+    var b = e.target.closest('button[data-tab]'); if (b) { location.hash = b.getAttribute('data-tab'); return; }
+    var m = e.target.closest('[data-more]'); if (!m) return;
+    var ids = m.getAttribute('data-more').split(',');
+    dialog('<div class="more-sheet"><h2>More</h2><div class="more-grid">' + ids.map(function (id) {
+      var t = TABS.filter(function (x) { return x.id === id; })[0];
+      return '<a href="#' + id + '" data-close="1"' + (id === activeTab ? ' aria-current="page"' : '') + '>' + icon(id) + '<span>' + esc(t.label) + '</span></a>';
+    }).join('') + '</div><div class="actions"><button class="btn" type="button" data-close="1">Close</button></div></div>', function (d) {
+      d.classList.add('sheet');
+      d.addEventListener('click', function (ev) { if (ev.target.closest('[data-close]')) d.close(); });
+    });
   });
 
   function loadTab(id) {
     if (window.Y2K.tabs[id]) return Promise.resolve(window.Y2K.tabs[id]);
-    return need('/js/tabs/' + id + '.js').then(function () { return window.Y2K.tabs[id]; });
+    return need('/js/tabs/' + (FILES[id] || id) + '.js').then(function () { return window.Y2K.tabs[id]; });
   }
 
   // #tab?key=value&... : the part after ? is the tab's own (which rota, which view, which person).
@@ -642,8 +824,9 @@
   var lastRoute = '', lastHash = '';
   function route() {
     if ($('app').hidden) return;
-    var id = (location.hash || '#me').slice(1).split('?')[0];
-    var tab = TABS.filter(function (t) { return t.id === id; })[0] || TABS[0];
+    var list = tabsFor();
+    var id = (location.hash || '').slice(1).split('?')[0] || homeTab();
+    var tab = list.filter(function (t) { return t.id === id; })[0] || list.filter(function (t) { return t.id === homeTab(); })[0] || list[0];
     // a tab can update its own query part without being drawn again
     if (window.Y2K.quiet && window.Y2K.quiet === location.hash) { window.Y2K.quiet = ''; lastHash = location.hash; return; }
     // a tab with unsaved changes can keep you on it
@@ -657,7 +840,75 @@
     loadTab(tab.id).then(function (mod) { if (mod && lastRoute === tab.id) mod.render(view, window.Y2K); })
       .catch(function (err) { view.innerHTML = '<p class="err">' + esc(err.message) + '</p>'; });
   }
-  window.addEventListener('hashchange', route);
+  window.addEventListener('hashchange', function () {
+    var inv = /^#invite=([A-Za-z0-9_-]+)/.exec(location.hash);
+    if (inv) { showInvite(inv[1]); return; }
+    route();
+  });
+
+  /* ---------- notifications ---------- */
+  function setUnread(n) {
+    state.unread = Math.max(0, n || 0);
+    $('bell-n').textContent = state.unread > 9 ? '9+' : String(state.unread); $('bell-n').hidden = !state.unread;
+  }
+  $('bell').addEventListener('click', function () {
+    dialog('<div class="notes"><h2>Notifications</h2><div id="notes-body" class="loading">Loading…</div>' +
+      '<div class="actions"><button class="btn" type="button" data-close="1">Close</button></div></div>', function (d) {
+      d.addEventListener('click', function (ev) { if (ev.target.closest('[data-close]')) d.close(); });
+      api('notes_list').then(function (r) {
+        var b = d.querySelector('#notes-body'); b.className = '';
+        b.innerHTML = r.notes.length ? '<ul class="notes-list">' + r.notes.map(function (n) {
+          return '<li class="' + (n.read_at ? '' : 'unread') + '"><a href="#' + esc(n.link || 'me') + '" data-close="1"><b>' + esc(n.title) + '</b>' +
+            (n.body ? '<span>' + esc(n.body) + '</span>' : '') + '<small class="muted">' + esc(since(n.created_at)) + '</small></a></li>';
+        }).join('') + '</ul>' : '<p class="muted">Nothing yet. Answers to time off, new rotas and requests from your team show up here.</p>';
+        if (r.unread && !viewAs) api('notes_read').then(function () { setUnread(0); }).catch(function () {});
+      }).catch(function (e) { d.querySelector('#notes-body').innerHTML = '<p class="err">' + esc(e.message) + '</p>'; });
+    });
+  });
+
+  /* ---------- view as (the admin passcode only) ---------- */
+  $('viewas-btn').addEventListener('click', viewAsDialog);
+  function viewAsDialog() {
+    var people = state.employees.filter(live).sort(byName);
+    dialog('<form method="dialog" class="formgrid"><h2>View as someone</h2>' +
+      '<p class="muted small">See the app exactly as they would: their page, their rotas and only what their level allows. Read only: nothing can be changed while you look.</p>' +
+      '<label>Who<input type="search" name="q" placeholder="Type a name, role or shop" autocomplete="off"></label>' +
+      '<ul class="pick-list" role="listbox"></ul>' +
+      '<label>As<select name="level"><option value="">Their level (or a best guess)</option><option value="staff">Staff</option><option value="manager">Manager of their shop or team</option><option value="hr">HR</option></select></label>' +
+      '<div class="actions">' + (viewAs ? '<button class="btn" type="button" data-x="back">Back to you</button><span class="grow"></span>' : '') + '<button class="btn" value="close" formnovalidate>Close</button></div></form>', function (d) {
+      var f = d.querySelector('form'), ul = f.querySelector('.pick-list');
+      function draw() {
+        var q = f.q.value.trim().toLowerCase();
+        var hits = people.filter(function (p) { return !q || [p.full_name, p.preferred_name, p.job_title, p.location].join(' ').toLowerCase().indexOf(q) >= 0; }).slice(0, 40);
+        ul.innerHTML = hits.map(function (p) {
+          return '<li><button type="button" data-id="' + esc(p.id) + '">' + avatar(p) + '<span><b>' + esc(name(p)) + '</b><small>' + esc([p.job_title, p.location].filter(Boolean).join(' · ')) + '</small></span></button></li>';
+        }).join('') || '<li class="muted small">No one matches.</li>';
+      }
+      f.q.oninput = draw; draw(); f.q.focus();
+      ul.onclick = function (e) {
+        var b = e.target.closest('[data-id]'); if (!b) return;
+        setViewAs({ id: b.getAttribute('data-id'), level: f.level.value }); d.close(); location.hash = ''; start();
+      };
+      var back = f.querySelector('[data-x="back"]');
+      if (back) back.onclick = function () { setViewAs(null); d.close(); location.hash = ''; start(); };
+    });
+  }
+  function paintChrome() {
+    var me = state.me || {}, looking = me.via === 'view_as';
+    $('viewas-btn').hidden = !(me.via === 'passcode' || looking);
+    $('viewas-btn').textContent = looking ? 'Switch person' : 'View as…';
+    $('lock-btn').textContent = me.via === 'passcode' || looking ? 'Lock' : 'Sign out';
+    var bar = $('viewbar');
+    bar.hidden = !looking;
+    document.body.classList.toggle('looking', looking);
+    if (looking) {
+      var p = state.byId[state.me_id] || {};
+      var lv = { staff: 'staff', manager: 'manager', hr: 'HR' }[me.level] || me.level;
+      bar.innerHTML = '<span>Looking as <b>' + esc(name(p) || 'someone') + '</b> · ' + esc([p.job_title, p.location].filter(Boolean).join(', ')) + ' · ' + esc(lv) + ' view, read only</span>' +
+        '<button class="btn small" type="button" data-x="back">Back to you</button>';
+      bar.querySelector('[data-x="back"]').onclick = function () { setViewAs(null); location.hash = ''; start(); };
+    }
+  }
 
   function start() {
     $('gate').hidden = true; $('app').hidden = false;
@@ -668,13 +919,18 @@
       state.stores = r.stores || [];
       state.groups = r.groups || [];
       state.me_id = r.me_id || null;
+      state.me = r.me || { level: 'admin', via: 'passcode', manage: [], member: [], team: null, pay: false };
       state.policy = r.policy || {};
       setBankHolidays(r.bank_holidays || []);
       state.work = {}; (r.work || []).forEach(function (w) { state.work[w.employee_id] = w; });
       state.pending = r.pending_count || 0;
+      setUnread(r.unread || 0);
+      paintChrome();
       lastRoute = '';
       route();
+      if (window.Y2K.afterStart) window.Y2K.afterStart();
     }).catch(function (err) {
+      if (err.status === 404 && viewAs) { setViewAs(null); start(); return; }   // the person they looked as has gone
       if (err.status !== 401) $('view').innerHTML = '<p class="err">' + esc(err.message) + '</p>';
     });
   }
@@ -701,10 +957,13 @@
     setPolicy: function (p) { state.policy = p; },
     setBankHolidays: setBankHolidays,
     setWork: function (list) { state.work = {}; list.forEach(function (w) { state.work[w.employee_id] = w; }); },
-    setWorkOne: setWorkOne, setPending: setPending, bumpPending: bumpPending
+    setWorkOne: setWorkOne, setPending: setPending, bumpPending: bumpPending,
+    rank: rank, me: function () { return state.me || {}; }, viewing: function () { return !!viewAs; }, mySections: mySections,
+    since: since, setUnread: setUnread, icon: icon, API: API, token: token, fixTime: fixTime, clockFine: clockFine, far: far
   };
 
-  if (token()) start();
-  else api('status').then(function (s) { showGate(s.lock_set ? 'unlock' : 'setup'); })
-    .catch(function () { showGate('unlock'); });
+  var firstInvite = /^#invite=([A-Za-z0-9_-]+)/.exec(location.hash);
+  if (firstInvite) showInvite(firstInvite[1]);
+  else if (token()) start();
+  else showSignin();
 })();

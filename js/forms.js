@@ -10,8 +10,12 @@
   ];
 
   function busy(f, on) { Array.prototype.forEach.call(f.querySelectorAll('button'), function (b) { b.disabled = on; }); }
+  // Who a form can be for: a manager's own team, everyone for HR and admin. Never yourself unless you're the
+  // admin: your own time off goes through My page, and someone else decides it.
   function people(sel) {
-    var list = Y.state().employees.filter(Y.live).sort(Y.byName);
+    var st = Y.state(), team = st.me && st.me.team, ok = null, admin = Y.rank() >= 3;
+    if (team) { ok = {}; team.forEach(function (id) { ok[id] = 1; }); }
+    var list = st.employees.filter(function (p) { return Y.live(p) && (!ok || ok[p.id]) && (admin || p.id !== st.me_id); }).sort(Y.byName);
     return '<option value="">Choose…</option>' + list.map(function (p) {
       return '<option value="' + esc(p.id) + '"' + (p.id === sel ? ' selected' : '') + '>' + esc(Y.name(p) + (p.location ? ' · ' + p.location : '')) + '</option>';
     }).join('');
@@ -296,14 +300,16 @@
   }
 
   // Photos are shrunk on the phone or laptop to 400px before uploading, so they load fast and the store stays small.
-  function photo(e, file, btn, then) {
+  // self: someone changing their own photo from My page.
+  function photo(e, file, btn, then, self) {
     var label = btn.textContent; btn.disabled = true; btn.textContent = 'Uploading…';
+    var pre = self ? 'self_photo' : 'emp_photo';
     shrink(file).then(function (blob) {
       if (!blob) throw new Error('Pick a JPG, PNG or WebP photo.');
-      return Y.api('emp_photo_url', { id: e.id, type: 'image/jpeg' }).then(function (u) {
+      return Y.api(pre + '_url', { id: e.id, type: 'image/jpeg' }).then(function (u) {
         return fetch(u.signedUrl, { method: 'PUT', headers: { 'Content-Type': 'image/jpeg', 'x-upsert': 'false' }, body: blob }).then(function (res) {
           if (!res.ok) throw new Error('The photo didn’t upload. Try again.');
-          return Y.api('emp_photo_set', { id: e.id, path: u.path });
+          return Y.api(pre + '_set', { id: e.id, path: u.path });
         });
       });
     }).then(function (res) { btn.disabled = false; btn.textContent = label; then(res); })
@@ -325,5 +331,41 @@
     });
   }
 
-  Y.forms = { holiday: holiday, sick: sick, allowance: allowance, person: person };
+  // My details: what people change about themselves (decision 3). Everything else is HR's.
+  function mine(d, done) {
+    var e = d.employee, esc = Y.esc, v = function (k) { return esc(e[k] || ''); };
+    Y.dialog('<form method="dialog" class="formgrid"><h2>My details</h2>' +
+      '<div class="me-photo">' + Y.avatar(e, true) + '<div><button class="btn small" type="button" data-f="photo">' + (e.photo_path ? 'Change photo' : 'Add a photo') + '</button>' +
+      '<input type="file" accept="image/jpeg,image/png,image/webp" hidden><div class="muted small">Your photo shows in People for everyone at Y2K.</div></div></div>' +
+      '<div class="two"><label>Preferred name<input name="preferred_name" maxlength="80" value="' + v('preferred_name') + '" placeholder="' + esc(String(e.full_name || '').split(' ')[0]) + '"></label>' +
+      '<label>Pronouns<input name="pronouns" maxlength="40" value="' + v('pronouns') + '" placeholder="she/her"></label></div>' +
+      '<label>Personal mobile<input name="personal_mobile" type="tel" autocomplete="tel" maxlength="40" value="' + v('personal_mobile') + '"></label>' +
+      '<label>Personal email<input name="personal_email" type="email" autocomplete="email" maxlength="200" value="' + v('personal_email') + '"></label>' +
+      '<fieldset><legend>Emergency contact</legend><label>Name<input name="emergency_contact_name" maxlength="120" value="' + v('emergency_contact_name') + '"></label>' +
+      '<div class="two"><label>Relationship<input name="emergency_contact_relationship" maxlength="60" value="' + v('emergency_contact_relationship') + '" placeholder="Sister"></label>' +
+      '<label>Number<input name="emergency_contact_number" type="tel" maxlength="40" value="' + v('emergency_contact_number') + '"></label></div></fieldset>' +
+      '<p class="muted small">Only your manager, HR and you see your phone, email and emergency contact. Your full name, role, shop and start date are kept by HR: ask your manager if one is wrong.</p>' +
+      '<p class="err" role="alert"></p><div class="actions"><button class="btn" value="close" formnovalidate>Cancel</button><button class="btn primary" type="submit">Save</button></div></form>', function (dl) {
+      var f = dl.querySelector('form'), err = f.querySelector('.err');
+      var ph = f.querySelector('[data-f="photo"]'), file = f.querySelector('input[type="file"]');
+      ph.onclick = function () { file.click(); };
+      file.onchange = function () {
+        if (file.files[0]) photo(e, file.files[0], ph, function (res) {
+          Y.mergeEmployee(res.employee); e = res.employee; Y.toast('Photo saved');
+          f.querySelector('.me-photo .av').outerHTML = Y.avatar(e, true); ph.textContent = 'Change photo';
+        }, true);
+      };
+      f.addEventListener('submit', function (ev) {
+        if (ev.submitter && ev.submitter.value === 'close') return;
+        ev.preventDefault(); err.textContent = '';
+        var out = {};
+        ['preferred_name', 'pronouns', 'personal_mobile', 'personal_email', 'emergency_contact_name', 'emergency_contact_relationship', 'emergency_contact_number'].forEach(function (k) { out[k] = f[k].value.trim(); });
+        Array.prototype.forEach.call(f.querySelectorAll('button'), function (x) { x.disabled = true; });
+        Y.api('self_save', { employee: out }).then(function (r) { Y.mergeEmployee(r.employee); dl.close(); Y.toast('Saved'); done(r); })
+          .catch(function (x) { Array.prototype.forEach.call(f.querySelectorAll('button'), function (z) { z.disabled = false; }); err.textContent = x.message; });
+      });
+    });
+  }
+
+  Y.forms = { holiday: holiday, sick: sick, allowance: allowance, person: person, mine: mine };
 })();

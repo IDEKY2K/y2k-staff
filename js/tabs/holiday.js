@@ -64,7 +64,13 @@
   }
 
   /* ---------- page ---------- */
+  // Managers see their own team here (HR and admin everyone); staff get their own time off, from My page.
   function render(el) {
+    if (Y.rank() < 1) {
+      el.innerHTML = '<div class="loading">Loading…</div>';
+      Y.need('/js/tabs/me.js').then(function () { Y.tabs.me.renderTimeOff(el); }).catch(function (e) { el.innerHTML = '<p class="err">' + esc(e.message) + '</p>'; });
+      return;
+    }
     view = el;
     var q = Y.hashQuery();
     if (!s.month) s.month = Y.today().slice(0, 7);
@@ -73,7 +79,7 @@
     s.person = q.person && Y.state().byId[q.person] ? q.person : '';
     if (s.person) { s.filter = ''; if (s.view === 'requests' || s.view === 'sickness') s.view = 'calendar'; }
     var opts = '<option value="">Everyone</option><option value="shops"' + (s.filter === 'shops' ? ' selected' : '') + '>All shops</option><option value="office"' + (s.filter === 'office' ? ' selected' : '') + '>Head office</option>' +
-      Y.sections().map(function (x) { return '<option value="' + esc(x.id) + '"' + (x.id === s.filter ? ' selected' : '') + '>' + esc(x.name) + '</option>'; }).join('');
+      Y.mySections().map(function (x) { return '<option value="' + esc(x.id) + '"' + (x.id === s.filter ? ' selected' : '') + '>' + esc(x.name) + '</option>'; }).join('');
     view.innerHTML =
       '<div class="bar rota-bar">' +
       '<div class="seg" role="group" aria-label="View">' + [['requests', 'Requests'], ['calendar', 'Calendar'], ['balances', 'Balances'], ['sickness', 'Sickness']].map(function (v) {
@@ -82,8 +88,8 @@
       '<select id="h-filter" aria-label="Show">' + opts + '</select>' +
       '<div class="monthnav"><button class="btn small ghost" id="h-prev" type="button" aria-label="Back">‹</button><b id="h-month"></b><button class="btn small ghost" id="h-next" type="button" aria-label="Forward">›</button></div>' +
       '<span class="grow"></span>' +
-      '<button class="btn small" type="button" id="h-sick">Add sick day</button>' +
-      '<button class="btn small primary" type="button" id="h-add">Add time off</button>' +
+      '<button class="btn small w" type="button" id="h-sick">Add sick day</button>' +
+      '<button class="btn small primary w" type="button" id="h-add">Add time off</button>' +
       '</div><div id="h-person"></div><div id="h-body"></div>';
     view.querySelector('.seg').onclick = function (e) {
       var b = e.target.closest('[data-view]'); if (!b) return;
@@ -143,7 +149,7 @@
         var chip = h.status === 'requested' ? '<span class="chip warn">Asked</span>' : '<span class="chip ok">Approved</span>';
         return '<li><div><b>' + esc(Y.niceRange(h.start_date, h.end_date)) + '</b> <span class="muted">' + esc(Y.days1(h.days)) + ' · ' + esc(Y.TYPES[Y.typeOf(h)].label) + '</span>' +
           (h.note ? '<div class="muted small">“' + esc(h.note) + '”</div>' : '') + '</div><span class="grow"></span>' + chip +
-          (h.status === 'approved' ? '<button class="btn small ghost" type="button" data-open="hol:' + esc(h.id) + '">Change</button>' : '') + '</li>';
+          (h.status === 'approved' ? '<button class="btn small ghost w" type="button" data-open="hol:' + esc(h.id) + '">Change</button>' : '') + '</li>';
       }).join('') + '</ul>' : '<p class="muted">Nothing booked in ' + y + '.</p>') + '</section>';
   }
   function mini(k, v, cls) { return '<div class="mini ' + (cls || '') + '"><b>' + esc(String(v)) + '</b><span>' + esc(k) + '</span></div>'; }
@@ -151,7 +157,7 @@
   /* ---------- requests ---------- */
   function paintRequests() {
     var d = D(), secs = Y.sections(), pol = Y.state().policy;
-    var shown = {}; secs.filter(inFilter).forEach(function (x) { x.people.forEach(function (p) { shown[p.id] = 1; }); });
+    var shown = {}; Y.mySections().filter(inFilter).forEach(function (x) { x.people.forEach(function (p) { shown[p.id] = 1; }); });
     var waiting = (d.pending || []).filter(function (r) { return !s.filter || shown[r.employee_id]; })
       .sort(function (a, b) { return (a.requested_at || '') < (b.requested_at || '') ? -1 : 1; });
     var recent = (d.recent || []).filter(function (r) { return !s.filter || shown[r.employee_id]; });
@@ -197,7 +203,8 @@
       });
     }
     put(d.holidays, 'hol'); put(d.sickness, 'sick'); put(d.pending || [], 'ask');
-    var secs = Y.sections().filter(function (x) { return s.person ? x.ids[s.person] : inFilter(x); });
+    var secs = Y.mySections().filter(function (x) { return s.person ? x.ids[s.person] : inFilter(x); });
+    var hr = Y.rank() >= 2 && !Y.viewing(), meId = Y.state().me_id, admin = Y.rank() >= 3 && !Y.viewing();
     var head = '<tr><th class="nm">Name</th>' + dates.map(function (x) {
       var w = d0(x).getUTCDay(), bh = Y.bankHoliday(x);
       return '<th class="' + (w % 6 === 0 ? 'we' : '') + (x === t ? ' now' : '') + (bh ? ' bh' : '') + '"' + (bh ? ' title="' + esc(bh) + '"' : '') + '>' + DOW1[w] + '<small>' + +x.slice(8) + '</small></th>';
@@ -217,10 +224,12 @@
             var kcls = m.kind === 'hol' && m.type !== 'holiday' ? 'leave' : m.kind;
             return '<td class="' + cls + ' ' + kcls + '"><button type="button" data-open="' + m.kind + ':' + esc(m.id) + '" title="' + esc((m.kind === 'sick' ? 'Sick' : m.kind === 'ask' ? 'Asked for: ' + Y.TYPES[m.type].label : Y.TYPES[m.type].label) + ', ' + Y.name(p) + ' ' + nice(x)) + '">' + label + '</button></td>';
           }
+          if (Y.viewing() || (p.id === meId && !admin)) return '<td class="' + cls + '"' + (bh ? ' title="' + esc(bh) + '"' : '') + '></td>';
           return '<td class="' + cls + '"><button type="button" data-new="' + esc(p.id) + '|' + x + '" aria-label="Book time off for ' + esc(Y.name(p) + ' on ' + nice(x)) + '"' + (bh ? ' title="' + esc(bh) + '"' : '') + '></button></td>';
         }).join('') +
           '<td class="sum">' + (num(b.taken + b.booked) || '–') + '</td>' +
-          '<td class="sum"><button class="link' + (b.left != null && b.left < 0 ? ' neg' : '') + '" type="button" data-allow="' + esc(p.id) + '" title="Set ' + esc(Y.name(p)) + '’s allowance for ' + y + '">' + (b.left == null ? 'Set' : b.left) + '</button></td>' +
+          '<td class="sum">' + (hr ? '<button class="link' + (b.left != null && b.left < 0 ? ' neg' : '') + '" type="button" data-allow="' + esc(p.id) + '" title="Set ' + esc(Y.name(p)) + '’s allowance for ' + y + '">' + (b.left == null ? 'Set' : b.left) + '</button>'
+            : '<span class="' + (b.left != null && b.left < 0 ? 'neg' : '') + '">' + (b.left == null ? '–' : b.left) + '</span>') + '</td>' +
           '<td class="sum">' + (b.sick || '–') + '</td></tr>';
       });
       html += '</tbody>';
@@ -231,10 +240,11 @@
 
   /* ---------- balances ---------- */
   function paintBalances() {
-    var y = year(), secs = Y.sections().filter(function (x) { return s.person ? x.ids[s.person] : inFilter(x); }), missing = 0;
+    var y = year(), secs = Y.mySections().filter(function (x) { return s.person ? x.ids[s.person] : inFilter(x); }), missing = 0;
+    var hr = Y.rank() >= 2 && !Y.viewing(), admin = Y.rank() >= 3 && !Y.viewing();
     var html = '<div class="bal-head"><p class="muted small">Holiday for ' + y + '. Taken is up to today; booked is approved and still to come; asked is waiting for a decision. ' +
       (Y.state().policy.office_bank_holidays ? 'Bank holidays on an office worker’s usual days count as taken. ' : '') + 'Other leave (days off, unpaid, compassionate) doesn’t use the allowance.</p>' +
-      '<button class="btn small" type="button" data-x="apply">Fill in missing allowances</button></div>' +
+      (admin ? '<button class="btn small" type="button" data-x="apply">Fill in missing allowances</button>' : '') + '</div>' +
       '<div class="scroll"><table class="grid bal"><thead><tr><th>Name</th><th>Pattern</th><th class="r">Allowance</th><th class="r">Taken</th><th class="r">Booked</th><th class="r">Asked</th><th class="r">Left</th><th class="r">Other leave</th><th class="r">Sick days</th></tr></thead>';
     secs.forEach(function (sec) {
       var people = s.person ? sec.people.filter(function (p) { return p.id === s.person; }) : sec.people;
@@ -244,20 +254,21 @@
         var src = a && a.updated_by && /^Policy/.test(a.updated_by) ? ' <span class="chip" title="' + esc(a.updated_by) + '">policy</span>' : '';
         return '<tr><td><button class="link" type="button" data-person="' + esc(p.id) + '">' + esc(Y.name(p)) + '</button></td>' +
           '<td class="muted">' + esc([p.working_pattern === 'Full-time' ? 'Full time' : p.working_pattern === 'Part-time' ? 'Part time' : '', dpw ? num(dpw) + ' days' : ''].filter(Boolean).join(', ') || '–') + '</td>' +
-          '<td class="r"><button class="link" type="button" data-allow="' + esc(p.id) + '">' + (b.allowance == null ? 'Set' : num(b.allowance)) + '</button>' + src + '</td>' +
+          '<td class="r">' + (hr ? '<button class="link" type="button" data-allow="' + esc(p.id) + '">' + (b.allowance == null ? 'Set' : num(b.allowance)) + '</button>' + src : (b.allowance == null ? '–' : num(b.allowance))) + '</td>' +
           '<td class="r">' + (b.taken || '–') + '</td><td class="r">' + (b.booked || '–') + '</td><td class="r">' + (b.asked ? '<span class="warn-text">' + b.asked + '</span>' : '–') + '</td>' +
           '<td class="r"><b' + (b.left != null && b.left < 0 ? ' class="neg"' : '') + '>' + (b.left == null ? '–' : b.left) + '</b></td>' +
           '<td class="r">' + (b.other || '–') + '</td><td class="r">' + (b.sick || '–') + '</td></tr>';
       }).join('') + '</tbody>';
     });
-    html += '</table></div>' + (missing ? '<p class="muted small">' + missing + ' ' + (missing === 1 ? 'person has' : 'people have') + ' no allowance for ' + y + '. Fill in missing allowances sets full-timers to the policy and part-timers from their days a week; anyone without days a week is skipped.</p>' : '');
+    html += '</table></div>' + (missing ? '<p class="muted small">' + missing + ' ' + (missing === 1 ? 'person has' : 'people have') + ' no allowance for ' + y + '. ' +
+      (admin ? 'Fill in missing allowances sets full-timers to the policy and part-timers from their days a week; anyone without days a week is skipped.' : 'HR sets allowances.') + '</p>' : '');
     view.querySelector('#h-body').innerHTML = html;
   }
 
   /* ---------- sickness ---------- */
   function paintSickness() {
     var y = year(), t = Y.today(), d = D(), shown = {};
-    Y.sections().filter(inFilter).forEach(function (x) { x.people.forEach(function (p) { shown[p.id] = 1; }); });
+    Y.mySections().filter(inFilter).forEach(function (x) { x.people.forEach(function (p) { shown[p.id] = 1; }); });
     var list = d.sickness.filter(function (k) { return (!s.filter || shown[k.employee_id]) && (!s.person || k.employee_id === s.person); })
       .sort(function (a, b) { return a.start_date < b.start_date ? 1 : -1; });
     var now = list.filter(function (k) { return !k.end_date || k.end_date >= t; });
@@ -269,8 +280,8 @@
       var p = Y.state().byId[k.employee_id], n = Y.sickDays([k], y), off = !k.end_date || k.end_date >= t;
       return '<li><div><b>' + (p ? Y.personLink(p) : 'Someone') + '</b> <span class="muted small">' + esc(p ? p.location || '' : '') + '</span><div>' + esc(Y.niceRange(k.start_date, k.end_date)) + ' <span class="muted">' + esc(Y.days1(n)) + '</span></div></div><span class="grow"></span>' +
         (off ? '<span class="chip warn">Off now</span>' : '') + (k.fit_note ? '<span class="chip">Fit note</span>' : n > 7 ? '<span class="chip bad">Fit note needed</span>' : '') +
-        (off ? '' : k.rtw_done ? '<span class="chip ok">Chat done</span>' : '<button class="btn small" type="button" data-rtw="' + esc(k.id) + '">Mark chat done</button>') +
-        '<button class="btn small ghost" type="button" data-open="sick:' + esc(k.id) + '">Change</button></li>';
+        (off ? '' : k.rtw_done ? '<span class="chip ok">Chat done</span>' : '<button class="btn small w" type="button" data-rtw="' + esc(k.id) + '">Mark chat done</button>') +
+        (k.employee_id === Y.state().me_id && Y.rank() < 3 ? '' : '<button class="btn small ghost w" type="button" data-open="sick:' + esc(k.id) + '">Change</button>') + '</li>';
     }).join('') + '</ul>' : '<div class="empty-note">No sickness recorded in ' + y + '.</div>';
     view.querySelector('#h-body').innerHTML = html;
   }

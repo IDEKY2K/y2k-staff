@@ -1,12 +1,13 @@
 /* My page. What each person sees about themselves: their details, holiday left, used and waiting,
  * sick days, and their next four weeks (shifts from published rotas; office staff see their usual days and
  * bank holidays). They ask for time off here, with the rules shown as they fill it in; the request waits
- * for a manager in Time off and above their rota, and a "no" comes back with the reason.
- * Until logins arrive (phase 4) Sameer previews it as anyone, and requests he sends are marked as previews. */
+ * for a manager in Time off and above their rota, and a "no" comes back with the reason. They change their
+ * own preferred name, pronouns, photo, contact details and emergency contact here too.
+ * For staff, the Time off tab is the time-off half of this page (renderTimeOff). */
 (function () {
   'use strict';
   var Y = window.Y2K, esc = Y.esc;
-  var s = { who: '', data: null };
+  var s = { who: '', data: null, mode: 'page' };
   var view;
   var addDays = Y.addDays, d0 = Y.d0, num = Y.num;
   function monday(str) { return addDays(str, -((Y.dow(str) + 6) % 7)); }
@@ -21,29 +22,24 @@
     return Object.keys(ids).slice(0, 80);
   }
 
-  function render(el) {
-    view = el;
-    var st = Y.state();
-    if (!s.who || !st.byId[s.who]) s.who = st.me_id && st.byId[st.me_id] ? st.me_id : '';
-    view.innerHTML =
-      '<div class="preview-bar"><span class="chip">Preview</span><label>Showing <select id="me-who" aria-label="Whose page">' +
-      '<option value="">Choose a person…</option>' + people().map(function (p) {
-        return '<option value="' + esc(p.id) + '"' + (p.id === s.who ? ' selected' : '') + '>' + esc(Y.name(p)) + '</option>';
-      }).join('') + '</select></label><span class="muted small">This is what they’ll see once logins are on.</span></div>' +
-      '<div id="me-body"></div>';
-    view.querySelector('#me-who').onchange = function (e) { s.who = e.target.value; load(); };
+  function render(el, _y, mode) {
+    view = el; s.mode = mode || 'page';
+    s.who = Y.state().me_id || '';
+    view.innerHTML = '<div id="me-body"></div>';
     view.querySelector('#me-body').onclick = onBody;
-    load();
+    load(function () { if (s.mode === 'page' && Y.hashQuery().edit && !Y.viewing()) editMine(); });
   }
+  function renderTimeOff(el) { render(el, Y, 'timeoff'); }
 
-  function load() {
+  function load(then) {
     var body = view.querySelector('#me-body');
-    if (!s.who) { body.innerHTML = '<div class="empty-note">Choose a person to see their page.</div>'; return; }
+    if (!s.who) { body.innerHTML = '<div class="empty-note">Your login isn’t linked to anyone in the directory, so there’s no page to show. Use View as… to see someone’s.</div>'; return; }
     body.innerHTML = '<div class="loading">Loading…</div>';
     var from = monday(Y.today()), want = s.who, p = Y.state().byId[s.who];
     Y.api('me_get', { employee_id: s.who, year: +Y.today().slice(0, 4), from: from, to: addDays(from, 27), peer_ids: peers(p) }).then(function (r) {
       if (want !== s.who) return;
       s.data = r; paint();
+      if (then) then();
     }).catch(function (e) { body.innerHTML = '<p class="err">' + esc(e.message) + '</p>'; });
   }
 
@@ -69,7 +65,8 @@
       tile('Sick', sick, sickTimes ? (sickTimes === 1 ? 'days, 1 time this year' : 'days, ' + sickTimes + ' times this year') : 'days this year') +
       '</div>';
 
-    html += '<section class="me-sect"><h2>My next four weeks</h2>' + weeks(p) + '</section>';
+    if (s.mode === 'page') html += '<section class="me-sect"><h2>My next four weeks</h2>' + weeks(p) + '</section>';
+    else html += teamOff(d);
 
     var mine = d.holidays.slice().sort(function (a, b) {
       var fa = a.end_date >= t ? 0 : 1, fb = b.end_date >= t ? 0 : 1;
@@ -92,10 +89,13 @@
         (x.fit_note ? '<span class="chip">Fit note</span>' : '') + '</li>';
     }).join('') + '</ul>' : '<p class="muted">None this year.</p>') + '</section>';
 
-    html += '<div class="me-two"><section class="me-sect"><h2>My details</h2><dl class="kv">' +
+    var ec = [e.emergency_contact_name, e.emergency_contact_relationship ? '(' + e.emergency_contact_relationship + ')' : '', e.emergency_contact_number].filter(Boolean).join(' ');
+    html += '<div class="me-two">' + (s.mode === 'page' ? '<section class="me-sect"><div class="sect-head"><h2>My details</h2>' +
+      (Y.viewing() ? '' : '<button class="btn small" type="button" data-x="edit">Change</button>') + '</div><dl class="kv">' +
       kvRow('Preferred name', e.preferred_name) + kvRow('Pronouns', e.pronouns) + kvRow('Role', e.job_title) + kvRow('Store', e.location) +
       kvRow('Manager', managers.join(', ')) + kvRow('Started', e.start_date ? Y.fmtDate(e.start_date) : '') + kvRow('Work email', e.work_email) +
-      '</dl><p class="muted small">Soon you’ll be able to update your preferred name, pronouns, photo, contact details and emergency contact here. Anything else, ask HR.</p></section>' +
+      kvRow('Personal mobile', e.personal_mobile) + kvRow('Personal email', e.personal_email) + kvRow('Emergency contact', ec) +
+      '</dl><p class="muted small">You can change your preferred name, pronouns, photo, contact details and emergency contact. Anything else, ask HR.</p></section>' : '') +
       '<section class="me-sect"><h2>How time off works</h2>' + rules(p) + '</section></div>';
 
     view.querySelector('#me-body').innerHTML = html;
@@ -167,7 +167,23 @@
     return html;
   }
 
+  // Who else on their rotas is off in the next eight weeks (holidays by name; other leave just as "off").
+  function teamOff(d) {
+    var st = Y.state(), t = Y.today();
+    var list = (d.team_off || []).filter(function (x) { return x.end_date >= t; });
+    if (!list.length) return '<section class="me-sect"><h2>Off in your team</h2><p class="muted">Nobody else is off in the next eight weeks.</p></section>';
+    return '<section class="me-sect"><h2>Off in your team</h2><ul class="me-list">' + list.map(function (x) {
+      var p = st.byId[x.employee_id];
+      return '<li>' + Y.avatar(p) + '<div><b>' + esc(p ? Y.name(p) : 'Someone') + '</b> <span class="muted">' + esc(Y.niceRange(x.start_date, x.end_date)) + '</span></div><span class="grow"></span>' +
+        '<span class="chip">' + (x.holiday ? 'Holiday' : 'Off') + '</span></li>';
+    }).join('') + '</ul></section>';
+  }
+  function editMine() {
+    Y.api('get', { id: s.who }).then(function (r) { Y.form('mine', r, function () { load(); }); }).catch(function (x) { Y.toast(x.message); });
+  }
+
   function onBody(e) {
+    if (e.target.closest('[data-x="edit"]')) { editMine(); return; }
     var b = e.target.closest('[data-x="ask"]'); if (b) { askForm(); return; }
     var w = e.target.closest('[data-withdraw]');
     if (w) {
@@ -236,5 +252,5 @@
     });
   }
 
-  Y.tabs.me = { render: render };
+  Y.tabs.me = { render: render, renderTimeOff: renderTimeOff };
 })();
