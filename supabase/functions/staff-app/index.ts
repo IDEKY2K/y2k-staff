@@ -183,7 +183,7 @@ type Ctx = {
   group_ids: string[];                       // the rotas they look after
   pay: boolean;
   tokenHash: string;
-  _org?: Org; _scope?: Scope; _set?: Settings;
+  _org?: Org; _scope?: Scope; _set?: Settings; _modes?: Map<string, string>;
 };
 
 const displayName = (e: any) => String(e.preferred_name && e.full_name && !e.full_name.startsWith(e.preferred_name)
@@ -390,7 +390,7 @@ async function bootstrap(c: Ctx) {
     db.from("rota_groups").select(GROUP_COLS).eq("active", true).order("sort"),
     settings(c),
     db.from("staff_bank_holidays").select("date,name").gte("date", `${y - 1}-01-01`).lte("date", `${y + 2}-12-31`).order("date"),
-    db.from("staff_work_settings").select("employee_id,days_per_week,usual_days"),
+    db.from("staff_work_settings").select("employee_id,days_per_week,usual_days,hours"),
     c.employee_id ? db.from("staff_notifications").select("id", { count: "exact", head: true }).eq("employee_id", c.employee_id).is("read_at", null) : Promise.resolve({ count: 0, error: null }),
   ]);
   for (const r of [stores, groups, bh, work]) if (r.error) throw r.error;
@@ -416,7 +416,7 @@ async function getOne(c: Ctx, id: string) {
   const [one, hist, work] = await Promise.all([
     db.from("employees").select("*").eq("id", id).maybeSingle(),
     full ? db.from("employee_changes").select("changed_by,changed_at,action,fields").eq("employee_id", id).order("changed_at", { ascending: false }).limit(25) : Promise.resolve({ data: [] }),
-    team ? db.from("staff_work_settings").select("days_per_week,usual_days").eq("employee_id", id).maybeSingle() : Promise.resolve({ data: null }),
+    team ? db.from("staff_work_settings").select("days_per_week,usual_days,hours").eq("employee_id", id).maybeSingle() : Promise.resolve({ data: null }),
   ]);
   if (one.error) throw one.error;
   if (!one.data || (!full && one.data.active === false)) throw new Http(404, "That person isn't in the directory.");
@@ -624,6 +624,72 @@ async function onPublished<T extends { group_id: string | null; shift_date: stri
   const pubs = await pages(() => db.from("rota_group_periods").select("id,group_id,start_date,end_date").eq("status", "published").lte("start_date", to).gte("end_date", from).order("id"));
   return shifts.filter((x) => pubs.some((p: any) => p.group_id === x.group_id && p.start_date <= x.shift_date && p.end_date >= x.shift_date));
 }
+
+/* ---------- office teams: set hours ----------
+ * Shops build a rota each month and publish it. Every other team (rota_mode "days" or "none", from before) is an
+ * office team: each person has set hours a week (staff_work_settings.hours) and the rota only holds changes for a
+ * day (rota_changes: other hours, or off), saved straight away. Nothing to build or publish, so their days count
+ * for clocking in, Today, timesheets and payroll as soon as they're set. Someone whose hours aren't set yet has
+ * no planned days (the rota shows their usual days, marked as not set). */
+const isOffice = (g: any) => !!g && g.rota_mode !== "shifts";
+const CHANGE_COLS = "id,employee_id,day,group_id,start_time,end_time,break_minutes,note,updated_at,updated_by";
+async function groupModes(c: Ctx) {
+  if (c._modes) return c._modes;
+  const { data, error } = await db.from("rota_groups").select("id,rota_mode");
+  if (error) throw error;
+  return c._modes = new Map<string, string>((data || []).map((g: any) => [g.id, g.rota_mode]));
+}
+// Each office person once, on their first office team (in the rotas' order).
+async function officeHomes(c: Ctx, ids?: string[] | null) {
+  const o = await org(c), home = new Map<string, any>();
+  for (const g of o.groups) if (isOffice(g)) for (const id of o.members.get(g.id) || []) if (!home.has(id) && (!ids || ids.includes(id))) home.set(id, g);
+  return home;
+}
+// Office teams' days between two dates, shaped like rota_shifts rows (office: true; change: made on the rota).
+// shop: the shop shifts already found, as a day on a shop's rota replaces someone's set hours.
+async function officePlan(c: Ctx, from: string, to: string, ids?: string[] | null, shop: any[] = []) {
+  const home = await officeHomes(c, ids);
+  if (!home.size) return [];
+  const o = await org(c), people = [...home.keys()];
+  const [work, ch, bh] = await Promise.all([
+    db.from("staff_work_settings").select("employee_id,hours").in("employee_id", people),
+    pages(() => db.from("rota_changes").select(CHANGE_COLS).in("employee_id", people).gte("day", from).lte("day", to).order("id")),
+    db.from("staff_bank_holidays").select("date").gte("date", from).lte("date", to),
+  ]);
+  if (work.error) throw work.error;
+  if (bh.error) throw bh.error;
+  const weeks = new Map<string, any>((work.data || []).map((w: any) => [w.employee_id, w.hours]));
+  const bank = new Set<string>((bh.data || []).map((b: any) => b.date));
+  const placeId = new Map<string, string>();
+  for (const [sid, name] of o.storeName) placeId.set(name, sid);
+  const out: any[] = [];
+  for (const [id, g] of home) {
+    const changes = new Map<string, L.Change>(ch.filter((x: any) => x.employee_id === id).map((x: any) => [x.day, x]));
+    const busy = new Set<string>(shop.filter((x: any) => x.employee_id === id).map((x: any) => x.shift_date));
+    const e = o.byId.get(id), store_id = (e && e.location && placeId.get(e.location)) || g.store_id || null;
+    for (const d of L.officeDays(from, to, weeks.get(id) ?? null, changes, bank, busy)) out.push({
+      id: d.id, group_id: g.id, store_id, employee_id: id, shift_date: d.date, start_time: d.start, end_time: d.end,
+      break_minutes: d.brk, note: d.note, office: true, change: d.change,
+    });
+  }
+  return out;
+}
+// Everyone's planned days between two dates: shop rotas (published ones, unless drafts) and office teams'
+// set hours with their changes. ids: only these people.
+async function planned(c: Ctx, from: string, to: string, ids?: string[] | null, drafts = false) {
+  if (ids && !ids.length) return [];
+  const modes = await groupModes(c);
+  const rows = await pages(() => {
+    let q = db.from("rota_shifts").select(SHIFT_COLS).gte("shift_date", from).lte("shift_date", to);
+    if (ids) q = q.in("employee_id", ids);
+    return q.order("shift_date").order("id");
+  });
+  // an office team's old "days" rota (from before set hours) isn't used any more
+  const shopRows = rows.filter((x: any) => !(x.group_id && modes.has(x.group_id) && modes.get(x.group_id) !== "shifts"));
+  const shop = drafts ? shopRows : await onPublished(shopRows);
+  return [...shop, ...await officePlan(c, from, to, ids, shop)];
+}
+
 function addDays(s: string, n: number) { const d = new Date(s + "T00:00:00Z"); d.setUTCDate(d.getUTCDate() + n); return isoDate(d); }
 function firstMondayOnOrAfter(s: string) { const d = new Date(s + "T00:00:00Z"); const k = (8 - d.getUTCDay()) % 7; d.setUTCDate(d.getUTCDate() + k); return isoDate(d); }
 function monthStart(month: string) { if (!/^\d{4}-\d{2}$/.test(month)) throw new Http(400, "Bad month."); return `${month}-01`; }
@@ -664,6 +730,7 @@ async function periodFor(group_id: string, month: string) {
 async function rotaGet(c: Ctx, body: any) {
   const g = await groupOf(String(body.group_id || ""));
   const access = await rotaAccess(c, g.id);
+  if (isOffice(g)) return officeRota(c, g, access, String(body.month || ""));
   const period = await periodFor(g.id, String(body.month || ""));
   if (access === "published" && period.status !== "published") {
     return { group: g, period, shifts: [], setup: null, holidays: [], sickness: [], requests: [], access, hidden: true };
@@ -689,9 +756,113 @@ async function rotaGet(c: Ctx, body: any) {
   return { group: g, period, shifts: shifts.data || [], setup: setup.data?.setup || null, ...off, requests, access };
 }
 
+// An office team's month: everyone's days (set hours with changes), their set hours, the team's hours and
+// time off. Always visible to the team: there's nothing to publish.
+async function officeRota(c: Ctx, g: any, access: string, month: string) {
+  const ms = monthStart(month), nms = monthStart(nextMonth(month));
+  const period = { id: null, group_id: g.id, start_date: firstMondayOnOrAfter(ms), end_date: addDays(firstMondayOnOrAfter(nms), -1), status: "set", published_at: null, published_by: null, saved_at: null };
+  const mem = (await org(c)).members.get(g.id) || [];
+  const set = await settings(c);
+  const [plan, work, ch, setup, off, requests] = await Promise.all([
+    planned(c, period.start_date, period.end_date, mem),
+    mem.length ? db.from("staff_work_settings").select("employee_id,usual_days,hours").in("employee_id", mem) : Promise.resolve({ data: [], error: null }),
+    mem.length ? pages(() => db.from("rota_changes").select(CHANGE_COLS).in("employee_id", mem).gte("day", period.start_date).lte("day", period.end_date).order("id")) : Promise.resolve([]),
+    db.from("rota_groups").select("setup").eq("id", g.id).single(),
+    timeOff(period.start_date, period.end_date),
+    access === "published" ? Promise.resolve([]) : pendingIn(period.start_date, period.end_date, c),
+  ]);
+  if ((work as any).error) throw (work as any).error;
+  const team_day = { ...L.TEAM_DAY, ...((setup.data && setup.data.setup && setup.data.setup.day) || {}) };
+  const out = { group: g, period, office: true, team_day, work: (work as any).data || [], access };
+  if (access === "published") {
+    // Staff see who's in and who's on holiday on their own team: no sickness, requests, notes or kinds of leave.
+    const ids = new Set(mem);
+    return {
+      ...out, shifts: plan.map((x: any) => ({ ...x, note: null })), changes: (ch as any[]).map((x: any) => ({ ...x, note: null })), sickness: [], requests: [],
+      holidays: off.holidays.filter((h: any) => ids.has(h.employee_id)).map((h: any) => ({ ...h, type: leaveOf(set, h.type).allowance ? "holiday" : "day_off" })),
+    };
+  }
+  return { ...out, shifts: plan, changes: ch, ...off, requests };
+}
+
+// Someone's set hours (office teams). null: back to not set; {}: no set hours. Their usual days follow.
+async function hoursSave(c: Ctx, body: any) {
+  const id = String(body.employee_id || "");
+  await personExists(id);
+  await mustManage(c, id);
+  let week: L.Week | null;
+  try { week = L.cleanWeek(body.hours); } catch { throw new Http(400, "Check the hours: each day needs a start, a later finish and a break that leaves some time to work."); }
+  const row: Record<string, unknown> = { employee_id: id, hours: week, updated_at: new Date().toISOString(), updated_by: c.actor };
+  if (week && Object.keys(week).length) row.usual_days = Object.keys(week).map(Number).sort();
+  const { error } = await db.from("staff_work_settings").upsert(row);
+  if (error) throw error;
+  await audit(c.actor, "set hours", "staff_work_settings", id, ["hours"]);
+  const { data } = await db.from("staff_work_settings").select("employee_id,days_per_week,usual_days,hours").eq("employee_id", id).maybeSingle();
+  return { work: data };
+}
+
+// Give everyone on an office team whose hours aren't set yet the team's hours, on their usual days.
+async function hoursFill(c: Ctx, body: any) {
+  const g = await groupOf(String(body.group_id || ""));
+  if (!isOffice(g)) throw new Http(400, "Shops don't have set hours.");
+  await mustEditRota(c, g.id);
+  const mem = (await org(c)).members.get(g.id) || [];
+  if (!mem.length) return { filled: 0 };
+  const [{ data: work, error }, { data: st }] = await Promise.all([
+    db.from("staff_work_settings").select("employee_id,usual_days,hours").in("employee_id", mem),
+    db.from("rota_groups").select("setup").eq("id", g.id).single(),
+  ]);
+  if (error) throw error;
+  const day = { ...L.TEAM_DAY, ...((st && st.setup && st.setup.day) || {}) };
+  const now = new Date().toISOString();
+  const rows = mem.filter((id) => { const w = (work || []).find((x: any) => x.employee_id === id); return !w || w.hours == null; }).map((id) => {
+    const w = (work || []).find((x: any) => x.employee_id === id), hours = L.teamWeek(day, w && w.usual_days);
+    return { employee_id: id, hours, usual_days: Object.keys(hours).map(Number).sort(), updated_at: now, updated_by: c.actor };
+  });
+  if (rows.length) {
+    const { error: e2 } = await db.from("staff_work_settings").upsert(rows);
+    if (e2) throw e2;
+    await audit(c.actor, "set hours from the team", "rota_groups", g.id, [`${rows.length} people`]);
+  }
+  return { filled: rows.length };
+}
+
+// Change one day on an office team's rota: other hours, off, or back to their set hours (clear).
+async function rotaChange(c: Ctx, body: any) {
+  const g = await groupOf(String(body.group_id || ""));
+  if (!isOffice(g)) throw new Http(400, "A shop's rota is changed in the Builder or Planner.");
+  await mustEditRota(c, g.id);
+  const id = String(body.employee_id || ""), day = String(body.day || "");
+  if (!UUID.test(id) || !DATE.test(day)) throw new Http(400, "Pick a day.");
+  if (!((await org(c)).members.get(g.id) || []).includes(id)) throw new Http(400, "They're not on this team.");
+  let what = "back to their usual hours";
+  if (body.clear) {
+    const { error } = await db.from("rota_changes").delete().eq("employee_id", id).eq("day", day);
+    if (error) throw error;
+  } else {
+    let start_time: string | null = null, end_time: string | null = null, break_minutes: number | null = null;
+    if (!body.off) {
+      start_time = time(body.start_time); end_time = time(body.end_time);
+      if (end_time <= start_time) throw new Http(400, "The day must finish after it starts.");
+      const b = body.break_minutes === "" || body.break_minutes == null ? 0 : Number(body.break_minutes);
+      if (!Number.isInteger(b) || b < 0 || b > 240) throw new Http(400, "Break must be 0 to 240 minutes.");
+      if (L.hm2min(end_time) - L.hm2min(start_time) - b <= 0) throw new Http(400, "That break is longer than the day.");
+      break_minutes = b;
+      what = `${start_time} to ${end_time}`;
+    } else what = "off";
+    const note = body.note ? String(body.note).trim().slice(0, 200) || null : null;
+    const { error } = await db.from("rota_changes").upsert({ employee_id: id, day, group_id: g.id, start_time, end_time, break_minutes, note, updated_at: new Date().toISOString(), updated_by: c.actor }, { onConflict: "employee_id,day" });
+    if (error) throw error;
+  }
+  await audit(c.actor, "rota day changed", "rota_changes", id, [day, what]);
+  if (id !== c.employee_id) await notify([id], { kind: "rota", title: `Your ${niceDay(day)}: ${what}`.slice(0, 120), body: `Changed on the ${g.name} rota.`, link: `rota?group=${g.id}&month=${day.slice(0, 7)}` });
+  return { ok: true };
+}
+
 // Save the whole period: replaces this rota's shifts between the dates (and the old dates if they moved).
 async function rotaSave(c: Ctx, body: any) {
   const g = await groupOf(String(body.group_id || ""));
+  if (isOffice(g)) throw new Http(400, "This team works set hours: change a day on its rota instead.");
   await mustEditRota(c, g.id);
   const start_date = String(body.start_date || ""), end_date = String(body.end_date || "");
   if (!DATE.test(start_date) || !DATE.test(end_date) || end_date < start_date) throw new Http(400, "Check the rota dates.");
@@ -854,7 +1025,7 @@ async function pendingIn(from: string | null, to: string | null, c: Ctx) {
     db.from("holiday_allowances").select("employee_id,year,days").in("employee_id", ids).in("year", years),
     pages(() => db.from("holiday_bookings").select(HOL_COLS).eq("status", "approved").in("employee_id", ids)
       .lte("start_date", `${Math.max(...years)}-12-31`).gte("end_date", `${Math.min(...years)}-01-01`).order("id")),
-    pages(() => db.from("rota_shifts").select("employee_id,shift_date").in("employee_id", ids).gte("shift_date", lo).lte("shift_date", hi).order("id")),
+    planned(c, lo, hi, ids, true),
     // everyone else off (or asking) on those dates, for the cover checks
     pages(() => db.from("holiday_bookings").select("id,employee_id,start_date,end_date,status,type,leave_key,requested_at")
       .in("status", ["approved", "requested"]).lte("start_date", hi).gte("end_date", lo).order("id")).then(kinds),
@@ -1037,22 +1208,24 @@ async function meGet(c: Ctx, body: any) {
   if (peersOff.error) throw peersOff.error;
   kinds(peersOff.data);
   const set = await settings(c);
-  const [hol, sick, al, shifts, pubs] = await Promise.all([
+  const [hol, sick, al, visible, pubs, offs] = await Promise.all([
     db.from("holiday_bookings").select(REQ_COLS).eq("employee_id", id).neq("status", "cancelled").lte("start_date", hi).gte("end_date", lo).order("start_date").limit(500),
     db.from("sickness_records").select(SICK_COLS).eq("employee_id", id).lte("start_date", hi).or(`end_date.is.null,end_date.gte.${lo}`).order("start_date").limit(500),
     db.from("holiday_allowances").select("days").eq("employee_id", id).eq("year", year).maybeSingle(),
-    db.from("rota_shifts").select(SHIFT_COLS).eq("employee_id", id).gte("shift_date", from).lte("shift_date", to).order("shift_date").limit(400),
+    planned(c, from, to, [id]),
     db.from("rota_group_periods").select("group_id,start_date,end_date").eq("status", "published").lte("start_date", to).gte("end_date", from).limit(500),
+    db.from("rota_changes").select("day").eq("employee_id", id).is("start_time", null).gte("day", from).lte("day", to).limit(100),
   ]);
-  for (const r of [hol, sick, al, shifts, pubs]) if (r.error) throw r.error;
+  for (const r of [hol, sick, al, pubs, offs]) if (r.error) throw r.error;
   const published = pubs.data || [];
-  const visible = (shifts.data || []).filter((x: any) => published.some((p: any) => p.group_id === x.group_id && p.start_date <= x.shift_date && p.end_date >= x.shift_date));
   const self = id === c.employee_id || c.rank >= RANK.hr;
   const [emp] = await signPhotos([self ? e : pick(e, TEAM_FULL.filter((k) => k !== "seniority" && k !== "skills"))]);
   const soon = addDays(t, 56);
   return {
     employee: emp, year, allowance: al.data && al.data.days != null ? Number(al.data.days) : null,
     holidays: kinds(hol.data), sickness: sick.data || [], shifts: visible, published,
+    // days an office team's rota marks them off (a changed day, not time off)
+    off_days: (offs.data || []).map((x: any) => x.day),
     peers_off: (peersOff.data || []).map((x: any) => ({ start_date: x.start_date, end_date: x.end_date, status: x.status, type: x.type })),
     team_off: (peersOff.data || []).filter((x: any) => x.status === "approved" && x.start_date <= soon)
       .map((x: any) => ({ employee_id: x.employee_id, start_date: x.start_date, end_date: x.end_date, holiday: leaveOf(set, x.type).allowance })),
@@ -1296,6 +1469,7 @@ async function groupSave(c: Ctx, body: any) {
   if (!name) throw new Http(400, "Give it a name.");
   const mode = String(body.rota_mode || "");
   if (!["shifts", "days", "none"].includes(mode)) throw new Http(400, "Choose what kind of rota it has.");
+  // "days" and "none" are both office teams now (set hours); the page sends "none" for a new one
   const { data: same } = await db.from("rota_groups").select("id").ilike("name", name.replace(/[%_\\]/g, (ch) => "\\" + ch)).eq("active", true);
   if ((same || []).some((x: any) => x.id !== id)) throw new Http(409, "There's already a rota with that name.");
   const now = new Date().toISOString();
@@ -1310,9 +1484,9 @@ async function groupSave(c: Ctx, body: any) {
     }
   }
   let day: { start: string; end: string; brk: number } | null = null;
-  if (body.day && mode === "days") {
+  if (body.day && mode !== "shifts") {
     const start = String(body.day.start || ""), end = String(body.day.end || ""), brk = Number(body.day.brk);
-    if (!HM.test(start) || !HM.test(end) || end <= start) throw new Http(400, "A day in needs a start and a later finish, like 09:00 to 17:30.");
+    if (!HM.test(start) || !HM.test(end) || end <= start) throw new Http(400, "The team's hours need a start and a later finish, like 09:00 to 17:30.");
     if (!Number.isInteger(brk) || brk < 0 || brk > 180) throw new Http(400, "The break is 0 to 180 minutes.");
     day = { start, end, brk };
   }
@@ -1390,7 +1564,7 @@ async function workSave(c: Ctx, body: any) {
   const { error } = await db.from("staff_work_settings").upsert({ employee_id, days_per_week: dpw, usual_days: usual, updated_at: new Date().toISOString(), updated_by: c.actor });
   if (error) throw error;
   await audit(c.actor, "work pattern", "staff_work_settings", employee_id, ["days_per_week", "usual_days"]);
-  const { data } = await db.from("staff_work_settings").select("employee_id,days_per_week,usual_days");
+  const { data } = await db.from("staff_work_settings").select("employee_id,days_per_week,usual_days,hours");
   return { work: data || [] };
 }
 
@@ -1586,18 +1760,19 @@ async function selfMay(c: Ctx, what: string) {
 async function calendarGet(c: Ctx, body: any) {
   const from = String(body.from || ""), to = String(body.to || "");
   if (!DATE.test(from) || !DATE.test(to) || to < from || (Date.parse(to) - Date.parse(from)) / 864e5 > 62) throw new Http(400, "Bad dates.");
-  const [shifts, periods, off, reqs, sc] = await Promise.all([
-    pages(() => db.from("rota_shifts").select("group_id,store_id,employee_id,shift_date,start_time,end_time,break_minutes,note").gte("shift_date", from).lte("shift_date", to).order("shift_date").order("id")),
+  const [shifts, periods, off, reqs, sc, modes] = await Promise.all([
+    planned(c, from, to, null, true),
     db.from("rota_group_periods").select(PERIOD_COLS).lte("start_date", to).gte("end_date", from).limit(500),
     timeOff(from, to),
     pages(() => db.from("holiday_bookings").select(REQ_COLS).eq("status", "requested").lte("start_date", to).gte("end_date", from).order("start_date").order("id")).then(kinds),
     scope(c),
+    groupModes(c),
   ]);
   if (periods.error) throw periods.error;
   const ppl = (x: any) => sc.all || sc.people.has(x.employee_id);
   return {
-    from, to, shifts: shifts.filter((x: any) => sc.all || sc.manage.has(x.group_id) || sc.people.has(x.employee_id)),
-    periods: (periods.data || []).filter((p: any) => sc.all || sc.manage.has(p.group_id) || sc.member.has(p.group_id)),
+    from, to, shifts: shifts.filter((x: any) => sc.all || sc.manage.has(x.group_id) || sc.people.has(x.employee_id) || (x.office && sc.member.has(x.group_id))),
+    periods: (periods.data || []).filter((p: any) => modes.get(p.group_id) === "shifts" && (sc.all || sc.manage.has(p.group_id) || sc.member.has(p.group_id))),
     holidays: off.holidays.filter(ppl), sickness: off.sickness.filter(ppl), requests: reqs.filter(ppl),
   };
 }
@@ -1610,7 +1785,8 @@ async function rotaBoard(c: Ctx, body: any) {
   const { data: periods, error } = await db.from("rota_group_periods").select(PERIOD_COLS)
     .gte("start_date", addDays(ms, -10)).lt("start_date", addDays(nms, -10)).order("start_date");
   if (error) throw error;
-  const list = (periods || []).filter((p: any) => sc.all || sc.manage.has(p.group_id) || sc.member.has(p.group_id));
+  const modes = await groupModes(c);
+  const list = (periods || []).filter((p: any) => modes.get(p.group_id) === "shifts" && (sc.all || sc.manage.has(p.group_id) || sc.member.has(p.group_id)));
   const counts: Record<string, number> = {};
   if (list.length) {
     const lo = list.reduce((m: string, p: any) => (p.start_date < m ? p.start_date : m), list[0].start_date);
@@ -1625,10 +1801,8 @@ async function personRota(c: Ctx, body: any) {
   const id = String(body.employee_id || ""), from = String(body.from || ""), to = String(body.to || "");
   if (!UUID.test(id) || !DATE.test(from) || !DATE.test(to)) throw new Http(400, "Bad request.");
   if (!(await canSee(c, id))) throw new Http(403, "That's someone else's rota.");
-  const { data, error } = await db.from("rota_shifts").select(SHIFT_COLS).eq("employee_id", id)
-    .gte("shift_date", from).lte("shift_date", to).order("shift_date").limit(400);
-  if (error) throw error;
-  return { shifts: data || [] };
+  if ((Date.parse(to) - Date.parse(from)) / 864e5 > 100) throw new Http(400, "Bad dates.");
+  return { shifts: await planned(c, from, to, [id], true) };
 }
 
 
@@ -1663,17 +1837,16 @@ const dayOut = (d: L.Day) => ({
 async function clockStatus(c: Ctx) {
   const id = mustSelf(c), ck = (await settings(c)).clock;
   const nowIso = new Date().toISOString(), today = L.london(nowIso).date, mon = L.mondayOf(today), sun = L.addDays(mon, 6);
-  const [sh, pubs, evs, emp, stores, hol, sick] = await Promise.all([
-    db.from("rota_shifts").select(SHIFT_COLS).eq("employee_id", id).gte("shift_date", mon).lte("shift_date", sun).order("shift_date").order("start_time"),
-    db.from("rota_group_periods").select("group_id,start_date,end_date").eq("status", "published").lte("start_date", sun).gte("end_date", mon),
+  const [sh, evs, emp, stores, hol, sick] = await Promise.all([
+    planned(c, mon, sun, [id]),
     db.from("clock_events").select(CLOCK_COLS).eq("employee_id", id).gte("device_at", new Date(Date.parse(mon + "T00:00:00Z") - 2 * 864e5).toISOString()).order("device_at").limit(500),
     db.from("employees").select("location").eq("id", id).maybeSingle(),
     db.from("staff_stores").select("id,name,lat,lng,radius_m,kind"),
     db.from("holiday_bookings").select("start_date,end_date,type,leave_key").eq("employee_id", id).eq("status", "approved").lte("start_date", sun).gte("end_date", mon),
     db.from("sickness_records").select("start_date,end_date").eq("employee_id", id).lte("start_date", sun).or(`end_date.is.null,end_date.gte.${mon}`),
   ]);
-  for (const r of [sh, pubs, evs, stores]) if (r.error) throw r.error;
-  const published = (sh.data || []).filter((s: any) => (pubs.data || []).some((p: any) => p.group_id === s.group_id && p.start_date <= s.shift_date && p.end_date >= s.shift_date));
+  for (const r of [evs, stores]) if (r.error) throw r.error;
+  const published = sh.slice().sort((a: any, b: any) => (a.shift_date + a.start_time).localeCompare(b.shift_date + b.start_time));
   const days = L.pairsByDay(evs.data || [], ck.missed_out_hours);
   const week: any[] = [], hols = kinds(hol.data);
   for (let d = mon; d <= sun; d = L.addDays(d, 1)) {
@@ -1726,12 +1899,12 @@ async function clock(c: Ctx, body: any) {
   const lat = num(body.lat), lng = num(body.lng), acc = num(body.accuracy);
   const located = lat != null && lng != null && Math.abs(lat) <= 90 && Math.abs(lng) <= 180;
   const date = L.london(atIso).date;
-  const [{ data: sh }, { data: emp }, { data: stores }] = await Promise.all([
-    db.from("rota_shifts").select("id,group_id,shift_date,store_id,start_time").eq("employee_id", id).eq("shift_date", date).order("start_time").limit(5),
+  const [sh, { data: emp }, { data: stores }] = await Promise.all([
+    planned(c, date, date, [id]),
     db.from("employees").select("location").eq("id", id).maybeSingle(),
     db.from("staff_stores").select("id,name,lat,lng,radius_m,kind"),
   ]);
-  const shift = (await onPublished<any>(sh || []))[0];
+  const shift: any = sh.sort((a: any, b: any) => String(a.start_time).localeCompare(String(b.start_time)))[0];
   const place = placeOf(stores || [], shift?.store_id, emp?.location);
   let distance: number | null = null, inside: boolean | null = null;
   if (located && place && place.lat != null && place.lng != null) {
@@ -1741,7 +1914,7 @@ async function clock(c: Ctx, body: any) {
   const note = String(body.note || "").trim().slice(0, 300) || null;
   const { data, error } = await db.from("clock_events").insert({
     employee_id: id, store_id: place?.id ?? null, kind, device_at: atIso, accuracy_m: located ? Math.min(100000, Math.round(acc ?? 0)) : null,
-    distance_m: distance, inside_fence: inside, offline, source: "phone", note, client_id, shift_id: shift?.id ?? null,
+    distance_m: distance, inside_fence: inside, offline, source: "phone", note, client_id, shift_id: shift && !shift.office ? shift.id : null,
   }).select(CLOCK_COLS).single();
   if (error) {
     if ((error as any).code === "23505" && client_id) return { event: null, status: await clockStatus(c) };
@@ -1768,7 +1941,7 @@ async function clockCheck(c: Ctx, body: any) {
 async function teamToday(c: Ctx) {
   const o = await org(c), sc = await scope(c), ck = (await settings(c)).clock;
   const nowIso = new Date().toISOString(), now = Date.parse(nowIso), today = L.london(nowIso).date, yday = L.addDays(today, -1);
-  const groups = o.groups.filter((g) => g.rota_mode !== "none" && (sc.all || sc.manage.has(g.id)));
+  const groups = o.groups.filter((g) => sc.all || sc.manage.has(g.id));
   const ids = new Set<string>();
   groups.forEach((g) => (o.members.get(g.id) || []).forEach((x) => ids.add(x)));
   // a manager who looks after people but no rotas: their team as one list
@@ -1776,7 +1949,7 @@ async function teamToday(c: Ctx) {
   extra.forEach((x) => ids.add(x));
   const list = [...ids];
   const [shifts, evs, hol, sick] = list.length ? await Promise.all([
-    pages(() => db.from("rota_shifts").select(SHIFT_COLS).in("employee_id", list).gte("shift_date", yday).lte("shift_date", today).order("id")).then(onPublished),
+    planned(c, yday, today, list),
     pages(() => db.from("clock_events").select(CLOCK_COLS).in("employee_id", list).gte("device_at", new Date(Date.parse(yday + "T00:00:00Z") - 864e5).toISOString()).order("device_at")),
     pages(() => db.from("holiday_bookings").select("employee_id,start_date,end_date,type,leave_key").in("employee_id", list).eq("status", "approved").lte("start_date", today).gte("end_date", yday).order("id")).then(kinds),
     pages(() => db.from("sickness_records").select("employee_id,start_date,end_date").in("employee_id", list).lte("start_date", today).or(`end_date.is.null,end_date.gte.${yday}`).order("id")),
@@ -1850,11 +2023,11 @@ function weekStartOf(v: unknown) {
 
 async function weekRows(c: Ctx, g: any, ws: string) {
   const we = L.addDays(ws, 6), o = await org(c), nowIso = new Date().toISOString(), ck = (await settings(c)).clock;
-  const { data: gsh } = await db.from("rota_shifts").select("employee_id,group_id,shift_date").eq("group_id", g.id).gte("shift_date", ws).lte("shift_date", we).limit(3000);
+  const { data: gsh } = isOffice(g) ? { data: [] } : await db.from("rota_shifts").select("employee_id,group_id,shift_date").eq("group_id", g.id).gte("shift_date", ws).lte("shift_date", we).limit(3000);
   const ids = [...new Set([...(o.members.get(g.id) || []), ...(await onPublished(gsh || [])).map((x: any) => x.employee_id)])];
   if (!ids.length) return [];
   const [shifts, evs, hol, sick, tsw] = await Promise.all([
-    pages(() => db.from("rota_shifts").select(SHIFT_COLS).in("employee_id", ids).gte("shift_date", ws).lte("shift_date", we).order("id")).then(onPublished),
+    planned(c, ws, we, ids),
     pages(() => db.from("clock_events").select(CLOCK_COLS).in("employee_id", ids)
       .gte("device_at", new Date(Date.parse(ws + "T00:00:00Z") - 864e5).toISOString()).lt("device_at", new Date(Date.parse(we + "T00:00:00Z") + 2 * 864e5).toISOString()).order("device_at")),
     pages(() => db.from("holiday_bookings").select("employee_id,start_date,end_date,type,leave_key").in("employee_id", ids).eq("status", "approved").lte("start_date", we).gte("end_date", ws).order("id")).then(kinds),
@@ -1975,7 +2148,7 @@ async function payrollGet(c: Ctx, body: any) {
   const set = await settings(c), ck = set.clock;
   const wsFirst = L.mondayOf(ms);
   const [shifts, evs, hol, sick, tsw, work] = await Promise.all([
-    pages(() => db.from("rota_shifts").select(SHIFT_COLS).gte("shift_date", ms).lte("shift_date", me).order("id")).then(onPublished),
+    planned(c, ms, me),
     pages(() => db.from("clock_events").select(CLOCK_COLS).eq("voided", false)
       .gte("device_at", new Date(Date.parse(ms + "T00:00:00Z") - 864e5).toISOString()).lt("device_at", new Date(Date.parse(me + "T00:00:00Z") + 2 * 864e5).toISOString()).order("device_at")),
     pages(() => db.from("holiday_bookings").select("employee_id,start_date,end_date,type,leave_key,days").eq("status", "approved").lte("start_date", me).gte("end_date", ms).order("id")).then(kinds),
@@ -2023,12 +2196,14 @@ async function payrollGet(c: Ctx, body: any) {
   // Which rotas have every week signed
   const weeks: string[] = [];
   for (let w = wsFirst; w <= me; w = L.addDays(w, 7)) weeks.push(w);
-  const ready = o.groups.filter((g) => g.rota_mode !== "none").map((g) => {
+  const ready = o.groups.map((g) => {
     const mem = new Set(o.members.get(g.id) || []);
     const waiting = weeks.filter((w) => rows.some((r) => (mem.has(r.employee_id) || r.group_id === g.id) && r.unsigned_weeks.includes(w)));
     return { id: g.id, name: g.name, weeks: weeks.filter((w) => L.addDays(w, 6) < today).length, waiting };
   });
-  return { month, from: ms, to: me, rows, ready, office: o.groups.filter((g) => g.rota_mode === "none").map((g) => g.name) };
+  // office teams where nobody has set hours yet: their hours only come from clocking in
+  const hasHours = new Set(shifts.filter((x: any) => x.office).map((x: any) => x.employee_id));
+  return { month, from: ms, to: me, rows, ready, office: o.groups.filter((g) => isOffice(g) && !(o.members.get(g.id) || []).some((id) => hasHours.has(id))).map((g) => g.name) };
 }
 
 /* ---------- notifications (in the app) ---------- */
@@ -2262,6 +2437,9 @@ const ACTIONS: Record<string, [number | "passcode", H]> = {
   sick_save: [M, sickSave],
   sick_delete: [M, sickDelete],
   rota_save: [M, rotaSave],
+  rota_change: [M, rotaChange],
+  hours_fill: [M, hoursFill],
+  hours_save: [M, hoursSave],
   setup_save: [M, (c, b) => setupSave(c, b)],
   rota_publish: [M, rotaPublish],
   team_today: [M, (c) => teamToday(c)],

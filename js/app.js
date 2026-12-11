@@ -462,7 +462,7 @@
       var list = r.shifts || [];
       var home = rotaGroupsFor(e)[0];
       var open = home ? '<a class="btn small" href="#rota?group=' + esc(home.id) + '&month=' + t.slice(0, 7) + '">Open ' + esc(home.name) + ' rota</a>' : '';
-      if (!list.length) { box.innerHTML = (home && home.rota_mode === 'none' ? esc(home.name) + ' has no shifts: it shows usual days and time off.' : 'No shifts in the last week or the next five.') + (open ? '<p>' + open + '</p>' : ''); return; }
+      if (!list.length) { box.innerHTML = (home && home.rota_mode !== 'shifts' ? (hoursOf(e.id) == null ? 'Their set hours aren’t in yet: set them on the ' + esc(home.name) + ' rota.' : esc(home.name) + ': nothing planned in the last week or the next five.') : 'No shifts in the last week or the next five.') + (open ? '<p>' + open + '</p>' : ''); return; }
       box.className = '';
       box.innerHTML = '<table class="grid prota"><tbody>' + list.map(function (sh) {
         var hrs = Math.max(0, (toMin(sh.end_time) - toMin(sh.start_time) - (sh.break_minutes || 0)) / 60);
@@ -1047,6 +1047,24 @@
     state.bh = {}; state.bankHolidays.forEach(function (b) { state.bh[b.date] = b.name; });
   }
 
+  /* ---------- set hours (office teams), in a few words: "Mo–Fr 8–4:30", "Hours not set", "No set hours" ---------- */
+  var WEEK_ORDER = [1, 2, 3, 4, 5, 6, 0];
+  function clock12(t) { var h = +t.slice(0, 2), m = t.slice(3, 5); h = h % 12 || 12; return h + (m === '00' ? '' : ':' + m); }
+  function hoursText(h) {
+    if (h == null) return { t: 'Hours not set', cls: 'warn' };
+    var days = WEEK_ORDER.filter(function (d) { return h[d]; });
+    if (!days.length) return { t: 'No set hours', cls: 'muted' };
+    var key = function (d) { return h[d].s + h[d].e; }, same = days.every(function (d) { return key(d) === key(days[0]); });
+    var names = days.map(function (d) { return DAY3[d].slice(0, 2); });
+    var run = days.length > 2 && days.every(function (d, i) { return !i || WEEK_ORDER.indexOf(d) === WEEK_ORDER.indexOf(days[i - 1]) + 1; });
+    var dl = run ? names[0] + '–' + names[names.length - 1] : names.join(' ');
+    return { t: dl + (same ? ' ' + clock12(h[days[0]].s) + '–' + clock12(h[days[0]].e) : ', times vary'), cls: '' };
+  }
+  // Their own set hours, or null when not set (state.work comes with bootstrap and changes with Set hours)
+  function hoursOf(id) { var w = state.work[id]; return w && w.hours !== undefined ? w.hours : null; }
+  // People on an office team (a team that isn't a shop rota)
+  function officeTeams(p) { return rotaGroupsFor(p).filter(function (g) { return g.rota_mode !== 'shifts'; }); }
+
   /* ---------- a month calendar for picking a run of days, linked both ways to two date boxes ----------
    * Tap a day to start, tap another to finish (tap again to start over); typing in either box moves the
    * calendar. Bank holidays, the shops' blackout and the person's non-working days are marked. */
@@ -1152,6 +1170,7 @@
     pad: pad, d0: d0, iso: isoUTC, addDays: addDays, today: today, dow: dow, weekdays: weekdays, daysBetween: daysBetween,
     niceDay: niceDay, niceRange: niceRange, days1: days1, num: num, ago: ago, MONTHS: MONTHS, MON: MON, DAY3: DAY3,
     dialog: dialog, requestHtml: requestHtml, onDecide: onDecide, historyHtml: historyHtml, rangePicker: rangePicker,
+    hoursText: hoursText, hoursOf: hoursOf, officeTeams: officeTeams,
     setStores: setStores, setSettings: function (st) { setSettings(st, null); emit('settings'); }, refresh: refresh,
     setGroups: function (g) { state.groups = g.filter(function (x) { return x.active !== false; }); emit('groups'); },
     setPolicy: function (p) { state.policy = p; },

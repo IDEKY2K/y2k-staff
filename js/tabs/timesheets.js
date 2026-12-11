@@ -13,7 +13,7 @@
   function monday(str) { return Y.addDays(str, -((Y.dow(str) + 6) % 7)); }
   function hrs(min) { return Math.round((min || 0) / 6) / 10; }
   function groups() {
-    var me = Y.me(), all = (Y.state().groups || []).filter(function (g) { return g.rota_mode !== 'none'; });
+    var me = Y.me(), all = Y.state().groups || [];
     return Y.rank() >= 2 ? all : all.filter(function (g) { return (me.manage || []).indexOf(g.id) >= 0; });
   }
   function person(id) { return Y.state().byId[id]; }

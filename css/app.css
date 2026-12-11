@@ -1150,3 +1150,28 @@ body.demo.looking .top { top: 89px; }
 .rp-sum { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; font-size: 13.5px; }
 .rp-sum-t { flex: 1 1 100%; }
 .rp-sum .rp-half { font-weight: 600; }
+
+/* Office teams: set hours by each name, and the days that are different */
+table.days.office .nm { min-width: 128px; }
+table.days .nm .hrs { display: block; font-size: 11px; font-weight: 500; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 150px; text-align: left; }
+table.days .nm button.hrs { border: 0; background: none; padding: 0; min-height: 0; height: auto; width: auto; cursor: pointer; text-decoration: underline dotted; text-underline-offset: 2px; }
+table.days .nm .hrs.warn { color: var(--warn); font-weight: 600; }
+table.days.office td.in span { background: var(--accent-soft); color: var(--accent); font-size: 11.5px; padding: 4px 6px; }
+table.days.office td.chg span { background: var(--accent); color: var(--accent-ink); }
+table.days.office td.chg.offday span { background: transparent; color: var(--accent); box-shadow: inset 0 0 0 1.5px var(--accent); }
+table.days.office td.shopday span { background: var(--sunk); color: var(--fg); }
+table.days td.usual.unset span { opacity: .6; border-style: dashed; box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--warn) 55%, transparent); color: var(--warn); }
+table.days.office td { min-width: 72px; }
+.hours-form .checks.days7 { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.hours-form .h-days { margin-top: 6px; }
+.hours-form .h-days th { width: 48px; color: var(--muted); font-size: 12px; }
+.hours-form .h-days td { padding: 3px 4px; }
+.hours-form .h-days input { min-height: 34px; padding: 5px 8px; }
+.hours-form .h-sum { margin: 6px 0 0; }
+.hours-form .h-set { display: grid; gap: 8px; padding: 2px 0 8px 28px; }
+fieldset.radios { border: 0; padding: 0; gap: 8px; }
+fieldset.radios legend { padding: 0; margin-bottom: 6px; }
+.me-days .day.in.chg { box-shadow: inset 0 0 0 2px var(--accent); }
+.me-days .day.in.chg .g { color: var(--accent); font-weight: 700; }
+.me-days .day.off.chg { opacity: 1; border: 1.5px solid var(--accent); color: var(--accent); font-weight: 600; }
+.me-days .day.off.chg .g { color: var(--accent); font-weight: 700; }

@@ -14,7 +14,7 @@ const PK: Record<string, string[]> = {
   staff_work_settings: ["employee_id"], holiday_allowances: ["employee_id", "year"], timesheet_weeks: ["employee_id", "week_start"],
 };
 const UNIQUE: Record<string, string[][]> = {
-  staff_accounts: [["employee_id"], ["email"], ["invite_hash"]], clock_events: [["client_id"]], staff_admin_lock: [["id"]],
+  staff_accounts: [["employee_id"], ["email"], ["invite_hash"]], clock_events: [["client_id"]], staff_admin_lock: [["id"]], rota_changes: [["employee_id", "day"]],
 };
 const DEFAULTS: Record<string, () => Row> = {
   staff_accounts: () => ({ level: "staff", group_ids: [], pay_access: false, status: "invited", created_at: now(), updated_at: now() }),
@@ -26,7 +26,7 @@ const DEFAULTS: Record<string, () => Row> = {
   employees: () => ({ active: true, created_at: now(), updated_at: now(), line_manager_ids: [], additional_locations: [] }),
   rota_groups: () => ({ member_ids: [], include_ids: [], exclude_ids: [], active: true, rota_mode: "shifts", sort: 0 }),
   rota_shifts: () => ({ created_at: now(), updated_at: now() }), rota_group_periods: () => ({ status: "draft", created_at: now() }),
-  holiday_bookings: () => ({}), sickness_records: () => ({ created_at: now(), fit_note: false, rtw_done: false }),
+  holiday_bookings: () => ({}), sickness_records: () => ({ created_at: now(), fit_note: false, rtw_done: false }), rota_changes: () => ({ updated_at: now() }),
 };
 const BIGINT = new Set(["staff_audit", "staff_login_attempts", "staff_account_attempts", "employee_changes"]);
 function now() { return new Date().toISOString(); }

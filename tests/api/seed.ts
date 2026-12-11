@@ -79,6 +79,26 @@ export async function seed() {
   group("Marketing", "team", "Cricklewood", "none", ["Mo"]);
   group("Founder team", "team", "Cricklewood", "none", ["Bea"]);
 
+  /* ---------- the stock team works set hours (an office team): no rota to build, just changes ---------- */
+  type Day = [string, string, number];
+  const wk = (days: number[], a: string, b: string, brk = 30) => Object.fromEntries(days.map((d) => [String(d), [a, b, brk] as Day]));
+  const SET: Record<string, Record<string, Day>> = {
+    Sameer: wk([1, 2, 3, 4, 5], "08:00", "16:30"), Rory: wk([1, 2, 3, 4, 5], "08:00", "16:30"), Jules: wk([1, 2, 3, 4, 5], "09:00", "17:30"),
+    Sam: { ...wk([1, 2, 3, 4], "09:00", "17:30"), "5": ["09:00", "13:00", 0] }, Dev: wk([1, 3, 5], "10:00", "16:00"),
+  };
+  for (const [who, days] of Object.entries(SET)) tables.staff_work_settings.push({
+    employee_id: P[who], days_per_week: null, usual_days: Object.keys(days).map(Number).sort(), updated_at: nowIso, updated_by: "Seed",
+    hours: Object.fromEntries(Object.entries(days).map(([d, [a, b, brk]]) => [d, { s: a, e: b, b: brk }])),
+  });
+  tables.staff_work_settings.push({ employee_id: P.Bea, days_per_week: null, usual_days: null, hours: {}, updated_at: nowIso, updated_by: "Seed" });   // no set hours
+  // next week: Sam in late on Wednesday, Rory swaps Friday for Saturday morning
+  const change = (who: string, day: string, a: string | null, b: string | null, note: string | null) => tables.rota_changes.push({
+    id: uid(), employee_id: P[who], day, group_id: null, start_time: a ? a + ":00" : null, end_time: b ? b + ":00" : null, break_minutes: a ? 30 : null, note, updated_at: nowIso, updated_by: "Rory Webb",
+  });
+  change("Sam", L.addDays(mon, 9), "10:00", "18:30", "Late delivery");
+  change("Rory", L.addDays(mon, 11), null, null, "Swapped for Saturday");
+  change("Rory", L.addDays(mon, 12), "09:00", "13:00", "Covering the Saturday drop");
+
   /* ---------- rotas: from the start of last month to next week ---------- */
   const shopOf: Record<string, string> = {};
   for (const [k, v] of Object.entries({ "Notting Hill": ["Cam", "Jo", "Dani", "Kit", "Ivy"], "Brick Lane Womens": ["Lou", "Mia", "Rae", "Nina"], "Brick Lane Mens": ["Theo", "Sol", "Gus"], Mssy: ["Remi", "Ash", "Bo"], Brighton: ["Eli", "Tara", "Pip"], Leeds: ["Fern", "Max"] })) v.forEach((x) => shopOf[x] = k);
@@ -99,7 +119,8 @@ export async function seed() {
       const lead = /Manager|Supervisor/.test(tables.employees.find((e) => e.id === P[who])!.job_title);
       shift(who, d, lead ? "09:45" : i % 2 ? "11:45" : "10:45", lead ? "18:15" : i % 2 ? "20:15" : "19:15");
     });
-    if (w >= 1 && w <= 5 && d !== today) ["Rory", "Jules", "Sam", "Dev", "Nat"].forEach((who, i) => { if (!(who === "Dev" && w % 2 === 0) && i >= 0) shift(who, d, "09:00", "17:30", "Stock team"); });
+    // the stock team's days, from their set hours (kept for clock-ins and signed weeks; not rota rows)
+    if (d !== today) ["Rory", "Jules", "Sam", "Dev"].forEach((who) => { const x = SET[who][String(w)]; if (x) shift(who, d, x[0], x[1], "Stock team"); });
   }
   // today: who's in, late, not in yet, later on
   const T = {
@@ -116,13 +137,14 @@ export async function seed() {
   todays.Bo = shift("Bo", today, T.later, T.endLater);
   todays.Ivy = shift("Ivy", today, T.inEarly, T.endEarly);      // on holiday: shows as off
   todays.Pip = shift("Pip", today, T.inEarly, T.endEarly);      // off sick
-  if (L.dow(today) >= 1 && L.dow(today) <= 5) ["Rory", "Jules", "Sam", "Dev", "Nat"].forEach((who) => { todays[who] = shift(who, today, "09:00", "17:30", "Stock team"); });
-  tables.rota_shifts.push(...shifts);
+  ["Rory", "Jules", "Sam", "Dev"].forEach((who) => { const x = SET[who][String(L.dow(today))]; if (x) todays[who] = shift(who, today, x[0], x[1], "Stock team"); });
+  tables.rota_shifts.push(...shifts.filter((x) => x.group_id !== G["Stock team"]));
   for (const g of Object.keys(G)) {
     const m0 = today.slice(0, 7);
     const first = (m: string) => { let d = m + "-01"; while (L.dow(d) !== 1) d = L.addDays(d, 1); return d; };
     const nm = (m: string) => { const [y, mo] = m.split("-").map(Number); return mo === 12 ? `${y + 1}-01` : `${y}-${String(mo + 1).padStart(2, "0")}`; };
     const pm = (m: string) => { const [y, mo] = m.split("-").map(Number); return mo === 1 ? `${y - 1}-12` : `${y}-${String(mo - 1).padStart(2, "0")}`; };
+    if (tables.rota_groups.find((x) => x.id === G[g])!.rota_mode !== "shifts") continue;   // office teams have nothing to publish
     for (const m of [pm(m0), m0]) tables.rota_group_periods.push({ id: uid(), group_id: G[g], start_date: first(m), end_date: L.addDays(first(nm(m)), -1), status: "published", published_at: nowIso, published_by: "Sameer", saved_at: nowIso, created_at: nowIso });
   }
 
@@ -159,7 +181,7 @@ export async function seed() {
   ev("Gus", "in", at(today, T.inEarly, 1), { distance_m: 1400, inside_fence: false, note: "Collecting stock from London Fields first" });
   ev("Dani", "in", at(today, T.late, 12));
   ev("Max", "in", at(today, T.late, 18), { accuracy_m: null, distance_m: null, inside_fence: null });
-  if (todays.Rory && nowMin > 9 * 60 + 10) ["Rory", "Jules", "Sam", "Dev"].forEach((who, i) => ev(who, "in", at(today, "09:00", -2 + i)));
+  ["Rory", "Jules", "Sam", "Dev"].forEach((who, i) => { const x = todays[who]; if (x && nowMin > L.hm2min(x.start_time.slice(0, 5)) + 10) ev(who, "in", at(today, x.start_time.slice(0, 5), -2 + i)); });
 
   /* ---------- time off, sickness, allowances ---------- */
   const hol = (who: string, a: string, b: string, days: number, status = "approved", extra: Record<string, unknown> = {}) => tables.holiday_bookings.push({

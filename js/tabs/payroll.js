@@ -60,7 +60,7 @@
         return '<li class="' + (g.waiting.length ? 'wait' : 'ok') + '"><b>' + esc(g.name) + '</b><span>' + (g.waiting.length
           ? g.waiting.map(function (w) { var n = names(w); return '<a href="#timesheets?group=' + esc(g.id) + '&week=' + w + '">Week of ' + esc(nice(w)) + '</a>' + (n.length ? ' · ' + esc(n.slice(0, 3).join(', ') + (n.length > 3 ? '…' : '')) : ''); }).join('<br>')
           : g.weeks ? (g.weeks === 1 ? 'The week is signed' : 'All ' + g.weeks + ' weeks signed') : 'Nothing yet') + '</span></li>';
-      }).join('') + (d.office.length ? '<li class="office"><b>Office teams</b><span>' + esc(d.office.join(', ')) + ': holiday and sickness only</span></li>' : '') + '</ul></section>' +
+      }).join('') + (d.office.length ? '<li class="office"><b>Office teams</b><span>' + esc(d.office.join(', ')) + ': nobody has set hours yet, so only clock-ins count</span></li>' : '') + '</ul></section>' +
       '<section class="card pr-dl"><h2>Download for payroll</h2><p class="muted small">Our own Excel template: a summary sheet, hours by week, and notes. No pay, rates or bank details in it.</p>' +
       '<button class="btn primary" type="button" data-x="xlsx">Download Excel</button>' + (waitingGroups.length ? '<p class="warn-text small">Some weeks aren’t signed yet: their hours come from the clock-ins and are marked in the file.</p>' : '') + '</section></div>';
     html += '<section class="card pr-table"><div class="card-head"><input type="search" id="pr-q" placeholder="Search name or team" value="' + esc(s.q) + '" aria-label="Search"><span class="grow"></span><span class="muted small" id="pr-count"></span></div><div id="pr-rows"></div></section>';
@@ -114,7 +114,7 @@
       var notes = [['Notes'], [], ['Worked hours', 'From the signed-off weekly timesheets. Weeks not signed yet use the clock-ins and are listed in “Weeks not signed”.'],
         ['Rota hours', 'Shifts on the rota, minus breaks.'], ['Holiday, unpaid and other leave', 'Approved time off, split by the weekdays that fall in the month.'],
         ['Sick days', 'Weekdays off sick in the month.'], ['Late days', 'Days they clocked in more than 5 minutes after their shift started.'],
-        ['Office teams', 'Teams without shifts (holiday and sickness only): ' + d.office.join(', ')], ['Made', new Date().toLocaleString('en-GB') + ' by ' + (Y.me().name || '')]];
+        ['Office teams', 'Teams where nobody has set hours yet (only clock-ins count): ' + d.office.join(', ')], ['Made', new Date().toLocaleString('en-GB') + ' by ' + (Y.me().name || '')]];
       var wb = X.utils.book_new();
       [['Summary', sum, [26, 12, 18, 16, 11, 12, 12, 10, 11, 14, 10, 28]], ['Hours by week', byWeek, null], ['Notes', notes, [22, 90]]].forEach(function (x) {
         var ws = X.utils.aoa_to_sheet(x[1]);

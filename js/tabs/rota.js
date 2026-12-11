@@ -1,7 +1,8 @@
 /* Rota tab. Every shop and every head-office team has a rota you can open:
- *  - shops: shift times, built in Sameer's Rota Builder or Rota Planner (in a frame, fed from here);
- *  - the stock team (and any team set to "days"): who's in each day, drawn here;
- *  - office teams (set to "holidays only"): their usual days, bank holidays and time off, to see who's off.
+ *  - shops: shift times, built each month in Sameer's Rota Builder or Rota Planner (in a frame, fed from here),
+ *    then published;
+ *  - office teams: everyone works set hours, so each week fills itself in; a day that's different is changed
+ *    on the rota (saved straight away), with bank holidays, time off and sickness on top.
  * Overviews (Everyone, All shops, Head office) show the whole company by week or month, with rota statuses
  * and deadlines (js/overview.js). A rota opens to read; Edit rota brings up the tools.
  * Who sees what: admin edits every rota; a manager edits the rotas they look after and sees the overviews for
@@ -17,6 +18,7 @@
 
   /* ---------- dates ---------- */
   var pad = Y.pad, d0 = Y.d0, addDays = Y.addDays;
+  var DAYFULL = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
   function days(a, b) { var out = []; for (var x = a; x <= b; x = addDays(x, 1)) out.push(x); return out; }
   function thisMonth() { return Y.today().slice(0, 7); }
   function shiftMonth(m, n) { var y = +m.slice(0, 4), mo = +m.slice(5, 7) - 1 + n; y += Math.floor(mo / 12); mo = ((mo % 12) + 12) % 12; return y + '-' + pad(mo + 1); }
@@ -38,8 +40,8 @@
   // Booking time off from the rota: managers and up, for anyone on it but themselves (the admin can).
   function canBook(pid) { return Y.rank() >= 1 && !Y.viewing() && !!s.data && s.data.access !== 'published' && (pid == null || pid !== Y.state().me_id || Y.rank() >= 3); }
   function group() { return groups().filter(function (g) { return g.id === s.groupId; })[0]; }
-  function daysMode() { var g = group(); return !!g && g.rota_mode === 'days'; }
-  function noneMode() { var g = group(); return !!g && g.rota_mode === 'none'; }
+  // Shops build a rota each month; every other team works set hours (rota_mode "days" or "none" from before).
+  function office() { var g = group(); return !!g && g.rota_mode !== 'shifts'; }
   function person(id) { return Y.state().byId[id]; }
   var shopRole = Y.shopRole;
   // The rota's rows: Y.membersOf (teams in their set order; shops' shop-floor staff, managers first,
@@ -125,7 +127,7 @@
     if (!s.month) s.month = thisMonth();
     s.mode = 'view';
     var opt = function (id, label, hint) { return '<option value="' + Y.esc(id) + '"' + (id === s.groupId ? ' selected' : '') + '>' + Y.esc(label) + (hint ? ' · ' + hint : '') + '</option>'; };
-    var hint = function (g) { return g.rota_mode === 'none' ? 'time off' : g.rota_mode === 'days' ? 'days' : ''; };
+    var hint = function (g) { return g.rota_mode !== 'shifts' ? 'set hours' : ''; };
     view.innerHTML =
       '<div class="bar rota-bar">' +
       '<select id="r-group" aria-label="Rota">' + (overviews() ? '<optgroup label="' + (Y.rank() >= 2 ? 'Whole company' : 'Your people') + '">' + OVERVIEWS.map(function (o) { return opt(o[0], o[1]); }).join('') + '</optgroup>' : '') +
@@ -195,7 +197,7 @@
       body.innerHTML = '<div class="empty-note">The ' + Y.esc(monthLabel(s.month)) + ' rota isn’t out yet. It shows here as soon as your manager publishes it.</div>';
       return;
     }
-    if (daysMode() || noneMode()) { dayStart(); return; }
+    if (office()) { officePaint(); return; }
     body.onclick = null;
     body.innerHTML = '<iframe class="builder" title="Rota" src="/rota/' + tool() + '.html"></iframe>';
     frame = body.querySelector('iframe');
@@ -216,8 +218,10 @@
     if (!d) { el.innerHTML = ''; return; }
     var p = d.period, when = '<span class="muted small">' + Y.esc(niceDate(p.start_date) + ' to ' + niceDate(p.end_date)) + '</span>';
     if (d.hidden) { el.innerHTML = '<span class="chip">Not out yet</span>' + when; return; }
-    if (noneMode()) {
-      el.innerHTML = '<span class="chip" title="This team has no shifts: the rota shows usual days and time off">Time off only</span>' + when + '<span class="grow"></span>' +
+    if (office()) {
+      var unset = canEdit() ? membersOf(group()).filter(function (m) { return hoursOf(m.id) == null; }).length : 0, td = d.team_day || {};
+      el.innerHTML = '<span class="chip ok" title="Everyone here works set hours: nothing to build or publish">Set hours</span>' + when + '<span class="grow"></span>' +
+        (unset ? '<button class="btn small" type="button" data-act="fill" title="Gives everyone whose hours aren’t set the team’s hours (' + Y.esc(span(td.start || '09:00', td.end || '17:30')) + ') on their usual days. You can change anyone after.">Use team hours for ' + unset + ' not set</button>' : '') +
         (canBook() ? '<button class="btn small" type="button" data-act="sick">Add sick day</button><button class="btn small primary" type="button" data-act="hol">Add time off</button>' : '');
       return;
     }
@@ -234,7 +238,7 @@
         html += '<button class="btn small primary" type="button" data-act="edit">Edit rota</button>';
       }
     } else {
-      if (!daysMode()) {
+      {
         var t = tool();
         html += '<div class="seg tool" role="group" aria-label="How to build it">' +
           '<button type="button" data-tool="builder" aria-pressed="' + (t === 'builder') + '" title="Builds the rota for you from the team and what each day needs">Builder</button>' +
@@ -256,8 +260,12 @@
     if (act === 'upload') pickFile();
     if (act === 'hol') { if (leave()) Y.form('holiday', {}, reloadAfter); }
     if (act === 'sick') Y.form('sick', {}, reloadAfter);
+    if (act === 'fill') {
+      b.disabled = true;
+      Y.api('hours_fill', { group_id: s.groupId }).then(function (r) { Y.toast(r.filled === 1 ? '1 person now has the team’s hours' : r.filled + ' people now have the team’s hours'); load(); })
+        .catch(function (x) { b.disabled = false; Y.toast(x.message); });
+    }
     if (act === 'save') {
-      if (daysMode()) { daySave(); return; }
       var W = frame && frame.contentWindow, T = W && (W.Y2KB || W.Y2KP);
       if (T && T.save && T.save()) { s.saving = true; tools(); }
     }
@@ -286,115 +294,136 @@
     d.requests = (d.requests || []).filter(function (r) { return r.id !== h.id; });
     if (ok) d.holidays = (d.holidays || []).concat([h]);
     reqPaint();
-    if (!ok) { if (daysMode() || noneMode()) dayPaint(); return; }
-    if (daysMode() || noneMode()) dayPaint();
+    if (!ok) { if (office()) officePaint(); return; }
+    if (office()) officePaint();
     else if (!s.dirty) mount();
     else Y.toast('Approved. Save the rota and it will show on it.');
   }
 
-  /* ---------- days rota (stock team) and time-off view (office teams) ----------
-   * Days: mark who's in each day. Each day in saves as the usual day (setup.day, default 9:00 to 5:30
-   * with a 30 minute unpaid break), so timesheets and payroll can count hours later.
-   * Time off only: each person's usual days (from their profile, Monday to Friday unless set) show as in,
-   * with bank holidays, time off and sickness on top. Tap a day to book time off. */
-  var dmap = {};
-  function usualDay() { var u = (s.data.setup && s.data.setup.day) || {}; return { start: u.start || '09:00', end: u.end || '17:30', brk: u.brk != null ? u.brk : 30 }; }
+  /* ---------- office teams: set hours, changes on the rota ----------
+   * Nothing to build or publish: each person's set hours show every week (from Set hours by their name), with
+   * bank holidays, time off and sickness on top. Tapping a day changes just that day (other hours, or off), saved
+   * straight away. Someone whose hours aren't set yet shows their usual days, faded, until they are. */
   function hm5(t) { return String(t).slice(0, 5); }
   function shortTime(t) { var h = +t.slice(0, 2), m = t.slice(3, 5); h = h % 12 || 12; return h + (m === '00' ? '' : ':' + m); }
-  function dayStart() {
-    dmap = {};
-    (s.data.shifts || []).forEach(function (sh) { dmap[sh.employee_id + '|' + sh.shift_date] = { start_time: hm5(sh.start_time), end_time: hm5(sh.end_time), break_minutes: sh.break_minutes, note: sh.note || null }; });
-    dayPaint();
-  }
-  function offLabel(o) { return o.kind === 'sick' ? 'Sick' : o.type && o.type !== 'holiday' ? Y.leave(o.type).label.split(' ')[0] : Y.leave('holiday').label; }
-  function dayPaint() {
-    var d = s.data, p = d.period, g = group(), mem = membersOf(g), none = noneMode(), edit = s.mode === 'edit' && !none, u = usualDay();
+  function mins(t) { var x = String(t).split(':'); return +x[0] * 60 + +x[1]; }
+  function span(a, b) { return shortTime(hm5(a)) + '–' + shortTime(hm5(b)); }
+  function workOf(id) { return (s.data.work || []).filter(function (w) { return w.employee_id === id; })[0] || {}; }
+  // null: not set yet; {}: no set hours; otherwise their week by weekday
+  function hoursOf(id) { var w = workOf(id); return w.hours === undefined ? null : w.hours; }
+  var hoursLine = Y.hoursText;
+  function officePaint() {
+    var d = s.data, p = d.period, g = group(), mem = membersOf(g), t = Y.today(), edit = canEdit();
     var off = {}; timeOff(mem).forEach(function (x) { days(x.start_date, x.end_date).forEach(function (dt) { var k = x.employee_id + '|' + dt; if (!off[k] || x.kind === 'sick') off[k] = x; }); });
     var asked = {}; (d.requests || []).forEach(function (r) { days(r.start_date, r.end_date).forEach(function (dt) { asked[r.employee_id + '|' + dt] = r; }); });
-    var usual = {}; mem.forEach(function (m) { usual[m.id] = Y.usualDays(person(m.id)) || []; });
-    var all = days(p.start_date, p.end_date), html = '', t = Y.today();
-    var paid = (mins(u.end) - mins(u.start) - u.brk) / 60;
-    html += '<p class="muted small daynote">' + (none
-      ? 'Usual days come from each profile (Monday to Friday unless set). Tap a day to book time off; time off and sick days come from the Time off tab.'
-      : (edit ? 'Tap a day to mark someone in or off. ' : '') + 'A day in counts as ' + shortTime(u.start) + ' to ' + shortTime(u.end) + ' (' + paid + ' paid hours). Time off and sick days come from the Time off tab.') + '</p>';
-    if (!mem.length) { view.querySelector('#rota-body').innerHTML = '<p class="muted">Nobody is on this rota yet. Add people in Admin, Teams and rotas.</p>'; return; }
+    var plan = {}; (d.shifts || []).forEach(function (sh) { (plan[sh.employee_id + '|' + sh.shift_date] = plan[sh.employee_id + '|' + sh.shift_date] || []).push(sh); });
+    var chg = {}; (d.changes || []).forEach(function (c) { chg[c.employee_id + '|' + c.day] = c; });
+    var all = days(p.start_date, p.end_date), html = '', td = d.team_day || { start: '09:00', end: '17:30', brk: 30 };
+    html += '<p class="muted small daynote">' + (edit
+      ? 'Everyone here works set hours, so there’s nothing to build or publish. Tap a day to change just that day: it saves straight away and they’ll see it. Set hours changes someone’s usual week. Time off and sick days come from the Time off tab.'
+      : 'Everyone here works set hours each week. A day that’s different from usual is marked.') + '</p>';
+    if (!mem.length) { view.querySelector('#rota-body').innerHTML = '<p class="muted">Nobody is on this team yet. Add people in Admin, Teams and rotas.</p>'; return; }
     for (var w = 0; w * 7 < all.length; w++) {
       var wk = all.slice(w * 7, w * 7 + 7);
-      html += '<div class="dweek"><h3 class="eyebrow">Week of ' + Y.esc(niceDate(wk[0])) + '</h3><div class="scroll"><table class="days' + (edit ? ' editing' : '') + (none ? ' tapadd' : '') + '"><thead><tr><th class="nm">Name</th>' +
+      html += '<div class="dweek"><h3 class="eyebrow">Week of ' + Y.esc(niceDate(wk[0])) + '</h3><div class="scroll"><table class="days office' + (edit ? ' editing' : '') + '"><thead><tr><th class="nm">Name</th>' +
         wk.map(function (dt) {
           var x = d0(dt), bh = Y.bankHoliday(dt);
           return '<th class="' + (x.getUTCDay() % 6 === 0 ? 'we' : '') + (dt === t ? ' now' : '') + (bh ? ' bh' : '') + '"' + (bh ? ' title="' + Y.esc(bh) + '"' : '') + '>' + DOW[x.getUTCDay()] + '<small>' + x.getUTCDate() + ' ' + MONTHS[x.getUTCMonth()].slice(0, 3) + '</small>' + (bh ? '<em>Bank hol</em>' : '') + '</th>';
-        }).join('') +
-        '<th class="tot">' + (none ? 'In' : 'Days') + '</th></tr></thead><tbody>';
+        }).join('') + '<th class="tot">Hours</th></tr></thead><tbody>';
       mem.forEach(function (m) {
-        var n = 0;
-        html += '<tr><td class="nm"><button class="link" type="button" data-person="' + Y.esc(m.id) + '">' + Y.esc(m.name) + '</button></td>' + wk.map(function (dt) {
-          var k = m.id + '|' + dt, sh = dmap[k], o = off[k], we = d0(dt).getUTCDay() % 6 === 0, bh = Y.bankHoliday(dt), cls = we ? 'we' : '', inner = '', ttl = '';
-          var isUsual = none && usual[m.id].indexOf(d0(dt).getUTCDay()) >= 0;
+        var h = hoursOf(m.id), line = hoursLine(h), usual = h == null ? (Y.usualDays(person(m.id)) || [1, 2, 3, 4, 5]) : null, total = 0;
+        html += '<tr><td class="nm"><button class="link" type="button" data-person="' + Y.esc(m.id) + '">' + Y.esc(m.name) + '</button>' +
+          (edit && (m.id !== Y.state().me_id || Y.rank() >= 3) ? '<button class="hrs ' + line.cls + '" type="button" data-hours="' + Y.esc(m.id) + '" title="Set hours">' + Y.esc(line.t) + '</button>' : '<small class="hrs ' + line.cls + '">' + Y.esc(line.t) + '</small>') + '</td>' + wk.map(function (dt) {
+          var k = m.id + '|' + dt, list = plan[k] || [], c = chg[k], o = off[k], dw = d0(dt).getUTCDay(), bh = Y.bankHoliday(dt);
+          var cls = dw % 6 === 0 ? 'we' : '', inner = '', ttl = '';
+          var usualDay = h ? !!h[dw] : usual ? usual.indexOf(dw) >= 0 : false;
           if (o) { cls += ' ' + (o.kind === 'sick' ? 'sick' : Y.leave(o.type).allowance ? 'holiday' : 'leave'); inner = offLabel(o); ttl = o.kind === 'sick' ? 'Sick' : Y.leave(o.type || 'holiday').label; }
-          else if (sh) {
-            n++; cls += ' in';
-            inner = sh.start_time === u.start && sh.end_time === u.end ? 'In' : shortTime(sh.start_time) + '–' + shortTime(sh.end_time);
-          } else if (isUsual && bh) { cls += ' bhday'; inner = 'Bank hol'; ttl = bh; }
-          else if (isUsual) { n++; cls += ' usual'; inner = 'In'; }
-          if (!o && asked[k]) { cls += ' asked'; if (!sh && !isUsual) inner = 'Asked'; else inner += '?'; ttl = 'Asked for time off'; }
+          else if (list.length) {
+            list.forEach(function (sh) { total += Math.max(0, mins(sh.end_time) - mins(sh.start_time) - (sh.break_minutes || 0)); });
+            cls += ' in' + (list.some(function (sh) { return sh.change; }) ? ' chg' : '') + (list.some(function (sh) { return !sh.office; }) ? ' shopday' : '');
+            inner = list.map(function (sh) { return span(sh.start_time, sh.end_time); }).join(', ');
+            ttl = list.some(function (sh) { return sh.change; }) ? 'Changed for this day' + (c && c.note ? ': ' + c.note : '') : list.some(function (sh) { return !sh.office; }) ? 'On a shop’s rota' : '';
+          } else if (c && !c.start_time) { cls += ' chg offday'; inner = 'Off'; ttl = 'Off this day' + (c.note ? ': ' + c.note : ''); }
+          else if (bh && usualDay) { cls += ' bhday'; inner = 'Bank hol'; ttl = bh; }
+          else if (h == null && usualDay) { cls += ' usual unset'; inner = 'In'; ttl = 'A usual day. Their hours aren’t set yet'; }
+          if (!o && asked[k]) { cls += ' asked'; inner = inner ? inner + '?' : 'Asked'; ttl = 'Asked for time off'; }
           var label = Y.esc(m.name + ' ' + niceDate(dt));
           var cell = inner ? '<span>' + inner + '</span>' : '';
-          if (edit && !o) cell = '<button type="button" data-k="' + Y.esc(k) + '" aria-label="' + label + '">' + cell + '</button>';
-          else if (none && canBook(m.id)) cell = '<button type="button" data-tap="' + Y.esc(k) + '"' + (o && o.kind !== 'sick' ? ' data-hol="' + Y.esc(o.id) + '"' : o ? ' data-sick="' + Y.esc(o.id) + '"' : '') + ' aria-label="' + label + '">' + cell + '</button>';
+          if (o && canBook(m.id)) cell = '<button type="button" data-tap="' + Y.esc(k) + '"' + (o.kind !== 'sick' ? ' data-hol="' + Y.esc(o.id) + '"' : ' data-sick="' + Y.esc(o.id) + '"') + ' aria-label="' + label + '">' + cell + '</button>';
+          else if (!o && edit) cell = '<button type="button" data-day="' + Y.esc(k) + '" aria-label="' + label + ', change this day">' + cell + '</button>';
           return '<td class="' + cls + '"' + (ttl ? ' title="' + Y.esc(ttl) + '"' : '') + '>' + cell + '</td>';
-        }).join('') + '<td class="tot">' + (n || '') + '</td></tr>';
+        }).join('') + '<td class="tot">' + (total ? Y.num(total / 60) + 'h' : '') + '</td></tr>';
       });
       html += '</tbody><tfoot><tr><td class="nm">In</td>' + wk.map(function (dt) {
-        var dw = d0(dt).getUTCDay(), bh = Y.bankHoliday(dt);
-        var c = mem.filter(function (m) { var k = m.id + '|' + dt; return !off[k] && (dmap[k] || (none && !bh && usual[m.id].indexOf(dw) >= 0)); }).length;
-        return '<td class="' + (dw % 6 === 0 ? 'we' : '') + '">' + (c || '–') + '</td>';
+        var dw = d0(dt).getUTCDay();
+        var n = mem.filter(function (m) {
+          var k = m.id + '|' + dt, h = hoursOf(m.id);
+          if (off[k]) return false;
+          if ((plan[k] || []).length) return true;
+          return h == null && !Y.bankHoliday(dt) && !(chg[k] && !chg[k].start_time) && (Y.usualDays(person(m.id)) || [1, 2, 3, 4, 5]).indexOf(dw) >= 0;
+        }).length;
+        return '<td class="' + (dw % 6 === 0 ? 'we' : '') + '">' + (n || '–') + '</td>';
       }).join('') + '<td></td></tr></tfoot></table></div></div>';
     }
-    if (!none && !d.shifts.length && !Object.keys(dmap).length) html = '<div class="empty-note">' + (edit ? 'Tap a day to mark someone in.' : 'Nothing on this rota yet. Press Edit rota to fill it in.') + '</div>' + html;
     var body = view.querySelector('#rota-body');
     body.innerHTML = html;
     body.onclick = function (e) {
+      var hb = e.target.closest('[data-hours]');
+      if (hb) { hoursFor(hb.getAttribute('data-hours')); return; }
       var tap = e.target.closest('[data-tap]');
       if (tap) {
         var hid = tap.getAttribute('data-hol'), sid = tap.getAttribute('data-sick');
-        if (hid) { var h = (s.data.holidays || []).filter(function (x) { return x.id === hid; })[0]; if (h) Y.form('holiday', h, reloadAfter); return; }
-        if (sid) { var k0 = (s.data.sickness || []).filter(function (x) { return x.id === sid; })[0]; if (k0) Y.form('sick', k0, reloadAfter); return; }
-        var kk = tap.getAttribute('data-tap').split('|'), ask = asked[tap.getAttribute('data-tap')];
-        if (ask) { Y.toast('That day is asked for: approve or decline it above'); return; }
-        Y.form('holiday', { employee_id: kk[0], start_date: kk[1], end_date: kk[1] }, reloadAfter);
+        if (hid) { var hh = (s.data.holidays || []).filter(function (x) { return x.id === hid; })[0]; if (hh) Y.form('holiday', hh, reloadAfter); return; }
+        if (sid) { var k0 = (s.data.sickness || []).filter(function (x) { return x.id === sid; })[0]; if (k0) Y.form('sick', k0, reloadAfter); }
         return;
       }
-      var c = e.target.closest('[data-k]'); if (!c || s.mode !== 'edit') return;
-      var k = c.getAttribute('data-k');
-      if (dmap[k]) delete dmap[k]; else dmap[k] = { start_time: u.start, end_time: u.end, break_minutes: u.brk, note: null };
-      s.dirty = true; tools(); dayPaint();
+      var c = e.target.closest('[data-day]'); if (!c || !canEdit()) return;
+      var kk = c.getAttribute('data-day').split('|');
+      if (asked[c.getAttribute('data-day')]) { Y.toast('Time off is asked for that day: approve or decline it above'); return; }
+      dayForm(kk[0], kk[1], plan[c.getAttribute('data-day')] || [], chg[c.getAttribute('data-day')]);
     };
   }
-  function mins(t) { var x = String(t).split(':'); return +x[0] * 60 + +x[1]; }
-  function dayShifts() {
-    var p = s.data.period, ids = {}; membersOf(group()).forEach(function (m) { ids[m.id] = 1; });
-    return Object.keys(dmap).map(function (k) {
-      var x = k.split('|'), sh = dmap[k];
-      return { employee_id: x[0], shift_date: x[1], start_time: sh.start_time, end_time: sh.end_time, break_minutes: sh.break_minutes, note: sh.note };
-    }).filter(function (sh) { return ids[sh.employee_id] && sh.shift_date >= p.start_date && sh.shift_date <= p.end_date; });
+  // Set hours for one person, then show the rota again.
+  function hoursFor(id) {
+    var g = group();
+    Y.form('hours', { employee_id: id, hours: hoursOf(id), usual: Y.usualDays(person(id)), team: g ? g.name : '', team_day: s.data.team_day }, function () { load(); });
   }
-  function daySave() {
-    var p = s.data.period;
-    s.saving = true; tools();
-    saveRota({ start_date: p.start_date, end_date: p.end_date, shifts: dayShifts() }).then(function (r) {
-      Y.toast(r.saved + ' days saved'); dayPaint();
-    }).catch(function (e) { s.dirty = true; tools(); Y.toast(e.message); });
+  // Change one day: their usual, different hours, or off. "Book time off instead" for holidays.
+  function dayForm(id, dt, list, c) {
+    var m = person(id), h = hoursOf(id), dw = d0(dt).getUTCDay(), set = h && h[dw], td = s.data.team_day || { start: '09:00', end: '17:30', brk: 30 };
+    var usualTxt = h == null ? 'their hours aren’t set yet' : set ? shortTime(set.s) + ' to ' + shortTime(set.e) + (set.b ? ' (' + set.b + ' min break)' : '') : 'off';
+    if (!c && Y.bankHoliday(dt) && set) usualTxt = 'off (bank holiday)';
+    var cur = c ? (c.start_time ? 'other' : 'off') : 'usual';
+    var a = c && c.start_time ? hm5(c.start_time) : set ? set.s : td.start, b = c && c.end_time ? hm5(c.end_time) : set ? set.e : td.end, brk = c && c.start_time ? (c.break_minutes || 0) : set ? set.b : td.brk;
+    var esc = Y.esc;
+    Y.dialog('<form method="dialog" class="formgrid"><h2>' + esc(m ? Y.first(m) : 'Day') + ' · ' + esc(Y.niceDay(dt)) + '</h2>' +
+      '<fieldset class="radios"><legend class="muted small">Usually ' + esc(usualTxt) + ' on ' + esc(DAYFULL[dw]) + 's</legend>' +
+      '<label class="check radio"><input type="radio" name="what" value="usual"' + (cur === 'usual' ? ' checked' : '') + '><span><b>As usual</b><small class="muted">' + esc(usualTxt.charAt(0).toUpperCase() + usualTxt.slice(1)) + '</small></span></label>' +
+      '<label class="check radio"><input type="radio" name="what" value="other"' + (cur === 'other' ? ' checked' : '') + '><span><b>Different hours</b><small class="muted">Just this day</small></span></label>' +
+      '<div class="three day-times"' + (cur === 'other' ? '' : ' hidden') + '><label>Starts<input type="time" name="a" value="' + esc(a) + '"></label><label>Finishes<input type="time" name="b" value="' + esc(b) + '"></label>' +
+      '<label>Break (mins)<input type="number" name="brk" min="0" max="240" step="5" value="' + esc(brk) + '"></label></div>' +
+      '<label class="check radio"><input type="radio" name="what" value="off"' + (cur === 'off' ? ' checked' : '') + '><span><b>Off</b><small class="muted">Not working that day. For holiday, use Book time off.</small></span></label></fieldset>' +
+      '<label><span>Note <small class="muted">(optional, managers only)</small></span><input name="note" maxlength="200" value="' + esc(c && c.note || '') + '"></label>' +
+      '<p class="err" role="alert"></p><div class="actions">' + (canBook(id) ? '<button class="btn ghost" type="button" data-x="hol">Book time off</button>' : '') + '<span class="grow"></span>' +
+      '<button class="btn" value="close" formnovalidate>Close</button><button class="btn primary" type="submit">Save</button></div></form>', function (dl) {
+      var f = dl.querySelector('form'), err = f.querySelector('.err');
+      f.addEventListener('change', function (e) { if (e.target.name === 'what') f.querySelector('.day-times').hidden = e.target.value !== 'other'; });
+      var hb = f.querySelector('[data-x="hol"]');
+      if (hb) hb.onclick = function () { dl.close(); Y.form('holiday', { employee_id: id, start_date: dt, end_date: dt }, reloadAfter); };
+      f.addEventListener('submit', function (e) {
+        if (e.submitter && e.submitter.value === 'close') return;
+        e.preventDefault(); err.textContent = '';
+        var what = f.what.value, body = { group_id: s.groupId, employee_id: id, day: dt, note: f.note.value };
+        if (what === 'usual') { if (!c) { dl.close(); return; } body.clear = true; }
+        else if (what === 'off') body.off = true;
+        else { body.start_time = f.a.value; body.end_time = f.b.value; body.break_minutes = f.brk.value === '' ? 0 : Number(f.brk.value); }
+        Array.prototype.forEach.call(f.querySelectorAll('button'), function (x) { x.disabled = true; });
+        Y.api('rota_change', body).then(function () { dl.close(); Y.toast(what === 'usual' ? 'Back to usual' : 'Changed'); load(); })
+          .catch(function (x) { Array.prototype.forEach.call(f.querySelectorAll('button'), function (z) { z.disabled = false; }); err.textContent = x.message; });
+      });
+    });
   }
-  // from an upload: replaces the days in the file's weeks
-  function dayImport(d) {
-    var p = s.data.period, end = addDays(d.start, d.weeks * 7 - 1);
-    p.start_date = d.start; p.end_date = end;
-    dmap = {};
-    d.shifts.forEach(function (sh) { dmap[sh.employee_id + '|' + sh.shift_date] = { start_time: sh.start_time, end_time: sh.end_time, break_minutes: sh.break_minutes != null ? sh.break_minutes : usualDay().brk, note: sh.note || null }; });
-    s.mode = 'edit'; s.dirty = true; tools(); dayPaint();
-    Y.toast(d.shifts.length + ' days loaded. Check them, then press Save');
-  }
+  function offLabel(o) { return o.kind === 'sick' ? 'Sick' : o.type && o.type !== 'holiday' ? Y.leave(o.type).label.split(' ')[0] : Y.leave('holiday').label; }
 
   /* ---------- upload (master rota / stock team rota layouts) ---------- */
 
@@ -669,7 +698,6 @@
         if (e.submitter && e.submitter.value === 'cancel') return;
         e.preventDefault();
         var pl = plan(); d.close();
-        if (daysMode()) { dayImport({ start: start, weeks: weeks, shifts: pl.shifts }); return; }
         var W = frame && frame.contentWindow, B = W && (W.Y2KB || W.Y2KP);
         if (B) B.importShifts({ start: start, weeks: weeks, shifts: pl.shifts, holidays: pl.holidays });
       });

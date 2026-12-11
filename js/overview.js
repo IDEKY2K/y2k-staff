@@ -1,6 +1,6 @@
 /* Company calendar, shown in the Rota tab as Everyone, All shops or Head office.
  * One row per person, grouped by shop and team, by week (shift times) or month (compact).
- * Shows shifts from every rota, office teams' usual days, bank holidays, time off by kind, sickness and
+ * Shows shifts from every shop rota, office teams' set hours (or usual days until they're set), bank holidays, time off by kind, sickness and
  * requests waiting; flags what needs a look (a shift on someone's holiday, someone on two rotas at once,
  * too many off at a shop, a weekend with no manager). Above it: who's in today, and next month's rota
  * deadlines (requests by the 10th, built by the 20th, published by the 25th) with each rota's status. */
@@ -99,13 +99,14 @@
     var groupById = {}; Y.state().groups.forEach(function (g) { groupById[g.id] = g; });
     var issues = [];
     var secs = all.map(function (sec) {
-      var g = sec.group, mode = g ? g.rota_mode : 'none';
+      var g = sec.group, mode = g ? (g.rota_mode === 'shifts' ? 'shifts' : 'office') : 'office';
       var period = g ? data.periods.filter(function (p) { return p.group_id === g.id && p.start_date <= r.to && p.end_date >= r.from; })[0] : null;
       var rows = sec.people.map(function (p) {
         var usual = Y.usualDays(p) || [];
         var cells = dates.map(function (d) {
           var k = p.id + '|' + d, sh = shifts[k] || [], of = off[k], ask = asked[k], bh = Y.bankHoliday(d), w = Y.dow(d);
-          var c = { d: d, shifts: sh, off: of, ask: ask, bh: bh, we: w % 6 === 0, usual: !sh.length && !of && (mode === 'none' || !g) && usual.indexOf(w) >= 0 && !Y.shopRole(p), flags: [] };
+          // office people whose set hours aren't in yet: their usual days, as before
+          var c = { d: d, shifts: sh, off: of, ask: ask, bh: bh, we: w % 6 === 0, usual: !sh.length && !of && mode === 'office' && Y.hoursOf(p.id) == null && usual.indexOf(w) >= 0 && !Y.shopRole(p), flags: [] };
           if (c.usual && bh) { c.usual = false; c.bhday = true; }
           if (of && sh.length) c.flags.push(of.kind === 'sick' ? 'On a rota while off sick' : 'On a rota on a day off');
           if (sh.length > 1) {
@@ -154,8 +155,8 @@
     b.secs.forEach(function (S) {
       if (!S.rows.length) return;
       var chip = '';
-      if (S.g && S.mode !== 'none') chip = !S.period ? '<span class="chip">No rota yet</span>' : S.period.status === 'published' ? '<span class="chip ok">Published</span>' : '<span class="chip warn">Draft</span>';
-      else if (S.g) chip = '<span class="chip">Time off only</span>';
+      if (S.g && S.mode === 'shifts') chip = !S.period ? '<span class="chip">No rota yet</span>' : S.period.status === 'published' ? '<span class="chip ok">Published</span>' : '<span class="chip warn">Draft</span>';
+      else if (S.g) chip = '<span class="chip">Set hours</span>';
       var nIssues = S.rows.reduce(function (n, r) { return n + r.cells.reduce(function (m, c) { return m + c.flags.length; }, 0); }, 0) + S.foot.reduce(function (n, f) { return n + f.flags.length; }, 0);
       html += '<tbody><tr class="sec"><th colspan="' + (b.dates.length + 1) + '"><span class="sec-in"><b>' + esc(S.sec.name) + '</b>' + chip +
         (nIssues ? '<span class="chip bad">' + nIssues + ' to check</span>' : '') +
@@ -190,7 +191,7 @@
       title = c.off.kind === 'sick' ? 'Sick' : Y.leave(ty).label;
       inner = c.off.kind === 'sick' ? (week ? 'Sick' : 'S') : week ? (ty === 'holiday' ? Y.leave(ty).label : Y.leave(ty).label.split(' ')[0]) : Y.leave(ty).short;
     } else if (c.shifts.length) {
-      cls += ' in';
+      cls += ' in' + (c.shifts.some(function (x) { return x.change; }) ? ' chg' : '');
       var sh = c.shifts[0];
       title = c.shifts.map(function (x) { return hm(x.start_time) + '–' + hm(x.end_time); }).join(', ');
       inner = week ? hm(sh.start_time) + '–' + hm(sh.end_time) + (c.shifts.length > 1 ? '<sup>+' + (c.shifts.length - 1) + '</sup>' : '') : String(+sh.start_time.slice(0, 2) % 12 || 12);
@@ -226,13 +227,13 @@
       var m = board.month, pol = st.policy, prev = shiftMonth(m, -1);
       var steps = [[prev + '-' + Y.pad(pol.deadline_day || 10), 'Time off requests in'], [prev + '-' + Y.pad(pol.rota_built_day || 20), 'Rotas built' + (pol.escalate_to ? ' and sent to the ' + pol.escalate_to : '')], [prev + '-' + Y.pad(pol.rota_publish_day || 25), 'Rotas published']];
       var mine = (st.me && st.me.manage) || [];
-      var rotas = st.groups.filter(function (g) { return g.rota_mode !== 'none' && (o.scope !== 'shops' || g.kind === 'shop') && (Y.rank() >= 2 || mine.indexOf(g.id) >= 0); });
+      var rotas = st.groups.filter(function (g) { return g.rota_mode === 'shifts' && (o.scope !== 'shops' || g.kind === 'shop') && (Y.rank() >= 2 || mine.indexOf(g.id) >= 0); });
       html += '<section class="card board"><div class="board-head"><h2>' + esc(Y.MONTHS[+m.slice(5, 7) - 1]) + ' rotas</h2><ol class="steps">' + steps.map(function (s) {
         var past = t > s[0], isToday = t === s[0];
         return '<li class="' + (past ? 'done' : isToday ? 'today' : '') + '"><b>' + esc(Y.niceDay(s[0])) + '</b><span>' + esc(s[1]) + '</span></li>';
       }).join('') + '</ol></div><div class="board-list">' + rotas.map(function (g) {
         var p = board.periods.filter(function (x) { return x.group_id === g.id; })[0], n = board.counts[g.id] || 0;
-        var chip = !p ? '<span class="chip' + (t > steps[1][0] ? ' bad' : '') + '">Not started</span>' : p.status === 'published' ? '<span class="chip ok">Published</span>' : '<span class="chip warn">Draft' + (n ? ', ' + n + (g.rota_mode === 'days' ? ' days' : ' shifts') : '') + '</span>';
+        var chip = !p ? '<span class="chip' + (t > steps[1][0] ? ' bad' : '') + '">Not started</span>' : p.status === 'published' ? '<span class="chip ok">Published</span>' : '<span class="chip warn">Draft' + (n ? ', ' + n + ' shifts' : '') + '</span>';
         if (p && p.status !== 'published' && t > steps[2][0]) chip += '<span class="chip bad">Late</span>';
         return '<button type="button" class="board-item" data-open="' + esc(g.id) + '" data-month="' + m + '"><b>' + esc(g.name) + '</b>' + chip + '</button>';
       }).join('') + '</div></section>';

@@ -132,46 +132,53 @@
   function ordinal(n) { return n + (n % 10 === 1 && n !== 11 ? 'st' : n % 10 === 2 && n !== 12 ? 'nd' : n % 10 === 3 && n !== 13 ? 'rd' : 'th'); }
 
   // Four weeks from this Monday. A day shows their shift, time off, sick, off, or "not out yet" when the
-  // rota for that day hasn't been published. Office teams have no shifts: their usual days show as in.
+  // shop's rota for that day hasn't been published. Office teams work set hours: those show every week, with
+  // a day that's different marked; until their hours are set, their usual days show as in.
   function weeks(p) {
     var d = s.data, t = Y.today(), start = monday(t);
     var mine = Y.rotaGroupsFor(p);
-    var rotas = mine.filter(function (g) { return g.rota_mode !== 'none'; });
-    var usual = mine.length && !rotas.length ? Y.usualDays(p) || [] : null;
+    var rotas = mine.filter(function (g) { return g.rota_mode === 'shifts'; }), office = mine.length > rotas.length;
+    var h = office ? Y.hoursOf(p.id) : null;
+    var usual = office && h == null ? Y.usualDays(p) || [1, 2, 3, 4, 5] : null;
     if (!mine.length) return '<p class="muted">You’re not on a rota yet. Your time off and sick days are below.</p>';
     var gids = {}; rotas.forEach(function (g) { gids[g.id] = g; });
     var byDay = {}; d.shifts.forEach(function (sh) { (byDay[sh.shift_date] = byDay[sh.shift_date] || []).push(sh); });
+    var offs = {}; (d.off_days || []).forEach(function (x) { offs[x] = 1; });
     var off = {};
-    d.holidays.forEach(function (h) {
-      if (h.status === 'cancelled' || h.status === 'declined') return;
-      for (var x = h.start_date; x <= h.end_date; x = addDays(x, 1)) if (!off[x] || h.status === 'approved') off[x] = h.status === 'approved' ? { k: 'hol', type: Y.typeOf(h) } : { k: 'asked' };
+    d.holidays.forEach(function (hh) {
+      if (hh.status === 'cancelled' || hh.status === 'declined') return;
+      for (var x = hh.start_date; x <= hh.end_date; x = addDays(x, 1)) if (!off[x] || hh.status === 'approved') off[x] = hh.status === 'approved' ? { k: 'hol', type: Y.typeOf(hh) } : { k: 'asked' };
     });
     d.sickness.forEach(function (k) { var end = k.end_date || t; for (var x = k.start_date; x <= end; x = addDays(x, 1)) off[x] = { k: 'sick' }; });
     function out(x) { return d.published.some(function (pp) { return gids[pp.group_id] && pp.start_date <= x && pp.end_date >= x; }); }
-    var html = '';
+    var html = office && h != null && !Object.keys(h).length ? '' : office && h == null ? '<p class="muted small">Your set hours aren’t in yet, so your usual days show as in.</p>' : '';
     for (var w = 0; w < 4; w++) {
       var wk = [], hrs = 0;
       for (var i = 0; i < 7; i++) wk.push(addDays(start, w * 7 + i));
       var cells = wk.map(function (x) {
-        var dt = d0(x), list = byDay[x] || [], o = off[x], bh = Y.bankHoliday(x), cls = 'day' + (x === t ? ' now' : '') + (x < t ? ' past' : ''), inner;
+        var dt = d0(x), dw = dt.getUTCDay(), list = byDay[x] || [], o = off[x], bh = Y.bankHoliday(x), cls = 'day' + (x === t ? ' now' : '') + (x < t ? ' past' : ''), inner;
         if (o && o.k === 'hol') { cls += Y.leave(o.type).allowance ? ' hol' : ' leave'; inner = Y.leave(o.type).label; }
         else if (o && o.k === 'sick') { cls += ' sick'; inner = 'Sick'; }
         else if (list.length) {
-          cls += ' in';
+          cls += ' in' + (list.some(function (sh) { return sh.change; }) ? ' chg' : '');
           inner = list.map(function (sh) {
             hrs += hours(sh);
             var g = Y.state().groups.filter(function (z) { return z.id === sh.group_id; })[0];
-            return '<span class="t">' + esc(shortTime(sh.start_time) + '–' + shortTime(sh.end_time)) + '</span>' + (g && rotas.length > 1 ? '<span class="g">' + esc(g.name) + '</span>' : '');
+            return '<span class="t">' + esc(shortTime(sh.start_time) + '–' + shortTime(sh.end_time)) + '</span>' +
+              (sh.change ? '<span class="g">Changed</span>' : g && mine.length > 1 ? '<span class="g">' + esc(g.name) + '</span>' : '');
           }).join('');
           if (o && o.k === 'asked') inner += '<span class="g">Time off asked</span>';
-        } else if (usual) {
-          if (bh && usual.indexOf(dt.getUTCDay()) >= 0) { cls += ' bh'; inner = 'Bank holiday'; }
-          else if (usual.indexOf(dt.getUTCDay()) >= 0) { cls += ' in usual'; inner = o && o.k === 'asked' ? 'In<span class="g">Time off asked</span>' : 'In'; }
+        } else if (offs[x]) { cls += ' off chg'; inner = 'Off<span class="g">Changed</span>'; }
+        else if (h && h[dw] && bh) { cls += ' bh'; inner = 'Bank holiday'; }
+        else if (h) { cls += ' off'; inner = o && o.k === 'asked' ? 'Asked' : 'Off'; }
+        else if (usual) {
+          if (bh && usual.indexOf(dw) >= 0) { cls += ' bh'; inner = 'Bank holiday'; }
+          else if (usual.indexOf(dw) >= 0) { cls += ' in usual'; inner = o && o.k === 'asked' ? 'In<span class="g">Time off asked</span>' : 'In'; }
           else { cls += ' off'; inner = 'Off'; }
         } else if (o && o.k === 'asked') { cls += ' asked'; inner = 'Asked'; }
         else if (out(x)) { cls += ' off'; inner = 'Off'; }
         else { cls += ' tbc'; inner = 'Not out yet'; }
-        return '<div class="' + cls + '"' + (bh ? ' title="' + esc(bh) + '"' : '') + '><span class="dn">' + Y.DAY3[dt.getUTCDay()] + ' <b>' + dt.getUTCDate() + '</b></span>' + inner + '</div>';
+        return '<div class="' + cls + '"' + (bh ? ' title="' + esc(bh) + '"' : '') + '><span class="dn">' + Y.DAY3[dw] + ' <b>' + dt.getUTCDate() + '</b></span>' + inner + '</div>';
       }).join('');
       html += '<div class="me-week"><div class="me-wk-head"><span class="eyebrow">Week of ' + esc(Y.niceDay(wk[0])) + '</span>' +
         (hrs ? '<span class="muted small">' + num(hrs) + ' hours</span>' : '') + '</div><div class="me-days">' + cells + '</div></div>';

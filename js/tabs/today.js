@@ -141,12 +141,13 @@
     })).then(function (all) { s.ts = [].concat.apply([], all).filter(Boolean); if (s.data) paintTeam(); }).catch(function () { s.ts = []; });
     // next month's rota for each
     var nm = nextMonth(today);
-    Promise.all(groups.map(function (g) { return Y.api('rota_get', { group_id: g.id, month: nm }).then(function (r) { return { g: g, period: r.period, n: (r.shifts || []).length }; }).catch(function () { return { g: g, period: null, n: 0 }; }); }))
+    // only shops build a rota each month; office teams work set hours
+    Promise.all(groups.filter(function (g) { return g.rota_mode === 'shifts'; }).map(function (g) { return Y.api('rota_get', { group_id: g.id, month: nm }).then(function (r) { return { g: g, period: r.period, n: (r.shifts || []).length }; }).catch(function () { return { g: g, period: null, n: 0 }; }); }))
       .then(function (rs) { s.rotas = rs; if (s.data) paintTeam(); });
   }
   function myGroups() {
     var ids = Y.me().manage || [];
-    return (Y.state().groups || []).filter(function (g) { return ids.indexOf(g.id) >= 0 && g.rota_mode !== 'none'; });
+    return (Y.state().groups || []).filter(function (g) { return ids.indexOf(g.id) >= 0; });
   }
   function nextMonth(d) { var y = +d.slice(0, 4), m = +d.slice(5, 7); return m === 12 ? (y + 1) + '-01' : y + '-' + Y.pad(m + 1); }
   function monday(str) { return Y.addDays(str, -((Y.dow(str) + 6) % 7)); }

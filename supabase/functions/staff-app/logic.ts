@@ -238,3 +238,49 @@ export function maskEmail(s: string) {
   const [a, b] = String(s).split("@");
   return (a.length <= 2 ? a[0] + "•" : a.slice(0, 2) + "•".repeat(Math.min(6, a.length - 2))) + "@" + (b || "");
 }
+
+/* ---------- office teams: set hours ----------
+ * Shops build a rota each month. Every other team is an office team: each person has set hours a week, by
+ * weekday (0 is Sunday), and a change on the rota replaces one day (other hours, or off). Bank holidays are
+ * off unless changed, and a day on a shop's rota replaces their set hours that day. */
+export type SetDay = { s: string; e: string; b: number };
+export type Week = Record<string, SetDay>;
+export const TEAM_DAY = { start: "09:00", end: "17:30", brk: 30 };   // a team's hours until an admin sets them
+const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
+// A week as sent from the page, checked. null: not set; {}: no set hours. Throws on anything else.
+export function cleanWeek(v: unknown): Week | null {
+  if (v == null) return null;
+  if (typeof v !== "object" || Array.isArray(v)) throw new Error("hours");
+  const out: Week = {};
+  for (const [k, x] of Object.entries(v as Record<string, any>)) {
+    if (!/^[0-6]$/.test(k) || !x || typeof x !== "object") throw new Error("hours");
+    const s = String(x.s || ""), e = String(x.e || ""), b = x.b == null || x.b === "" ? 0 : Number(x.b);
+    if (!HHMM.test(s) || !HHMM.test(e) || e <= s) throw new Error("hours");
+    if (!Number.isInteger(b) || b < 0 || b > 240 || hm2min(e) - hm2min(s) - b <= 0) throw new Error("hours");
+    out[k] = { s, e, b };
+  }
+  return out;
+}
+export type Change = { id?: string; day: string; start_time: string | null; end_time: string | null; break_minutes?: number | null; note?: string | null };
+export type OfficeDay = { date: string; start: string; end: string; brk: number; note: string | null; change: boolean; id: string | null };
+// One person's days in between two dates: a change wins; otherwise their set hours for that weekday.
+export function officeDays(from: string, to: string, week: Week | null, changes: Map<string, Change>, bank: Set<string>, busy: Set<string> = new Set()): OfficeDay[] {
+  const out: OfficeDay[] = [];
+  for (let d = from; d <= to; d = addDays(d, 1)) {
+    const ch = changes.get(d);
+    if (ch) {
+      if (ch.start_time && ch.end_time) out.push({ date: d, start: ch.start_time.slice(0, 5), end: ch.end_time.slice(0, 5), brk: Number(ch.break_minutes) || 0, note: ch.note || null, change: true, id: ch.id || null });
+      continue;
+    }
+    if (!week || bank.has(d) || busy.has(d)) continue;
+    const w = week[String(dow(d))];
+    if (w) out.push({ date: d, start: w.s, end: w.e, brk: Number(w.b) || 0, note: null, change: false, id: null });
+  }
+  return out;
+}
+// A team's hours on someone's usual days (Monday to Friday when they have none): "use the team's hours".
+export function teamWeek(day: { start: string; end: string; brk: number }, usual: number[] | null | undefined): Week {
+  const out: Week = {};
+  for (const d of usual && usual.length ? usual : [1, 2, 3, 4, 5]) out[String(d)] = { s: day.start, e: day.end, b: day.brk };
+  return out;
+}

@@ -453,5 +453,83 @@
     });
   }
 
-  Y.forms = { holiday: holiday, sick: sick, allowance: allowance, person: person, mine: mine };
+  /* ---------- set hours (office teams) ----------
+   * The week someone works: which days, and the times (the same every day, or different on some days).
+   * "No set hours" is for people who don't keep set hours: only their time off shows. Changes for one day
+   * are made on the rota, not here. o: { employee_id, hours (null: not set, {}: none), usual, team, team_day } */
+  var WK = [1, 2, 3, 4, 5, 6, 0];
+  function hours(o, done) {
+    var p = Y.state().byId[o.employee_id], h = o.hours, td = o.team_day || { start: '09:00', end: '17:30', brk: 30 };
+    var has = h && Object.keys(h).length, none = h && !has;
+    var days = has ? WK.filter(function (d) { return h[d]; }) : (o.usual && o.usual.length ? o.usual.slice() : [1, 2, 3, 4, 5]);
+    var first = has ? h[days[0]] : { s: td.start, e: td.end, b: td.brk };
+    var vary = has && days.some(function (d) { return h[d].s !== first.s || h[d].e !== first.e || h[d].b !== first.b; });
+    function per(d) { return has && h[d] ? h[d] : first; }
+    Y.dialog('<form method="dialog" class="formgrid hours-form"><h2>Set hours · ' + esc(p ? Y.name(p) : '') + '</h2>' +
+      '<p class="muted small">The week they usually work. ' + esc(o.team || 'Their team') + '’s rota shows it every week; a day that’s different is changed on the rota.</p>' +
+      '<fieldset class="radios"><label class="check radio"><input type="radio" name="kind" value="set"' + (none ? '' : ' checked') + '><span><b>These hours</b></span></label>' +
+      '<div class="h-set"' + (none ? ' hidden' : '') + '><div class="checks days7" role="group" aria-label="Days">' + WK.map(function (d) {
+        return '<label class="check"><input type="checkbox" name="d" value="' + d + '"' + (days.indexOf(d) >= 0 ? ' checked' : '') + '> ' + Y.DAY3[d] + '</label>';
+      }).join('') + '</div>' +
+      '<div class="three h-same"' + (vary ? ' hidden' : '') + '><label>Starts<input type="time" name="s" value="' + esc(first.s) + '"></label><label>Finishes<input type="time" name="e" value="' + esc(first.e) + '"></label>' +
+      '<label>Break (mins)<input type="number" name="b" min="0" max="240" step="5" value="' + esc(first.b) + '"></label></div>' +
+      '<label class="check"><input type="checkbox" name="vary"' + (vary ? ' checked' : '') + '> Different times on some days</label>' +
+      '<table class="grid h-days"' + (vary ? '' : ' hidden') + '><tbody>' + WK.map(function (d) {
+        var x = per(d);
+        return '<tr data-d="' + d + '"><th>' + Y.DAY3[d] + '</th><td><input type="time" name="s' + d + '" value="' + esc(x.s) + '" aria-label="' + Y.DAY3[d] + ' starts"></td>' +
+          '<td><input type="time" name="e' + d + '" value="' + esc(x.e) + '" aria-label="' + Y.DAY3[d] + ' finishes"></td>' +
+          '<td><input type="number" name="b' + d + '" min="0" max="240" step="5" value="' + esc(x.b) + '" aria-label="' + Y.DAY3[d] + ' break in minutes"></td></tr>';
+      }).join('') + '</tbody></table><p class="muted small h-sum"></p></div>' +
+      '<label class="check radio"><input type="radio" name="kind" value="none"' + (none ? ' checked' : '') + '><span><b>No set hours</b><small class="muted">Only their time off shows. For anyone who doesn’t keep set hours.</small></span></label></fieldset>' +
+      '<p class="err" role="alert"></p><div class="actions"><button class="btn ghost" type="button" data-x="team">Use the team’s hours</button><span class="grow"></span>' +
+      '<button class="btn" value="close" formnovalidate>Close</button><button class="btn primary" type="submit">Save</button></div></form>', function (dl) {
+      var f = dl.querySelector('form'), err = f.querySelector('.err');
+      function mins(t) { var x = String(t || '').split(':'); return +x[0] * 60 + +x[1]; }
+      function picked() { return Array.prototype.filter.call(f.querySelectorAll('input[name="d"]'), function (x) { return x.checked; }).map(function (x) { return +x.value; }); }
+      function week() {
+        var out = {};
+        picked().forEach(function (d) {
+          var v = f.vary.checked;
+          out[d] = { s: (v ? f['s' + d] : f.s).value, e: (v ? f['e' + d] : f.e).value, b: Number((v ? f['b' + d] : f.b).value || 0) };
+        });
+        return out;
+      }
+      function paint() {
+        var set = f.kind.value === 'set', ds = picked();
+        f.querySelector('.h-set').hidden = !set;
+        f.querySelector('.h-same').hidden = f.vary.checked;
+        f.querySelector('.h-days').hidden = !f.vary.checked;
+        Array.prototype.forEach.call(f.querySelectorAll('.h-days tr'), function (tr) { tr.hidden = ds.indexOf(+tr.getAttribute('data-d')) < 0; });
+        var w = week(), tot = 0, bad = false;
+        Object.keys(w).forEach(function (d) { var m = mins(w[d].e) - mins(w[d].s) - w[d].b; if (!(m > 0)) bad = true; tot += Math.max(0, m); });
+        f.querySelector('.h-sum').textContent = !ds.length ? 'Pick the days they work.' : bad ? 'Check the times: each day must finish after it starts, with time left after the break.'
+          : ds.length + (ds.length === 1 ? ' day, ' : ' days, ') + Y.num(tot / 60) + ' hours a week after breaks.';
+      }
+      f.addEventListener('input', paint); f.addEventListener('change', function (e) {
+        // turning on "different times" starts every day from the shared times
+        if (e.target.name === 'vary' && f.vary.checked) WK.forEach(function (d) { f['s' + d].value = f.s.value; f['e' + d].value = f.e.value; f['b' + d].value = f.b.value; });
+        paint();
+      });
+      f.querySelector('[data-x="team"]').onclick = function () {
+        var u = o.usual && o.usual.length ? o.usual : [1, 2, 3, 4, 5];
+        f.kind.value = 'set';
+        Array.prototype.forEach.call(f.querySelectorAll('input[name="d"]'), function (x) { x.checked = u.indexOf(+x.value) >= 0; });
+        f.vary.checked = false; f.s.value = td.start; f.e.value = td.end; f.b.value = td.brk;
+        paint();
+      };
+      paint();
+      f.addEventListener('submit', function (e) {
+        if (e.submitter && e.submitter.value === 'close') return;
+        e.preventDefault(); err.textContent = '';
+        var out = f.kind.value === 'none' ? {} : week();
+        if (f.kind.value === 'set' && !Object.keys(out).length) { err.textContent = 'Pick the days they work, or choose No set hours.'; return; }
+        busy(f, true);
+        Y.api('hours_save', { employee_id: o.employee_id, hours: out }).then(function (r) {
+          Y.setWorkOne(o.employee_id, r.work); dl.close(); Y.toast('Hours saved'); done(r.work);
+        }).catch(function (x) { busy(f, false); err.textContent = x.message; });
+      });
+    });
+  }
+
+  Y.forms = { holiday: holiday, sick: sick, allowance: allowance, person: person, mine: mine, hours: hours };
 })();

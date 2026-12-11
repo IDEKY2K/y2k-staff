@@ -200,7 +200,7 @@ const away = r.body.needs.find((n: any) => n.kind === "away");
 ok((await call("clock_check", { id: away.ev }, SA1)).status === 403, "staff can't mark their own clock-in fine");
 ok((await call("clock_check", { id: away.ev }, M1)).status === 200, "manager says it's fine");
 r = await call("team_today", {}, ADMIN);
-ok(r.body.groups.some((g: any) => g.id === G2) && !r.body.groups.some((g: any) => g.id === G4), "Today: every shop and the stock team, not office teams");
+ok(r.body.groups.some((g: any) => g.id === G2) && r.body.groups.some((g: any) => g.id === G4), "Today: every shop and every office team");
 // Shop Two's rota is still a draft: Jo can't see it, so the shift doesn't count yet
 ok(!r.body.needs.some((n: any) => n.employee_id === P.sa3) && r.body.groups.flatMap((g: any) => g.people || []).every((x: any) => !x || x.employee_id !== P.sa3 || !x.shift), "a shift on a draft rota doesn't make anyone late or missing");
 r = await call("payroll_get", { month }, ADMIN);
@@ -226,7 +226,7 @@ await call("ts_fix", { employee_id: P.sa1, date: today, kind: "in", time: "06:00
 ok(tables.timesheet_weeks.find((w) => w.employee_id === P.sa1)!.status === "open", "changing a signed week opens it again");
 ok((await call("payroll_get", { month }, M1)).status === 403, "managers can't open payroll");
 r = await call("payroll_get", { month }, HRT);
-ok(r.status === 200 && r.body.rows.some((x: any) => x.employee_id === P.sa1) && r.body.ready.length === 3, "HR opens payroll; three rotas to sign");
+ok(r.status === 200 && r.body.rows.some((x: any) => x.employee_id === P.sa1) && r.body.ready.length === 4, "HR opens payroll; four rotas to sign");
 ok(!JSON.stringify(r.body).match(/rate|salary|£/i), "no pay in payroll");
 
 /* ---------- 7. HR and access ---------- */
@@ -400,6 +400,65 @@ r = await call("bank_holidays", { refresh: true }, ADMIN);
 ok(r.status === 200 && !r.body.bank_holidays.some((b: any) => b.date === `${nextY}-04-02`), "a day the admin removed doesn't come back");
 ok((await call("bank_holidays", { refresh: true }, HRT)).status === 403, "only admins check GOV.UK");
 globalThis.fetch = realFetch;
+
+/* ---------- 8b. office teams: set hours, changes on the rota ---------- */
+{
+  const nextMon = L.addDays(mon, 7), wed = L.addDays(nextMon, 2), nm = nextMon.slice(0, 7);
+  const weekdays = { "1": { s: "08:00", e: "16:30", b: 30 }, "2": { s: "08:00", e: "16:30", b: 30 }, "3": { s: "08:00", e: "16:30", b: 30 }, "4": { s: "08:00", e: "16:30", b: 30 }, "5": { s: "08:00", e: "16:30", b: 30 } };
+  r = await call("rota_get", { group_id: G3, month: nm }, ADMIN);
+  ok(r.status === 200 && r.body.office === true && r.body.period.status === "set" && !r.body.shifts.length, "an office team's rota: nothing planned until hours are set");
+  ok((await call("hours_save", { employee_id: P.stockm, hours: { "1": { s: "17:00", e: "09:00", b: 0 } } }, ADMIN)).status === 400, "hours that end before they start are refused");
+  ok((await call("hours_save", { employee_id: P.stockm, hours: weekdays }, STM)).status === 403, "a manager can't set their own hours");
+  ok((await call("hours_save", { employee_id: P.stockm, hours: weekdays }, M1)).status === 403, "a shop manager can't set the stock team's hours");
+  ok((await call("hours_save", { employee_id: P.stockm, hours: weekdays }, SA3)).status === 403, "staff can't set hours");
+  r = await call("hours_save", { employee_id: P.stockm, hours: weekdays }, ADMIN);
+  ok(r.status === 200 && r.body.work.hours["1"].s === "08:00" && JSON.stringify(r.body.work.usual_days) === "[1,2,3,4,5]", "the admin sets Rory's hours; his usual days follow");
+  tables.staff_bank_holidays.push({ date: wed, name: "Made-up bank holiday", region: "england-and-wales" });
+  r = await call("rota_get", { group_id: G3, month: nm }, ADMIN);
+  const roryDays = r.body.shifts.filter((x: any) => x.employee_id === P.stockm && x.shift_date >= nextMon && x.shift_date <= L.addDays(nextMon, 6));
+  ok(roryDays.length === 4 && roryDays.every((x: any) => x.office && x.start_time === "08:00") && !roryDays.some((x: any) => x.shift_date === wed), "his week shows every weekday but the bank holiday");
+  ok((await call("rota_change", { group_id: G1, employee_id: P.sa1, day: nextMon, off: true }, ADMIN)).status === 400, "a shop's rota isn't changed this way");
+  ok((await call("rota_change", { group_id: G3, employee_id: P.sa1, day: nextMon, off: true }, ADMIN)).status === 400, "only people on the team");
+  ok((await call("rota_change", { group_id: G3, employee_id: P.stockm, day: nextMon, off: true }, SA3)).status === 403, "staff can't change a team's rota");
+  ok((await call("rota_change", { group_id: G3, employee_id: P.stock1, day: nextMon, start_time: "10:00", end_time: "09:00" }, STM)).status === 400, "a day that ends before it starts is refused");
+  const ST1 = await inviteAs("stock1", "jules@example.com", "staff");
+  ok((await call("rota_change", { group_id: G3, employee_id: P.stockm, day: nextMon, off: true, note: "Dentist" }, STM)).status === 200, "Rory takes Monday off on his own team's rota");
+  ok((await call("rota_change", { group_id: G3, employee_id: P.stock1, day: wed, start_time: "10:00", end_time: "14:00", break_minutes: 0 }, STM)).status === 200, "Jules (no set hours) comes in on the bank holiday");
+  r = await call("rota_get", { group_id: G3, month: nm }, STM);
+  ok(!r.body.shifts.some((x: any) => x.employee_id === P.stockm && x.shift_date === nextMon) && r.body.shifts.some((x: any) => x.employee_id === P.stock1 && x.shift_date === wed && x.change && x.start_time === "10:00"), "the changes show on the rota");
+  ok(r.body.changes.length === 2 && r.body.changes.some((x: any) => x.note === "Dentist"), "the rota lists the changes, with notes for managers");
+  ok(tables.staff_notifications.some((n) => n.employee_id === P.stock1 && /10:00 to 14:00/.test(n.title)), "Jules is told about the change");
+  r = await call("me_get", { employee_id: P.stockm, year: +nextMon.slice(0, 4), from: nextMon, to: L.addDays(nextMon, 6) }, ADMIN);
+  ok(r.status === 200 && r.body.off_days.length === 1 && r.body.off_days[0] === nextMon && !r.body.shifts.some((x: any) => x.shift_date === nextMon), "My page knows the changed day off");
+  r = await call("rota_get", { group_id: G3, month: nm }, ST1);
+  ok(r.status === 200 && r.body.access === "published" && r.body.changes.every((x: any) => x.note === null) && r.body.shifts.some((x: any) => x.employee_id === P.stockm), "staff see their team's days, without the notes");
+  ok((await call("rota_save", { group_id: G3, start_date: nextMon, end_date: L.addDays(nextMon, 6), shifts: [] }, ADMIN)).status === 400, "an office team has no rota to save");
+  ok((await call("rota_change", { group_id: G3, employee_id: P.stockm, day: nextMon, clear: true }, STM)).status === 200, "back to his usual hours");
+  r = await call("me_get", { employee_id: P.stockm, year: +nextMon.slice(0, 4), from: nextMon, to: L.addDays(nextMon, 6) }, ADMIN);
+  ok(r.status === 200 && r.body.shifts.filter((x: any) => x.office).length === 4, "My page shows his set hours");
+  // the admin (on the stock team) works today, all day: clocking in finds the day
+  const allDay = { [String(L.dow(today))]: { s: "00:00", e: "23:59", b: 0 } };
+  ok((await call("hours_save", { employee_id: P.admin, hours: allDay }, ADMIN)).status === 200, "the admin can set their own hours");
+  r = await call("clock_status", {}, ADMIN);
+  ok(r.status === 200 && r.body.shifts.length === 1 && r.body.place && r.body.place.name === "Head Office", "clock in knows today's set hours and where");
+  r = await call("team_today", {}, ADMIN);
+  ok(r.body.groups.find((g: any) => g.id === G3).people.some((x: any) => x.employee_id === P.admin && x.shift), "Today lists office people with hours");
+  r = await call("ts_get", { group_id: G3, week_start: mon }, ADMIN);
+  ok(r.status === 200 && r.body.rows.find((x: any) => x.employee_id === P.admin).rota_min > 0, "their timesheet counts the set hours");
+  r = await call("payroll_get", { month }, ADMIN);
+  ok(r.status === 200 && !r.body.office.includes("Stock team") && r.body.office.includes("Marketing"), "payroll knows which office teams have no hours yet");
+  r = await call("person_rota", { employee_id: P.stockm, from: nextMon, to: L.addDays(nextMon, 6) }, ADMIN);
+  ok(r.status === 200 && r.body.shifts.length === 4, "a profile's rota shows set hours");
+  r = await call("hours_fill", { group_id: G4 }, STM);
+  ok(r.status === 403, "a manager can't fill another team's hours");
+  r = await call("hours_fill", { group_id: G4 }, ADMIN);
+  ok(r.status === 200 && r.body.filled === 1 && tables.staff_work_settings.find((w) => w.employee_id === P.hr)!.hours["1"].s === "09:00", "a team's hours fill in everyone not set yet");
+  ok((await call("hours_fill", { group_id: G4 }, ADMIN)).body.filled === 0, "and nobody twice");
+  ok((await call("hours_save", { employee_id: P.hr, hours: {} }, ADMIN)).status === 200, "someone can have no set hours");
+  r = await call("rota_get", { group_id: G4, month: nm }, ADMIN);
+  ok(!r.body.shifts.length && r.body.work.find((w: any) => w.employee_id === P.hr).hours && !Object.keys(r.body.work.find((w: any) => w.employee_id === P.hr).hours).length, "no set hours: nothing planned");
+  ok((await call("hours_save", { employee_id: P.admin, hours: null }, ADMIN)).status === 200 && tables.staff_work_settings.find((w) => w.employee_id === P.admin)!.hours === null, "hours can go back to not set");
+}
 
 /* ---------- 9. signing out, and limits ---------- */
 ok((await call("lock", {}, SA3)).status === 200 && (await call("bootstrap", {}, SA3)).status === 401, "signing out ends the session");

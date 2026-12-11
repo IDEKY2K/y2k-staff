@@ -106,13 +106,13 @@ ok(/Restored/.test(await act(() => page.click(`[data-restore="${camden.id}"]`)))
 st = await state();
 ok(st.stores.some((x) => x.name === 'Camden Market') && st.groups.some((g) => g.name === 'Camden Market'), 'with its rota back');
 
-/* ---- teams: based at, and a day in ---- */
+/* ---- teams: based at, and the team's hours ---- */
 await sec('teams');
 await page.waitForSelector('.alist');
 ok(await page.$$eval('.card .alist:first-of-type li b', (bs) => bs.some((b) => b.textContent === 'Camden Market')), 'Teams and rotas lists the new shop');
 await page.click('.card ul.alist:last-of-type li:first-child [data-edit]');
-await page.check('dialog input[name="mode"][value="days"]');
-ok(!(await page.$eval('dialog .dayin', (e) => e.hidden)), 'choosing Days in shows the day’s hours');
+await page.check('dialog input[name="mode"][value="office"]');
+ok(!(await page.$eval('dialog .dayin', (e) => e.hidden)), 'choosing Set hours shows the team’s hours');
 const where = await page.$eval('dialog select[name="store_id"]', (s) => [...s.options].find((o) => o.textContent === 'London Fields').value);
 await page.selectOption('dialog select[name="store_id"]', where);
 await page.fill('dialog input[name="d_start"]', '08:30');
@@ -121,7 +121,7 @@ await page.fill('dialog input[name="d_brk"]', '45');
 await page.screenshot({ path: `${out}/3-team.png` });
 await act(() => page.click('dialog button[type="submit"]'));
 const teamLine = await page.$eval('.card ul.alist:last-of-type li:first-child', (li) => li.textContent);
-ok(/Based at London Fields/.test(teamLine) && /08:30 to 16:30/.test(teamLine), 'the team shows where it’s based and its day');
+ok(/Based at London Fields/.test(teamLine) && /08:30 to 16:30/.test(teamLine), 'the team shows where it’s based and its hours');
 
 /* ---- job titles ---- */
 await sec('roles');

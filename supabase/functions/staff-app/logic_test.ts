@@ -95,3 +95,31 @@ Deno.test("passwords", () => {
   eq(L.passwordProblem("blue-tram-42-river", "cy@example.com"), "");
   eq(L.maskEmail("cysales@example.com"), "cy•••••@example.com");
 });
+
+Deno.test("office set hours: changes win, bank holidays and shop days are off", () => {
+  const week = L.cleanWeek({ "1": { s: "08:00", e: "16:30", b: 30 }, "2": { s: "08:00", e: "16:30", b: 30 }, "5": { s: "09:00", e: "13:00", b: 0 } })!;
+  // Mon 14 Dec 2026 to Sun 20 Dec 2026
+  const ch = new Map<string, L.Change>([
+    ["2026-12-15", { day: "2026-12-15", start_time: null, end_time: null }],                                // off on a usual day
+    ["2026-12-16", { day: "2026-12-16", start_time: "10:00:00", end_time: "18:00:00", break_minutes: 60 }], // an extra day
+  ]);
+  const got = L.officeDays("2026-12-14", "2026-12-20", week, ch, new Set(["2026-12-18"]), new Set());
+  eq(got.map((d) => [d.date, d.start, d.end, d.brk, d.change]), [["2026-12-14", "08:00", "16:30", 30, false], ["2026-12-16", "10:00", "18:00", 60, true]]);
+  // a shop shift that day replaces the set hours; no week means only changes
+  eq(L.officeDays("2026-12-14", "2026-12-14", week, new Map(), new Set(), new Set(["2026-12-14"])).length, 0);
+  eq(L.officeDays("2026-12-14", "2026-12-20", null, ch, new Set(), new Set()).map((d) => d.date), ["2026-12-16"]);
+  eq(L.officeDays("2026-12-14", "2026-12-20", {}, new Map(), new Set(), new Set()).length, 0);
+});
+
+Deno.test("office set hours are checked", () => {
+  eq(L.cleanWeek(null), null);
+  eq(L.cleanWeek({}), {});
+  for (const bad of [[], "x", { "7": { s: "09:00", e: "17:00", b: 0 } }, { "1": { s: "9:00", e: "17:00", b: 0 } }, { "1": { s: "17:00", e: "09:00", b: 0 } },
+    { "1": { s: "09:00", e: "10:00", b: 60 } }, { "1": { s: "09:00", e: "17:00", b: 300 } }, { "1": null }]) {
+    let threw = false;
+    try { L.cleanWeek(bad); } catch { threw = true; }
+    if (!threw) throw new Error("should refuse " + JSON.stringify(bad));
+  }
+  eq(L.teamWeek(L.TEAM_DAY, null), { "1": { s: "09:00", e: "17:30", b: 30 }, "2": { s: "09:00", e: "17:30", b: 30 }, "3": { s: "09:00", e: "17:30", b: 30 }, "4": { s: "09:00", e: "17:30", b: 30 }, "5": { s: "09:00", e: "17:30", b: 30 } });
+  eq(Object.keys(L.teamWeek({ start: "10:00", end: "14:00", brk: 0 }, [2, 4])), ["2", "4"]);
+});

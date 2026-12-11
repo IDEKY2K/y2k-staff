@@ -6,7 +6,7 @@
  *  Holiday rules       the managers' manual rules the Time off checks use.
  *  Kinds of time off   names, short codes, paid or unpaid, and which come out of the allowance.
  *  Bank holidays       England and Wales, kept up to date from GOV.UK.
- *  Working patterns    days a week and usual days, for part-time allowances and office rotas.
+ *  Working patterns    days a week, usual days and office teams' set hours.
  *  Clock-in            when someone counts as late, missed clock-outs, the radius for new places.
  *  Profiles            skills, and what people can change about themselves.
  *  Logins and access   who can sign in, at what level, and which rotas each manager looks after.
@@ -19,7 +19,9 @@
   var ALL_SECS = [['shops', 'Shops and offices'], ['teams', 'Teams and rotas'], ['roles', 'Job titles'], ['rules', 'Holiday rules'], ['leave', 'Kinds of time off'],
     ['bank', 'Bank holidays'], ['work', 'Working patterns'], ['clock', 'Clock-in'], ['profile', 'Profiles'], ['access', 'Logins and access'], ['lock', 'Passcode'], ['next', 'Coming next']];
   var SECS = ALL_SECS;
-  var MODES = [['shifts', 'Shifts', 'Shift times, built in the Builder or Planner. For shops.'], ['days', 'Days in', 'Tap who’s in each day. For teams with set hours, like stock.'], ['none', 'Time off only', 'No shifts: shows usual days, bank holidays and time off, so you can see who’s off.']];
+  // Shops build a rota each month; office teams work set hours (saved as "none", or "days" from before).
+  var MODES = [['shifts', 'Shop rota', 'Shifts built each month in the Builder or Planner, then published. For shops.'], ['office', 'Set hours', 'Everyone works set hours each week, and a day that’s different is changed on the rota. For office teams.']];
+  function modeOf(g) { return g.rota_mode === 'shifts' ? 'shifts' : 'office'; }
   var WEEK = [1, 2, 3, 4, 5, 6, 0];
 
   function passcode() { return Y.me().via === 'passcode'; }
@@ -244,10 +246,10 @@
       return;
     }
     var row = function (g) {
-      var mem = Y.membersOf(g), mode = MODES.filter(function (m) { return m[0] === g.rota_mode; })[0];
+      var mem = Y.membersOf(g), mode = MODES.filter(function (m) { return m[0] === modeOf(g); })[0];
       var extra = g.kind === 'shop' ? [(g.include_ids || []).length ? (g.include_ids.length + ' added') : '', (g.exclude_ids || []).length ? (g.exclude_ids.length + ' left out') : '']
         : [g.store_id && Y.storeName(g.store_id) ? 'Based at ' + Y.storeName(g.store_id) : ''];
-      if (g.rota_mode === 'days' && g.day) extra.push('a day in is ' + g.day.start + ' to ' + g.day.end);
+      if (modeOf(g) === 'office') extra.push('team hours ' + (g.day ? g.day.start + ' to ' + g.day.end : '09:00 to 17:30'));
       extra = extra.filter(Boolean).join(', ');
       return '<li class="' + (g.active === false ? 'archived' : '') + '"><div><b>' + esc(g.name) + '</b> <span class="chip">' + esc(mode ? mode[1] : g.rota_mode) + '</span>' + (g.active === false ? ' <span class="chip">Archived</span>' : '') +
         '<div class="muted small">' + (g.active === false ? 'Not shown anywhere' : mem.length ? esc(mem.map(Y.first).join(', ')) : 'Nobody on it yet') + (extra ? ' · ' + esc(extra) : '') + '</div></div><span class="grow"></span>' +
@@ -255,7 +257,7 @@
     };
     var shopList = s.groups.filter(function (g) { return g.kind === 'shop'; });
     b.innerHTML = '<section class="card"><div class="card-head"><h2>Teams and rotas</h2><span class="grow"></span><button class="btn small primary" type="button" data-x="new">Add a team</button></div>' +
-      '<p class="muted">Every shop and team has a rota in the Rota tab. A shop’s rota lists its shop-floor staff by job title (see Job titles): add cover from elsewhere, or leave someone out, here. A new shop gets its rota when you add it in Shops and offices. A team lists the people you choose, in your order.</p>' +
+      '<p class="muted">Every shop and team has a rota in the Rota tab. A shop’s rota lists its shop-floor staff by job title (see Job titles): add cover from elsewhere, or leave someone out, here. A new shop gets its rota when you add it in Shops and offices. A head office team lists the people you choose, in your order, and works set hours: each person’s usual week fills in the rota, and a day that’s different is changed on the rota.</p>' +
       '<h3 class="eyebrow">Shops</h3>' + (shopList.length ? '<ul class="alist">' + shopList.map(row).join('') + '</ul>' : '<p class="muted">No shops yet. Add one in Shops and offices.</p>') +
       '<h3 class="eyebrow">Head office teams</h3><ul class="alist">' + s.groups.filter(function (g) { return g.kind === 'team'; }).map(row).join('') + '</ul></section>';
     b.onclick = function (e) {
@@ -277,12 +279,12 @@
         return '<option value="' + esc(x.id) + '"' + (g.store_id === x.id ? ' selected' : '') + '>' + esc(x.name) + (x.active === false ? ' (archived)' : '') + '</option>';
       }).join('') + '</select><small class="muted">Where their shifts are, for clock-in, when someone’s profile doesn’t say where they work.</small></label>') +
       '<fieldset><legend>Kind of rota</legend>' + MODES.map(function (m) {
-        return '<label class="check radio"><input type="radio" name="mode" value="' + m[0] + '"' + (g.rota_mode === m[0] ? ' checked' : '') + '><span><b>' + esc(m[1]) + '</b><small class="muted">' + esc(m[2]) + '</small></span></label>';
+        return '<label class="check radio"><input type="radio" name="mode" value="' + m[0] + '"' + (modeOf(g) === m[0] ? ' checked' : '') + '><span><b>' + esc(m[1]) + '</b><small class="muted">' + esc(m[2]) + '</small></span></label>';
       }).join('') + '</fieldset>' +
-      '<fieldset class="dayin"' + (g.rota_mode === 'days' ? '' : ' hidden') + '><legend>A day in</legend><div class="three">' +
+      '<fieldset class="dayin"' + (modeOf(g) === 'office' ? '' : ' hidden') + '><legend>Team hours</legend><div class="three">' +
       '<label>Starts<input type="time" name="d_start" value="' + esc(day.start) + '"></label><label>Finishes<input type="time" name="d_end" value="' + esc(day.end) + '"></label>' +
       '<label>Break (mins)<input type="number" name="d_brk" min="0" max="180" step="5" value="' + esc(day.brk) + '"></label></div>' +
-      '<small class="muted">The hours each day in counts for on timesheets. Days already marked keep their times.</small></fieldset>' +
+      '<small class="muted">A starting point for each person’s set hours (Set hours by their name on the rota, or Use team hours for everyone not set yet). Hours already set don’t change.</small></fieldset>' +
       (shop ? '<fieldset><legend>On this rota automatically</legend><p class="muted small">Untick anyone who shouldn’t be on this shop’s rota.</p><div class="checks col">' + autoList.map(function (p) {
         return '<label class="check"><input type="checkbox" name="auto" value="' + esc(p.id) + '"' + (exc.indexOf(p.id) < 0 ? ' checked' : '') + '> ' + esc(Y.name(p)) + ' <small class="muted">' + esc(p.job_title || '') + '</small></label>';
       }).join('') + '</div></fieldset><fieldset><legend>Also on this rota</legend><p class="muted small">Cover from another shop, or anyone else who works here.</p><ol class="plist" data-list="inc"></ol>' + picker('inc') + '</fieldset>'
@@ -303,7 +305,7 @@
         }).join('') : '<li class="muted">Nobody yet</li>';
       }
       draw('mem'); draw('inc');
-      f.addEventListener('change', function (e) { if (e.target.name === 'mode') f.querySelector('.dayin').hidden = e.target.value !== 'days'; });
+      f.addEventListener('change', function (e) { if (e.target.name === 'mode') f.querySelector('.dayin').hidden = e.target.value !== 'office'; });
       f.addEventListener('click', function (e) {
         var mv = e.target.closest('[data-mv]');
         if (mv) { var a = mv.getAttribute('data-mv').split(':'), arr = list(a[0]), i = +a[1], j = i + +a[2]; var tmp = arr[i]; arr[i] = arr[j]; arr[j] = tmp; draw(a[0]); return; }
@@ -332,7 +334,9 @@
       function save(extra) {
         err.textContent = '';
         var mode = (f.querySelector('input[name="mode"]:checked') || {}).value;
-        var payload = { id: g.id || null, name: f.elements.namedItem('name').value, rota_mode: mode };
+        // an office team keeps the name it had ("days" or "none"); a new one, or one that was a shop rota, is "none"
+        var stored = mode === 'office' ? (g.rota_mode && g.rota_mode !== 'shifts' ? g.rota_mode : 'none') : mode;
+        var payload = { id: g.id || null, name: f.elements.namedItem('name').value, rota_mode: stored };
         if (shop) {
           payload.exclude_ids = autoList.filter(function (p) { return !f.querySelector('input[name="auto"][value="' + p.id + '"]').checked; }).map(function (p) { return p.id; });
           payload.include_ids = inc;
@@ -341,7 +345,7 @@
           var where = f.elements.namedItem('store_id').value;
           if (where !== (g.store_id || '')) payload.store_id = where || null;
         }
-        if (mode === 'days') payload.day = { start: f.d_start.value, end: f.d_end.value, brk: Number(f.d_brk.value || 0) };
+        if (mode === 'office') payload.day = { start: f.d_start.value, end: f.d_end.value, brk: Number(f.d_brk.value || 0) };
         Object.assign(payload, extra || {});
         busyOn(f, true);
         Y.api('group_save', payload).then(function (r) {
@@ -519,22 +523,38 @@
   /* ---------- working patterns ---------- */
   function work() {
     var st = Y.state(), secs = Y.sections();
-    body().innerHTML = '<section class="card"><h2>Working patterns</h2><p class="muted">Days a week sets part-time holiday allowances (pro rata). Usual days show office staff as in on their team’s rota and work out how many days a holiday uses. Shop staff can leave usual days empty: their rota says when they work.</p>' +
-      '<div class="scroll"><table class="grid wp"><thead><tr><th>Name</th><th>Pattern</th><th>Days a week</th><th>Usual days</th><th></th></tr></thead>' + secs.map(function (sec) {
-        return '<tbody><tr class="sec"><th colspan="5">' + esc(sec.name) + '</th></tr>' + sec.people.map(function (p) {
-          var w = st.work[p.id] || {}, u = w.usual_days || [];
+    body().innerHTML = '<section class="card"><h2>Working patterns</h2><p class="muted">Days a week sets part-time holiday allowances (pro rata). Usual days work out how many days a holiday uses. ' +
+      'Office teams work set hours: the days and times they usually work, which fill in their team’s rota every week (a day that’s different is changed on the rota). ' +
+      'Shop staff can leave usual days empty: their shop’s rota says when they work.</p>' +
+      '<div class="scroll"><table class="grid wp"><thead><tr><th>Name</th><th>Pattern</th><th>Days a week</th><th>Usual days</th><th>Set hours</th><th></th></tr></thead>' + secs.map(function (sec) {
+        return '<tbody><tr class="sec"><th colspan="6">' + esc(sec.name) + '</th></tr>' + sec.people.map(function (p) {
+          var w = st.work[p.id] || {}, u = w.usual_days || [], office = Y.officeTeams(p).length > 0, h = Y.hoursOf(p.id), own = h && Object.keys(h).length;
+          var ht = Y.hoursText(h);
           return '<tr data-id="' + esc(p.id) + '"><td><button class="link" type="button" data-person="' + esc(p.id) + '">' + esc(Y.name(p)) + '</button></td><td class="muted">' + esc(p.working_pattern || '–') + '</td>' +
             '<td><input type="number" min="0.5" max="7" step="0.5" value="' + esc(w.days_per_week != null ? Y.num(w.days_per_week) : '') + '" placeholder="' + (p.working_pattern === 'Full-time' ? esc(st.policy.ft_days_per_week || 5) : '') + '" aria-label="Days a week"></td>' +
-            '<td><span class="daypick">' + WEEK.map(function (d) { return '<label><input type="checkbox" value="' + d + '"' + (u.indexOf(d) >= 0 ? ' checked' : '') + '><span>' + Y.DAY3[d].slice(0, 2) + '</span></label>'; }).join('') + '</span></td>' +
+            '<td>' + (own ? '<span class="muted small">From their set hours</span>' : '<span class="daypick">' + WEEK.map(function (d) { return '<label><input type="checkbox" value="' + d + '"' + (u.indexOf(d) >= 0 ? ' checked' : '') + '><span>' + Y.DAY3[d].slice(0, 2) + '</span></label>'; }).join('') + '</span>') + '</td>' +
+            '<td>' + (office ? '<button class="btn small ghost hrs-btn ' + ht.cls + '" type="button" data-hours>' + esc(ht.t) + '</button>' : '<span class="muted small">Shop rota</span>') + '</td>' +
             '<td><button class="btn small" type="button" data-save>Save</button></td></tr>';
         }).join('') + '</tbody>';
       }).join('') + '</table></div></section>';
     body().onclick = function (e) {
+      var hb = e.target.closest('[data-hours]');
+      if (hb) {
+        var pid = hb.closest('tr').getAttribute('data-id'), p = st.byId[pid];
+        // the team's hours are the starting point: from their first office team
+        (s.groups ? Promise.resolve() : Y.api('groups_all').then(function (r) { s.groups = r.groups; })).then(function () {
+          var g0 = Y.officeTeams(p)[0], full = g0 && (s.groups || []).filter(function (x) { return x.id === g0.id; })[0];
+          Y.form('hours', { employee_id: pid, hours: Y.hoursOf(pid), usual: (st.work[pid] || {}).usual_days, team: g0 ? g0.name : '', team_day: full && full.day }, function () { work(); });
+        }).catch(function (x) { Y.toast(x.message); });
+        return;
+      }
       var b = e.target.closest('[data-save]'); if (!b) return;
       var tr = b.closest('tr'), id = tr.getAttribute('data-id'), dpw = tr.querySelector('input[type=number]').value;
-      var ud = [].map.call(tr.querySelectorAll('.daypick input:checked'), function (x) { return +x.value; });
+      var boxes = tr.querySelectorAll('.daypick input'), ud = [].map.call(tr.querySelectorAll('.daypick input:checked'), function (x) { return +x.value; });
+      var payload = { employee_id: id, days_per_week: dpw === '' ? null : Number(dpw) };
+      payload.usual_days = boxes.length ? (ud.length ? ud : null) : ((st.work[id] || {}).usual_days || null);
       b.disabled = true;
-      Y.api('work_save', { employee_id: id, days_per_week: dpw === '' ? null : Number(dpw), usual_days: ud.length ? ud : null })
+      Y.api('work_save', payload)
         .then(function (r) { Y.setWork(r.work); b.disabled = false; Y.toast('Saved'); })
         .catch(function (x) { b.disabled = false; Y.toast(x.message); });
     };
