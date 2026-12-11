@@ -43,7 +43,8 @@ clock_events, timesheet_weeks. RLS on, no policies, no grants to anon/authentica
 - **My page**: details, holiday left/used/waiting, sick days, next four weeks from published rotas, request time off
   (any leave type), with the rules shown beside the form.
 - **People**: Cards (A to Z), Grid (sortable, pick columns, group by shop or team, edit in place) and Org chart
-  (from `line_manager_ids`, zoom and fit). Profile panel with edit form, managers, photo and change history.
+  (from `line_manager_ids`, zoom and fit; on phones an indented list with each team folding open, and the filters
+  fold behind one button). Profile panel with edit form, managers, photo and change history.
 - **Rota**: Everyone, All shops or Head office calendar (week with times, or month), who's in today, next month's
   rota deadlines and warnings. Every team is listed: shops are shift rotas, Stock team is a days grid,
   other teams are time-off only, so the office still shows who is off.

@@ -322,6 +322,7 @@ all.push(...await run('unlock', desk, '10b-holiday-add', async (p) => {
   await p.click('dialog [type=submit]'); await p.waitForTimeout(500);
 }));
 all.push(...await run('unlock', phone, '6-phone-people', toPeople));
+all.push(...await run('unlock', phone, '6b-phone-filters', async (p) => { await toPeople(p); await p.click('#pfbtn'); await p.waitForSelector('#ploc', { state: 'visible' }); await p.selectOption('#ploc', 'Notting Hill'); await p.waitForSelector('#pfcount:text("1")'); }));
 all.push(...await run('unlock', phone, '7-phone-profile', async (p) => { await toPeople(p); await p.click('text=Dani Okoro'); await p.waitForSelector('#p-rota table, #p-rota p'); }));
 all.push(...await run('unlock', phone, '8-phone-rota', (p) => toRota(p)));
 all.push(...await run('unlock', phone, '11-phone-holiday', toCalendar));
@@ -365,6 +366,9 @@ all.push(...await run('unlock', desk, '20b-grid-edit', async (p) => {
 }));
 all.push(...await run('unlock', desk, '21-org-chart', (p) => toView(p, 'org', '.org')));
 all.push(...await run('unlock', desk, '21b-org-expanded', async (p) => { await toView(p, 'org', '.org'); await p.click('[data-orgall="open"]'); await p.waitForTimeout(300); }));
+all.push(...await run('unlock', phone, '21c-phone-org', (p) => toView(p, 'org', '.org')));
+all.push(...await run('unlock', phone, '21e-phone-org-search', async (p) => { await toView(p, 'org', '.org'); await p.fill('#pq', 'Leeds'); await p.waitForSelector('.oc.hit'); await p.waitForTimeout(300); }));
+all.push(...await run('unlock', phone, '21d-phone-org-open', async (p) => { await toView(p, 'org', '.org'); await p.click('[data-orgall="open"]'); await p.waitForTimeout(300); }));
 all.push(...await run('unlock', desk, '22-profile-edit', async (p) => {
   await toPeople(p); await p.click('text=Cam Patel'); await p.waitForSelector('[data-p="edit"]'); await p.click('[data-p="edit"]'); await p.waitForSelector('.pform');
   await p.locator('.mgrs input').fill('Eli'); await p.waitForSelector('.mgr-list li[data-id]');

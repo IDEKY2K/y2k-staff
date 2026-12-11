@@ -2,6 +2,7 @@
  *  Cards      everyone A to Z (or by store), tap for their profile.
  *  Grid       a spreadsheet of everyone: pick columns, sort, and edit a cell in place.
  *  Org chart  who reports to whom, from each person's line managers (two managers draw as one joint box).
+ *             On phones the same chart shows as an indented list, each team folding open under its manager.
  * Edits go to the same records the current directory uses, and are logged in each person's history.
  * The browser remembers only which view, columns, grouping and zoom you last used. */
 (function () {
@@ -20,6 +21,10 @@
   function pref(k) { try { return localStorage.getItem('staff.people.' + k) || ''; } catch (e) { return ''; } }
   function setPref(k, v) { try { v ? localStorage.setItem('staff.people.' + k, v) : localStorage.removeItem('staff.people.' + k); } catch (e) { /* private mode */ } }
 
+  function filterCount() {
+    var n = (f.loc ? 1 : 0) + (f.fn ? 1 : 0) + (f.status !== 'current' ? 1 : 0), el = view && view.querySelector('#pfcount');
+    if (el) el.textContent = n ? String(n) : '';
+  }
   function statusOf(p) { return p.active === false ? 'leaver' : p.role_status === 'Hiring' ? 'vacant' : 'current'; }
   function row(p) { return (grid && grid[p.id]) ? Object.assign({}, grid[p.id], p) : p; }
   function locOrder() { return Y.state().stores.slice().sort(function (a, b) { return (a.kind === 'head_office' ? -1 : 0) - (b.kind === 'head_office' ? -1 : 0) || a.sort - b.sort; }).map(function (s) { return s.name; }); }
@@ -46,6 +51,7 @@
     view.innerHTML =
       '<div class="bar people-bar">' +
       '<input id="pq" type="search" placeholder="Search name, role, store or ID" aria-label="Search" value="' + esc(f.q) + '">' +
+      '<button type="button" class="btn small pf-btn" id="pfbtn" aria-expanded="false">Filters<span class="pf-n" id="pfcount"></span></button>' +
       '<select id="ploc" aria-label="Store"><option value="">All stores and offices</option>' + locOrder().map(function (l) { return '<option' + (l === f.loc ? ' selected' : '') + '>' + esc(l) + '</option>'; }).join('') + '</select>' +
       '<select id="pfn" aria-label="Function"><option value="">All functions</option>' + fns.map(function (l) { return '<option' + (l === f.fn ? ' selected' : '') + '>' + esc(l) + '</option>'; }).join('') + '</select>' +
       '<select id="pst" aria-label="Status">' + [['current', 'Current staff'], ['vacant', 'Vacant roles'], ['leaver', 'Leavers'], ['all', 'Everyone']].map(function (o) {
@@ -58,9 +64,15 @@
       '<div id="plist"></div>';
     var qT = null, q = view.querySelector('#pq');
     q.addEventListener('input', function () { clearTimeout(qT); qT = setTimeout(function () { f.q = q.value; paint(); }, 90); });
-    view.querySelector('#ploc').onchange = function (e) { f.loc = e.target.value; paint(); };
-    view.querySelector('#pfn').onchange = function (e) { f.fn = e.target.value; paint(); };
-    view.querySelector('#pst').onchange = function (e) { f.status = e.target.value; paint(); };
+    view.querySelector('#ploc').onchange = function (e) { f.loc = e.target.value; filterCount(); paint(); };
+    view.querySelector('#pfn').onchange = function (e) { f.fn = e.target.value; filterCount(); paint(); };
+    view.querySelector('#pst').onchange = function (e) { f.status = e.target.value; filterCount(); paint(); };
+    // phones: the three filters fold away behind one button
+    view.querySelector('#pfbtn').onclick = function () {
+      var bar = view.querySelector('.people-bar'), open = !bar.classList.contains('open');
+      bar.classList.toggle('open', open); this.setAttribute('aria-expanded', String(open));
+    };
+    filterCount();
     view.querySelector('.seg').onclick = function (e) {
       var b = e.target.closest('[data-view]'); if (!b) return;
       ui.view = b.getAttribute('data-view'); setPref('view', ui.view === 'cards' ? '' : ui.view);
@@ -295,7 +307,7 @@
       var m = match(p); if (filtering && m) hits++;
       var only = '';
       if (ctx && ctx.length > 1 && keyOf[p.id].indexOf(',') < 0) { var mg = on[keyOf[p.id]]; if (mg) only = '<span class="t only">Reports to ' + esc(Y.first(mg)) + ' only</span>'; }
-      if (p.role_status === 'Hiring') only += '<span class="t only">Vacant role</span>';
+      if (p.role_status === 'Hiring' && Y.name(p)) only += '<span class="t only">Vacant role</span>';
       return '<button type="button" class="oc' + (p.role_status === 'Hiring' ? ' vac' : '') + (filtering ? (m ? ' hit' : ' dim') : '') + '" data-person="' + esc(p.id) + '">' + Y.avatar(p) +
         '<span><b>' + esc(Y.name(p) || 'Vacant role') + '</b><span class="t">' + esc(p.job_title || '') + '</span><span class="t">' + esc(p.location || '') + '</span>' + only + '</span></button>';
     }
@@ -356,10 +368,12 @@
       '<div class="org-tools"><button type="button" class="btn small" data-orgall="open">Expand all</button><button type="button" class="btn small" data-orgall="shut">Collapse all</button>' +
       '<span class="zoom" role="group" aria-label="Zoom"><button type="button" class="btn small" data-zoom="out" aria-label="Zoom out" title="Zoom out (Ctrl or ⌘ + scroll)">−</button><output id="zoomval">' + Math.round(ui.zoom * 100) + '%</output>' +
       '<button type="button" class="btn small" data-zoom="in" aria-label="Zoom in" title="Zoom in (Ctrl or ⌘ + scroll)">+</button><button type="button" class="btn small" data-zoom="fit">Fit</button><button type="button" class="btn small" data-zoom="reset">100%</button></span>' +
-      '<span class="muted small">Click anyone for their profile. Line managers are set in each profile.' + (f.status !== 'current' ? ' The chart shows current staff only.' : '') + '</span></div>' +
+      '<span class="muted small">Tap or click anyone for their profile. Line managers are set in each profile.' + (f.status !== 'current' ? ' The chart shows current staff only.' : '') + '</span></div>' +
       '<div class="org-wrap"><ul class="org" style="zoom:' + ui.zoom + '">' + html + '</ul></div>' +
       (loose.length ? '<div class="loose"><h3>No line manager set <span class="muted">' + loose.length + '</span></h3><div class="loose-list">' + loose.sort(byFull).map(function (p) { return '<div class="grp">' + oc(p) + '</div>'; }).join('') + '</div></div>' : '')
       : '<div class="empty-note">No one in the directory yet.</div>';
+    // wide screens: start with the top of the chart in the middle of the box
+    var ow = view.querySelector('.org-wrap'); if (ow && ow.scrollWidth > ow.clientWidth) ow.scrollLeft = (ow.scrollWidth - ow.clientWidth) / 2;
     var firstHit = view.querySelector('.oc.hit'); if (firstHit && filtering) firstHit.scrollIntoView({ block: 'nearest', inline: 'center' });
   }
   function setZoom(nz, cx, cy) {
