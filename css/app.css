@@ -787,9 +787,11 @@ body.looking .w, body.looking [data-decide], body.looking .req-acts { display: n
 .bell:hover { background: var(--sunk); color: var(--fg); }
 .bell svg { width: 22px; height: 22px; }
 .bell .badge { position: absolute; top: 3px; right: 2px; margin: 0; min-width: 17px; height: 17px; font-size: 10.5px; }
-.viewbar { position: sticky; top: 0; z-index: 6; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 8px 16px; background: var(--warn-soft); color: var(--warn); font-size: 13px; }
+.viewbar { position: sticky; top: 0; z-index: 6; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 8px 16px; background: var(--warn); color: #fff; font-size: 13px; font-weight: 500; }
 .viewbar span { flex: 1; min-width: 200px; }
-.viewbar b { color: var(--fg); }
+.viewbar b { color: #fff; }
+.viewbar .btn { background: #fff; color: #1d1a16; border-color: #fff; }
+@media (prefers-color-scheme: dark) { .viewbar, .viewbar b { color: #1d1300; } }
 body.looking .top { top: 49px; }
 .pick-list { list-style: none; margin: 0; padding: 0; max-height: 300px; overflow-y: auto; border: 1px solid var(--line); border-radius: 12px; }
 .pick-list li { border-top: 1px solid var(--line); }

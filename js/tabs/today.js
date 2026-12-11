@@ -25,7 +25,8 @@
   }
   function load(quiet) {
     Y.api('team_today').then(function (r) { s.data = r; paint(); }).catch(function (e) {
-      if (!quiet) view.querySelector('#t-body').innerHTML = '<p class="err">' + esc(e.message) + '</p>';
+      var box = view.querySelector('#t-body');   // gone if they've moved on while it loaded
+      if (!quiet && box) box.innerHTML = '<p class="err">' + esc(e.message) + '</p>';
     });
   }
   function person(id) { return Y.state().byId[id]; }

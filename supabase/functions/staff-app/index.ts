@@ -209,7 +209,8 @@ async function auth(req: Request, body: any): Promise<Ctx> {
   if (ps) {
     if (Date.parse(ps.expires_at) < now) throw new Http(401, "Please sign in.");
     const c: Ctx = { via: "passcode", level: "admin", rank: RANK.admin, actor: ADMIN_LABEL, employee_id: await adminSelf(), account_id: null, group_ids: [], pay: true, tokenHash: hash };
-    return body.view_as ? await viewAs(c, String(body.view_as), String(body.view_level || "")) : c;
+    // "View as" yourself is just you: the full admin view, not a read-only preview.
+    return body.view_as && body.view_as !== c.employee_id ? await viewAs(c, String(body.view_as), String(body.view_level || "")) : c;
   }
   const { data: s } = await db.from("staff_account_sessions").select("account_id,expires_at").eq("token_hash", hash).maybeSingle();
   if (!s || Date.parse(s.expires_at) < now) throw new Http(401, "Please sign in.");

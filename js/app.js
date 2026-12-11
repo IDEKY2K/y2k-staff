@@ -31,7 +31,7 @@
     { id: 'admin', label: 'Admin', min: 3 }
   ];
   // The phone's bottom menu for each level; any other tabs go under More.
-  var PHONE = [['me', 'rota', 'clock', 'holiday', 'people'], ['me', 'team', 'rota', 'clock', 'holiday'], ['today', 'me', 'rota', 'holiday'], ['today', 'rota', 'holiday', 'people']];
+  var PHONE = [['me', 'rota', 'clock', 'holiday', 'people'], ['me', 'team', 'rota', 'clock', 'holiday'], ['today', 'me', 'rota', 'holiday'], ['today', 'me', 'rota', 'holiday', 'people']];
   var FILES = { team: 'today', pay: 'payroll' };    // tabs that share a file
   var RANK = { staff: 0, manager: 1, hr: 2, admin: 3 };
   var OPEN = ['status', 'setup', 'unlock', 'signin', 'invite_get', 'invite_accept'];   // no sign-in needed
@@ -909,20 +909,26 @@
         var q = f.q.value.trim().toLowerCase();
         var hits = people.filter(function (p) { return !q || [p.full_name, p.preferred_name, p.job_title, p.location].join(' ').toLowerCase().indexOf(q) >= 0; }).slice(0, 40);
         ul.innerHTML = hits.map(function (p) {
-          return '<li><button type="button" data-id="' + esc(p.id) + '">' + avatar(p) + '<span><b>' + esc(name(p)) + '</b><small>' + esc([p.job_title, p.location].filter(Boolean).join(' · ')) + '</small></span></button></li>';
+          var you = p.id === selfId;
+          return '<li><button type="button" data-id="' + esc(p.id) + '">' + avatar(p) + '<span><b>' + esc(name(p)) + (you ? ' (you, full admin)' : '') + '</b><small>' + esc([p.job_title, p.location].filter(Boolean).join(' · ')) + '</small></span></button></li>';
         }).join('') || '<li class="muted small">No one matches.</li>';
       }
       f.q.oninput = draw; draw(); f.q.focus();
       ul.onclick = function (e) {
         var b = e.target.closest('[data-id]'); if (!b) return;
-        setViewAs({ id: b.getAttribute('data-id'), level: f.level.value }); d.close(); location.hash = ''; start();
+        var id = b.getAttribute('data-id');
+        setViewAs(id === selfId ? null : { id: id, level: f.level.value }); d.close(); location.hash = ''; start();
       };
       var back = f.querySelector('[data-x="back"]');
       if (back) back.onclick = function () { setViewAs(null); d.close(); location.hash = ''; start(); };
     });
   }
+  // The passcode's own person (kept for this browser tab), so "View as" yourself means the full admin view.
+  var selfId = null;
+  try { selfId = sessionStorage.getItem('staff.self') || null; } catch (e) { selfId = null; }
   function paintChrome() {
     var me = state.me || {}, looking = me.via === 'view_as';
+    if (me.via === 'passcode' && state.me_id && selfId !== state.me_id) { selfId = state.me_id; try { sessionStorage.setItem('staff.self', selfId); } catch (e) { /* private mode */ } }
     $('viewas-btn').hidden = !(me.via === 'passcode' || looking);
     $('viewas-btn').textContent = looking ? 'Switch person' : 'View as…';
     $('lock-btn').textContent = me.via === 'passcode' || looking ? 'Lock' : 'Sign out';
@@ -997,6 +1003,8 @@
     $('gate').hidden = true; $('app').hidden = false;
     $('view').innerHTML = '<div class="loading">Loading…</div>';
     api('bootstrap').then(function (r) {
+      // picking yourself in "View as" gives you your own admin view back, so drop the preview
+      if (viewAs && r.me && r.me.via === 'passcode') { setViewAs(null); toast('That’s you: full admin view'); }
       load(r);
       paintChrome();
       lastRoute = '';
