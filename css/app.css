@@ -1071,3 +1071,15 @@ table.grid.pr .chip { margin-top: 2px; display: inline-block; }
 .crop-zoom { display: flex; align-items: center; gap: 10px; font-size: 14px; }
 .crop-zoom input { flex: 1; accent-color: var(--accent, #222); }
 .crop-card .btnrow { justify-content: flex-end; margin-top: 12px; }
+
+/* Demo mode: the bar on every screen, and the "see the app as" list */
+.demobar { position: sticky; top: 0; z-index: 7; display: flex; align-items: center; gap: 8px; padding: 6px 12px; background: var(--accent); color: var(--accent-ink); font-size: 13px; }
+.demobar span { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.demobar .btn { background: var(--accent-ink); color: var(--accent); border-color: var(--accent-ink); }
+.demo-list { list-style: none; margin: 0 0 8px; padding: 0; display: grid; gap: 8px; }
+.demo-list .btn { width: 100%; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; text-align: left; padding: 10px 14px; height: auto; }
+.demo-list small { color: var(--muted); font-weight: 400; }
+a.gate-switch { display: block; text-align: center; margin-top: 6px; }
+body.demo .top { top: 40px; }
+body.demo .viewbar { top: 40px; }
+body.demo.looking .top { top: 89px; }

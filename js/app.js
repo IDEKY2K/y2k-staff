@@ -13,7 +13,31 @@
   'use strict';
 
   var API = 'https://xotyvlaeuyujoqrtdxiy.supabase.co/functions/v1/staff-app-v2';
-  var TOKEN_KEY = 'staff.token';
+
+  // Demo mode (?demo=1, kept for this browser tab): the same app on a made-up company. The server code runs
+  // inside this tab (demo/demo-api.js), so nothing reaches the real database, and everything it keeps on
+  // this device (sign-in, view as, clock-ins waiting to send) is stored under separate "demo." names.
+  var DEMO = (function () {
+    try {
+      if (/[?&]demo=1\b/.test(location.search)) sessionStorage.setItem('staff.demo', '1');
+      if (/[?&]demo=0\b/.test(location.search)) sessionStorage.removeItem('staff.demo');
+      return sessionStorage.getItem('staff.demo') === '1';
+    } catch (e) { return false; }
+  })();
+  var KEY = function (k) { return DEMO ? 'demo.' + k : k; };
+  var demoLoad = null;
+  function demo() {
+    if (!demoLoad) demoLoad = new Promise(function (resolve, reject) {
+      var sc = document.createElement('script'); sc.type = 'module'; sc.src = '/demo/demo-api.js';
+      sc.onload = function () { window.Y2K_DEMO.ready.then(function () { resolve(window.Y2K_DEMO); }, reject); };
+      sc.onerror = function () { demoLoad = null; reject(new Error('The demo didn’t load. Try again.')); };
+      document.head.appendChild(sc);
+    });
+    return demoLoad;
+  }
+  function send(url, init) { return DEMO ? demo().then(function (d) { return d.fetch(url, init); }) : fetch(url, init); }
+
+  var TOKEN_KEY = KEY('staff.token');
 
   // Who sees which tab: min = lowest level (0 staff, 1 manager, 2 HR, 3 admin), max = highest,
   // self = only with a directory record of their own, pay = only with pay access.
@@ -53,10 +77,10 @@
 
   // Sameer looking as someone else: { id, level } (read only), kept for this browser tab only.
   var viewAs = null;
-  try { viewAs = JSON.parse(sessionStorage.getItem('staff.viewas') || 'null'); } catch (e) { viewAs = null; }
+  try { viewAs = JSON.parse(sessionStorage.getItem(KEY('staff.viewas')) || 'null'); } catch (e) { viewAs = null; }
   function setViewAs(v) {
     viewAs = v && v.id ? { id: v.id, level: v.level || '' } : null;
-    try { if (viewAs) sessionStorage.setItem('staff.viewas', JSON.stringify(viewAs)); else sessionStorage.removeItem('staff.viewas'); } catch (e) { /* private mode */ }
+    try { if (viewAs) sessionStorage.setItem(KEY('staff.viewas'), JSON.stringify(viewAs)); else sessionStorage.removeItem(KEY('staff.viewas')); } catch (e) { /* private mode */ }
   }
 
   function api(action, data) {
@@ -65,7 +89,7 @@
     var headers = { 'Content-Type': 'application/json' };
     var t = token();
     if (t && OPEN.indexOf(action) < 0) headers.Authorization = 'Bearer ' + t;
-    return fetch(API, { method: 'POST', headers: headers, body: JSON.stringify(body) })
+    return send(API, { method: 'POST', headers: headers, body: JSON.stringify(body) })
       .then(function (r) {
         return r.json().catch(function () { return {}; }).then(function (j) {
           if (r.status === 401 && OPEN.indexOf(action) < 0) { lockNow(true); }
@@ -87,6 +111,7 @@
     $('signin-form').hidden = which !== 'signin';
     $('invite-form').hidden = which !== 'invite';
     $('gate-form').hidden = which !== 'unlock' && which !== 'setup';
+    if ($('demo-pick')) $('demo-pick').hidden = which !== 'demo';
   }
   function showSignin() {
     mode = 'signin'; showForm('signin'); $('si-err').textContent = '';
@@ -201,12 +226,12 @@
     state = blank(state.loaded);
     $('view').innerHTML = ''; closePanel(true);
     if (had && !silent) api('lock').catch(function () {});
-    showSignin();
+    if (DEMO) showDemo(); else showSignin();
   }
   $('lock-btn').addEventListener('click', function () {
     // Send the sign-out while the token is still set, then clear everything.
     var t = token();
-    if (t) fetch(API, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + t }, body: '{"action":"lock"}' }).catch(function () {});
+    if (t) send(API, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + t }, body: '{"action":"lock"}' }).catch(function () {});
     lockNow(true);
   });
 
@@ -925,10 +950,10 @@
   }
   // The passcode's own person (kept for this browser tab), so "View as" yourself means the full admin view.
   var selfId = null;
-  try { selfId = sessionStorage.getItem('staff.self') || null; } catch (e) { selfId = null; }
+  try { selfId = sessionStorage.getItem(KEY('staff.self')) || null; } catch (e) { selfId = null; }
   function paintChrome() {
     var me = state.me || {}, looking = me.via === 'view_as';
-    if (me.via === 'passcode' && state.me_id && selfId !== state.me_id) { selfId = state.me_id; try { sessionStorage.setItem('staff.self', selfId); } catch (e) { /* private mode */ } }
+    if (me.via === 'passcode' && state.me_id && selfId !== state.me_id) { selfId = state.me_id; try { sessionStorage.setItem(KEY('staff.self'), selfId); } catch (e) { /* private mode */ } }
     $('viewas-btn').hidden = !(me.via === 'passcode' || looking);
     $('viewas-btn').textContent = looking ? 'Switch person' : 'View as…';
     $('lock-btn').textContent = me.via === 'passcode' || looking ? 'Lock' : 'Sign out';
@@ -1002,6 +1027,7 @@
   function start() {
     $('gate').hidden = true; $('app').hidden = false;
     $('view').innerHTML = '<div class="loading">Loading…</div>';
+    paintDemoBar();
     api('bootstrap').then(function (r) {
       // picking yourself in "View as" gives you your own admin view back, so drop the preview
       if (viewAs && r.me && r.me.via === 'passcode') { setViewAs(null); toast('That’s you: full admin view'); }
@@ -1021,8 +1047,53 @@
     state.bh = {}; state.bankHolidays.forEach(function (b) { state.bh[b.date] = b.name; });
   }
 
+  /* ---------- demo mode: pick who to be, and a bar to switch or leave ---------- */
+  var DEMO_PEOPLE = [
+    ['passcode', 'Admin', 'Everything, like your passcode'],
+    ['Bea', 'HR', 'Bea, People and Culture Manager'],
+    ['Cam', 'Shop manager', 'Cam, Store Manager at Notting Hill'],
+    ['Rory', 'Office team manager', 'Rory, Stock Manager'],
+    ['Dani', 'Sales assistant', 'Dani at Notting Hill'],
+    ['Jules', 'Stock coordinator', 'Jules on the Stock team']
+  ];
+  function showDemo() {
+    var box = $('demo-pick');
+    if (!box) { box = document.createElement('div'); box.id = 'demo-pick'; box.className = 'gate-card'; $('gate').appendChild(box); }
+    showForm('demo');
+    box.innerHTML = '<div class="brand big"><span class="logo">Y2K</span><span>Staff</span></div><h1>Demo</h1>' +
+      '<p class="muted">A made-up company with shifts, clock-ins and time off, so every screen has something in it. Nothing here is real, nothing is saved, and reloading starts it again.</p>' +
+      '<p class="small"><b>See the app as</b></p><ul class="demo-list">' + DEMO_PEOPLE.map(function (d) {
+        return '<li><button class="btn" type="button" data-demo="' + esc(d[0]) + '"><b>' + esc(d[1]) + '</b><small>' + esc(d[2]) + '</small></button></li>';
+      }).join('') + '</ul><p id="demo-err" class="err" role="alert"></p><button class="link small gate-switch" type="button" data-x="leave">Leave the demo</button>';
+    box.onclick = function (e) {
+      var b = e.target.closest('[data-demo]');
+      if (b) {
+        b.disabled = true;
+        demo().then(function (d) { return d.ready; }).then(function (s) { setViewAs(null); setToken(s.TOKENS[b.getAttribute('data-demo')]); location.hash = ''; start(); })
+          .catch(function (err) { b.disabled = false; $('demo-err').textContent = err.message; });
+      }
+      if (e.target.closest('[data-x="leave"]')) leaveDemo();
+    };
+  }
+  function leaveDemo() {
+    try { localStorage.removeItem(KEY('staff.token')); sessionStorage.removeItem(KEY('staff.viewas')); sessionStorage.removeItem('staff.demo'); } catch (e) { /* private mode */ }
+    location.replace(location.pathname);
+  }
+  function paintDemoBar() {
+    var bar = $('demobar');
+    document.body.classList.toggle('demo', DEMO);
+    if (!DEMO) { if (bar) bar.hidden = true; return; }
+    if (!bar) { bar = document.createElement('div'); bar.id = 'demobar'; bar.className = 'demobar'; $('app').insertBefore(bar, $('app').firstChild); }
+    bar.hidden = false;
+    bar.innerHTML = '<span><b>Demo</b> · made-up data</span><button class="btn small" type="button" data-x="who">Switch person</button><button class="btn small" type="button" data-x="leave">Leave</button>';
+    bar.onclick = function (e) {
+      if (e.target.closest('[data-x="who"]')) { setToken(''); setViewAs(null); state = blank(state.loaded); $('view').innerHTML = ''; closePanel(true); showDemo(); }
+      if (e.target.closest('[data-x="leave"]')) leaveDemo();
+    };
+  }
+
   window.Y2K = {
-    tabs: {}, quiet: '', leaving: null,
+    tabs: {}, quiet: '', leaving: null, demo: DEMO, key: KEY,
     api: api, esc: esc, toast: toast, name: name, first: first, byName: byName, avatar: avatar, fmtDate: fmtDate, personLink: personLink,
     showPerson: showPerson, newPerson: newPerson, closePanel: closePanel, setPanelDirty: function (v) { panelDirty = !!v; },
     state: function () { return state; }, hashQuery: hashQuery, need: need, form: form, on: on, emit: emit, mergeEmployee: mergeEmployee,
@@ -1044,7 +1115,8 @@
   };
 
   var firstInvite = /^#invite=([A-Za-z0-9_-]+)/.exec(location.hash);
-  if (firstInvite) showInvite(firstInvite[1]);
+  if (firstInvite && !DEMO) showInvite(firstInvite[1]);
   else if (token()) start();
+  else if (DEMO) showDemo();
   else showSignin();
 })();

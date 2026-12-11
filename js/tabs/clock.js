@@ -7,7 +7,7 @@
 (function () {
   'use strict';
   var Y = window.Y2K, esc = Y.esc;
-  var QKEY = 'staff.clockq', SKEY = 'staff.clockst';
+  var QKEY = Y.key('staff.clockq'), SKEY = Y.key('staff.clockst');   // separate names in demo mode
   var s = { st: null, fix: null, geo: 'wait', watch: null, tick: null, sending: false, note: '', err: '' };
   var view;
 

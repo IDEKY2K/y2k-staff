@@ -94,3 +94,11 @@ clock_events, timesheet_weeks. RLS on, no policies, no grants to anon/authentica
   the Notion page so a row is never imported twice. Bookings made in the app leave it empty.
 - Pay, bank, NI and passport data are never stored here.
 
+
+## Demo mode (preview)
+`/?demo=1` opens the app on a made-up company: the real server code runs inside the browser tab
+(`demo/demo-api.js`, built from `demo/entry.ts`, `tests/api/seed.ts` and the in-memory database in
+`tests/api/fake_supabase.ts`). Nothing reaches the real database, and the demo's sign-in and saved
+clock-ins use separate `demo.` storage names. Rebuild the bundle after changing the server or the seed:
+
+    deno bundle --platform browser --minify --import-map tests/api/import_map.json demo/entry.ts -o demo/demo-api.js
