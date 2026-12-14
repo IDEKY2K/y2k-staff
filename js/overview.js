@@ -22,7 +22,8 @@
     el = container; o = opts;
     o.mode = pref() === 'month' ? 'month' : 'week';
     var t = Y.today();
-    o.start = o.week && /^\d{4}-\d{2}-\d{2}$/.test(o.week) ? monday(o.week) : monthOf(t) === o.month || !o.month ? monday(t) : monday(o.month + '-01');
+    // a month's rota starts on its first Monday, so the week view does too
+    o.start = o.week && /^\d{4}-\d{2}-\d{2}$/.test(o.week) ? monday(o.week) : monthOf(t) === o.month || !o.month ? monday(t) : monday(addDays(o.month + '-01', 6));
     o.mon = o.month || monthOf(t);
     el.innerHTML = '<div class="ov-bar"><div class="seg" role="group" aria-label="Show"><button type="button" data-m="week">Week</button><button type="button" data-m="month">Month</button></div>' +
       '<div class="monthnav"><button class="btn small ghost" type="button" data-nav="-1" aria-label="Back">‹</button><b id="ov-label"></b><button class="btn small ghost" type="button" data-nav="1" aria-label="Forward">›</button></div>' +
@@ -39,7 +40,7 @@
   function load() {
     var r = range();
     Array.prototype.forEach.call(el.querySelectorAll('[data-m]'), function (b) { b.setAttribute('aria-pressed', String(b.getAttribute('data-m') === o.mode)); });
-    el.querySelector('#ov-label').textContent = o.mode === 'week' ? 'Week of ' + Y.niceDay(r.from) : Y.MONTHS[+o.mon.slice(5, 7) - 1] + ' ' + o.mon.slice(0, 4);
+    el.querySelector('#ov-label').innerHTML = o.mode === 'week' ? '<span class="wk-of">Week of </span>' + esc(Y.niceDay(r.from)) : esc(Y.MONTHS[+o.mon.slice(5, 7) - 1] + ' ' + o.mon.slice(0, 4));
     o.onState({ month: o.mode === 'week' ? monthOf(addDays(o.start, 3)) : o.mon, week: o.mode === 'week' ? o.start : '' });
     var want = r.from + r.to;
     el.querySelector('#ov-grid').classList.add('dim');
@@ -150,12 +151,8 @@
     el.querySelector('#ov-grid').classList.remove('dim');
     o.built = b;
     paintTop();
-    var head = '<tr><th class="nm">' + (o.scope === 'shops' ? 'Shops' : o.scope === 'office' ? 'Head office' : 'Everyone') + '</th>' + b.dates.map(function (d) {
-      var x = d0(d), bh = Y.bankHoliday(d);
-      return '<th class="' + (x.getUTCDay() % 6 === 0 ? 'we' : '') + (d === t ? ' now' : '') + (bh ? ' bh' : '') + '"' + (bh ? ' title="' + esc(bh) + '"' : '') + '>' +
-        (week ? DOW[x.getUTCDay()] + '<small>' + x.getUTCDate() + ' ' + Y.MON[x.getUTCMonth()] + '</small>' : DOW1[x.getUTCDay()] + '<small>' + x.getUTCDate() + '</small>') + (bh ? '<em>' + (week ? 'Bank hol' : 'BH') + '</em>' : '') + '</th>';
-    }).join('') + '</tr>';
-    var html = '<div class="ov-wrap' + (week ? ' week' : ' month') + '"><table class="ov"><thead>' + head + '</thead>';
+    var hd = head(b.dates, week, t, o.scope === 'shops' ? 'Shops' : o.scope === 'office' ? 'Head office' : 'Everyone');
+    var html = '<div class="ov-wrap' + (week ? ' week' : ' month') + '"><table class="ov"><thead>' + hd + '</thead>';
     b.secs.forEach(function (S) {
       if (!S.rows.length) return;
       var chip = '';
@@ -177,13 +174,8 @@
       }).join('') + '</tr></tbody>';
     });
     html += '</table></div>';
-    html += '<p class="muted small legend-line ov-legend"><span class="key in sk-open">Opens</span> <span class="key in sk-mid">Middle</span> <span class="key in sk-close">Closes</span> shifts <span class="key usual">In</span> usual day <span class="key hol">H</span> holiday <span class="key leave">D</span> day off or other leave ' +
-      '<span class="key sick">S</span> sick <span class="key ask">?</span> asked for <span class="key bh">BH</span> bank holiday <span class="key flag">!</span> check</p>';
-    if (b.issues.length) {
-      html += '<section class="card issues"><h2>To check <span class="chip bad">' + b.issues.length + '</span></h2><ul>' + b.issues.slice(0, 40).map(function (x) {
-        return '<li><b>' + esc(Y.niceDay(x.d)) + '</b> ' + esc(x.sec) + ': ' + (x.who ? '<button class="link" type="button" data-person="' + esc(x.pid) + '">' + esc(x.who) + '</button> ' : '') + esc(x.text.toLowerCase()) + '</li>';
-      }).join('') + (b.issues.length > 40 ? '<li class="muted">and ' + (b.issues.length - 40) + ' more</li>' : '') + '</ul></section>';
-    }
+    html += legend();
+    html += issues(b.issues);
     el.querySelector('#ov-grid').innerHTML = html;
     el.querySelector('#ov-note').textContent = 'Click a name for their profile';
     var now = el.querySelector('.ov thead th.now');
@@ -205,34 +197,19 @@
       var at = c.away.map(function (x) { var gg = Y.state().groups.filter(function (q) { return q.id === x.group_id; })[0]; return gg ? gg.name : 'another rota'; }).filter(function (x, i, a) { return a.indexOf(x) === i; }).join(' and ');
       cls += ' away'; title = 'At ' + at + ': ' + c.away.map(function (x) { return Y.shiftTime(x.start_time, x.end_time); }).join(', ');
       inner = week ? 'At ' + esc(at) : '↗';
-    } else if (c.bhday) { cls += ' bhday'; inner = week ? 'Bank hol' : 'BH'; title = c.bh; }
+    } else if (c.offday) { cls += ' chg offday'; inner = 'Off'; title = 'Off this day'; }
+    else if (c.bhday) { cls += ' bhday'; inner = week ? 'Bank hol' : 'BH'; title = c.bh; }
     else if (c.usual) { cls += ' usual'; inner = week ? 'In' : '•'; title = 'Usual day in'; }
     if (c.ask && !c.off) { cls += ' ask'; title = (title ? title + '. ' : '') + 'Time off asked for'; if (!c.shifts.length && !c.usual) inner = week ? 'Asked' : '?'; }
+    if (c.note) title = (title ? title + '. ' : '') + c.note;
     if (c.flags.length) { cls += ' flag'; title = c.flags.join('. ') + (title ? '. ' + title : ''); }
-    return '<td class="' + cls + '"' + (title ? ' title="' + esc(title) + '"' : '') + '>' + (inner ? '<span>' + inner + '</span>' : '') + '</td>';
+    return '<td' + (c.attrs || '') + ' class="' + cls + '"' + (title ? ' title="' + esc(title) + '"' : '') + '>' + (inner ? '<span>' + inner + '</span>' : '') + '</td>';
   }
 
   // Today at a glance, and next month's rota deadlines.
   function paintTop() {
     var top = el.querySelector('#ov-top'); if (!top) return;
-    var html = '', b = o.built, t = Y.today(), st = Y.state();
-    if (b) {
-      var i = b.dates.indexOf(t);
-      if (i >= 0) {
-        var inn = 0, hol = 0, sick = 0, ask = 0, seen = {};
-        b.secs.forEach(function (S) {
-          S.rows.forEach(function (r) {
-            if (seen[r.p.id]) return; seen[r.p.id] = 1;
-            var c = r.cells[i];
-            if (c.working) inn++;
-            if (c.off) { if (c.off.kind === 'sick') sick++; else hol++; }
-            if (c.ask && !c.off) ask++;
-          });
-        });
-        html += '<div class="tiles ov-tiles">' + tile('In today', inn, 'on a rota or a usual day') + tile('Off today', hol, 'holiday or other leave') + tile('Sick today', sick, sick ? 'remember the back-to-work chat' : 'nobody', sick ? 'warn' : '') +
-          '<button class="tile link-tile" type="button" data-goto="#holiday?view=requests"><span class="eyebrow">Waiting for you</span><b>' + st.pending + '</b><span class="muted small">time off requests</span></button></div>';
-      }
-    }
+    var html = '', t = Y.today(), st = Y.state();
     if (board && o.scope !== 'office') {
       var m = board.month, pol = st.policy, prev = shiftMonth(m, -1);
       var steps = [[prev + '-' + Y.pad(pol.deadline_day || 10), 'Time off requests in'], [prev + '-' + Y.pad(pol.rota_built_day || 20), 'Rotas built' + (pol.escalate_to ? ' and sent to the ' + pol.escalate_to : '')], [prev + '-' + Y.pad(pol.rota_publish_day || 25), 'Rotas published']];
@@ -250,9 +227,26 @@
     }
     top.innerHTML = html;
   }
-  function tile(label, big, small, cls) {
-    return '<div class="tile ' + (cls || '') + '"><span class="eyebrow">' + esc(label) + '</span><b>' + esc(String(big)) + '</b><span class="muted small">' + esc(small) + '</span></div>';
+
+
+  // The key under every rota grid (the overview and each rota use the same cells).
+  function legend() {
+    return '<p class="muted small legend-line ov-legend"><span class="key in sk-open">Opens</span> <span class="key in sk-mid">Middle</span> <span class="key in sk-close">Closes</span> shifts <span class="key usual">In</span> usual day <span class="key hol">H</span> holiday <span class="key leave">D</span> day off or other leave ' +
+      '<span class="key sick">S</span> sick <span class="key ask">?</span> asked for <span class="key bh">BH</span> bank holiday <span class="key flag">!</span> check</p>';
+  }
+  function head(dates, week, t, label, extra) {
+    return '<tr><th class="nm">' + esc(label) + '</th>' + dates.map(function (d) {
+      var x = d0(d), bh = Y.bankHoliday(d);
+      return '<th class="' + (x.getUTCDay() % 6 === 0 ? 'we' : '') + (d === t ? ' now' : '') + (bh ? ' bh' : '') + '"' + (bh ? ' title="' + esc(bh) + '"' : '') + '>' +
+        (week ? DOW[x.getUTCDay()] + '<small>' + x.getUTCDate() + ' ' + Y.MON[x.getUTCMonth()] + '</small>' : DOW1[x.getUTCDay()] + '<small>' + x.getUTCDate() + '</small>') + (bh ? '<em>' + (week ? 'Bank hol' : 'BH') + '</em>' : '') + '</th>';
+    }).join('') + (extra || '') + '</tr>';
+  }
+  function issues(list) {
+    if (!list.length) return '';
+    return '<section class="card issues"><h2>To check <span class="chip bad">' + list.length + '</span></h2><ul>' + list.slice(0, 40).map(function (x) {
+      return '<li><b>' + esc(Y.niceDay(x.d)) + '</b> ' + (x.sec ? esc(x.sec) + ': ' : '') + (x.who ? '<button class="link" type="button" data-person="' + esc(x.pid) + '">' + esc(x.who) + '</button> ' : '') + esc(x.text.toLowerCase()) + '</li>';
+    }).join('') + (list.length > 40 ? '<li class="muted">and ' + (list.length - 40) + ' more</li>' : '') + '</ul></section>';
   }
 
-  Y.overview = { render: render };
+  Y.overview = { render: render, cell: cell, legend: legend, head: head, issues: issues, pref: pref, setPref: setPref };
 })();

@@ -99,7 +99,7 @@
         (x.fit_note ? '<span class="chip">Fit note</span>' : '') + '</li>';
     }).join('') + '</ul>' : '<p class="muted">None this year.</p>') + '</section>';
 
-    html += '</div>' + (s.mode === 'page' ? details(e) : '') + '<section class="me-sect me-rules"><h2>How time off works</h2>' + rules(p) + '</section></div>';
+    html += '</div>' + (s.mode === 'page' ? details(e) : '') + '<details class="me-sect me-rules"><summary><h2>How time off works</h2></summary>' + rules(p) + '</details></div>';
 
     view.querySelector('#me-body').innerHTML = html;
     var dt = view.querySelector('.me-details');
@@ -195,8 +195,15 @@
     d.sickness.forEach(function (k) { var end = k.end_date || t; for (var x = k.start_date; x <= end; x = addDays(x, 1)) off[x] = { k: 'sick' }; });
     function out(x) { return d.published.some(function (pp) { return gids[pp.group_id] && pp.start_date <= x && pp.end_date >= x; }); }
     var html = office && h != null && !Object.keys(h).length ? '' : office && h == null && !given ? '<p class="muted small">Your set hours aren’t in yet, so your usual days show as in.</p>' : '';
+    var tbc = [];
+    // weeks whose rota isn't out yet fold into one line instead of seven "Not out yet" days each
+    function flush() {
+      if (!tbc.length) return;
+      html += '<div class="me-week me-tbc"><span class="eyebrow">' + (tbc.length > 1 ? 'Weeks of ' + esc(Y.niceDay(tbc[0])) + ' to ' + esc(Y.niceDay(tbc[tbc.length - 1])) : 'Week of ' + esc(Y.niceDay(tbc[0]))) + '</span><span class="muted small">Not out yet</span></div>';
+      tbc = [];
+    }
     for (var w = 0; w < 4; w++) {
-      var wk = [], hrs = 0;
+      var wk = [], hrs = 0, open = 0;
       for (var i = 0; i < 7; i++) wk.push(addDays(start, w * 7 + i));
       var cells = wk.map(function (x) {
         var dt = d0(x), dw = dt.getUTCDay(), list = byDay[x] || [], o = off[x], bh = Y.bankHoliday(x), cls = 'day' + (x === t ? ' now' : '') + (x < t ? ' past' : ''), inner;
@@ -220,12 +227,16 @@
           else { cls += ' off'; inner = 'Off'; }
         } else if (o && o.k === 'asked') { cls += ' asked'; inner = 'Asked'; }
         else if (out(x)) { cls += ' off'; inner = 'Off'; }
-        else { cls += ' tbc'; inner = 'Not out yet'; }
+        else { cls += ' tbc'; inner = 'Not out yet'; open--; }
+        open++;
         return '<div class="' + cls + '"' + (bh ? ' title="' + esc(bh) + '"' : '') + '><span class="dn">' + Y.DAY3[dw] + ' <b>' + dt.getUTCDate() + '</b></span>' + inner + '</div>';
       }).join('');
+      if (!open) { tbc.push(wk[0]); continue; }
+      flush();
       html += '<div class="me-week"><div class="me-wk-head"><span class="eyebrow">Week of ' + esc(Y.niceDay(wk[0])) + '</span>' +
         (hrs ? '<span class="muted small">' + num(hrs) + ' hours</span>' : '') + '</div><div class="me-days">' + cells + '</div></div>';
     }
+    flush();
     return html;
   }
 

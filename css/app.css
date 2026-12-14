@@ -1245,3 +1245,47 @@ table.ov td.in.sk-close > span, .legend-line .key.sk-close, .sk.sk-close { backg
   .me-next, .demobar { background: #6b2a30; color: #f4ede8; }
   .me-next .mn-btn, .demobar .btn { background: #f4ede8; color: #6b2a30; border-color: #f4ede8; }
 }
+
+/* every rota grid (a shop, an office team) uses the overview's table: same cells, same key */
+table.ov.one th.tot, table.ov.one td.tot { min-width: 56px !important; font-variant-numeric: tabular-nums; color: var(--muted); font-weight: 600; font-size: 12px; box-shadow: -1px 0 0 var(--line); }
+table.ov.one thead th.tot { vertical-align: middle; }
+table.ov .nm .hrs { display: block; font-size: 11px; font-weight: 500; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 160px; text-align: left; }
+table.ov .nm button.hrs { border: 0; background: none; padding: 0; min-height: 0; height: auto; width: auto; cursor: pointer; text-decoration: underline dotted; text-underline-offset: 2px; }
+table.ov .nm .hrs.warn { color: var(--warn); font-weight: 600; }
+table.ov td.chg > span { box-shadow: inset 0 0 0 1.5px var(--accent); }
+table.ov td.chg.offday > span { background: transparent; color: var(--accent); }
+table.ov td[tabindex] { cursor: pointer; }
+@media (hover: hover) { table.ov.editing td[data-day]:hover, table.ov td[data-tap]:hover { background-color: var(--accent-soft); } }
+table.ov td[tabindex]:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.quiet { margin: 8px 2px 0; }
+details.card.reqs > summary { list-style: none; cursor: pointer; }
+details.card.reqs > summary::-webkit-details-marker { display: none; }
+details.card.reqs > summary h2::after { content: 'Show'; margin-left: auto; font-size: 12px; font-weight: 600; color: var(--accent); }
+details.card.reqs[open] > summary h2::after { content: 'Hide'; }
+details.card.reqs:not([open]) { padding-bottom: 10px; }
+.sk.hol { background: var(--warn-soft); color: var(--warn); }
+.sk.leave { background: var(--leave-soft); color: var(--leave); }
+@media (max-width: 700px) { .ov-bar > .muted.small { display: none; } }
+@media (max-width: 700px) {
+  /* phones: the rota picker and month on one line, the week controls on one line */
+  .rota-bar { flex-wrap: nowrap; margin-bottom: 10px; }
+  .rota-bar select { flex: 1 1 auto; min-width: 0; }
+  .rota-bar .monthnav b { font-size: 13px; white-space: nowrap; }
+  .ov-bar { flex-wrap: nowrap; gap: 6px; }
+  .ov-bar .seg button { padding: 4px 9px; font-size: 13px; }
+  .ov-bar .monthnav { gap: 2px; min-width: 0; }
+  .ov-bar .monthnav b { font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ov-bar > .btn.small { display: none; } /* Today: the week opens on today anyway */
+  .rota-tools { margin-bottom: 8px; }
+  .wk-of { display: none; }
+}
+.flag-more { margin: 2px 0 4px; }
+.flag-more > summary { cursor: pointer; font-size: 12px; font-weight: 600; color: var(--accent); list-style: none; }
+.flag-more > summary::-webkit-details-marker { display: none; }
+.flag-more[open] > summary { display: none; }
+.me-tbc { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding: 10px 12px; border: 1px dashed var(--line); border-radius: var(--r); margin-bottom: 10px; }
+details.me-rules > summary { cursor: pointer; list-style: none; }
+details.me-rules > summary::-webkit-details-marker { display: none; }
+details.me-rules > summary h2 { display: inline-flex; align-items: center; gap: 8px; }
+details.me-rules > summary h2::after { content: 'Show'; font-size: 12px; font-weight: 600; color: var(--accent); }
+details.me-rules[open] > summary h2::after { content: 'Hide'; }

@@ -695,6 +695,7 @@
 
   // One waiting request with the checks a manager needs and Approve / Decline buttons (data-decide="<id>:1" or ":0").
   // r comes from the server with allowance, used, shift_days and others (who else is off).
+  function fl(f) { return '<li class="' + f.lvl + '">' + esc(f.text) + '</li>'; }
   function requestHtml(r, secs) {
     var p = state.byId[r.employee_id], type = typeOf(r);
     var flags = requestFlags(r, secs);
@@ -705,7 +706,9 @@
       '<div><span class="muted">' + esc(leave(type).label) + '</span> <b>' + esc(niceRange(r.start_date, r.end_date)) + '</b> <span class="chip">' + esc(days1(r.days)) + '</span>' +
       (r.requested_at ? ' <span class="muted small">asked ' + esc(ago(r.requested_at)) + '</span>' : '') + '</div>' +
       (r.note ? '<div class="req-note">“' + esc(r.note) + '”</div>' : '') +
-      '<ul class="flags">' + flags.map(function (f) { return '<li class="' + f.lvl + '">' + esc(f.text) + '</li>'; }).join('') + '</ul></div>' +
+      // the two that matter most, the rest one tap away, so a list of requests stays short
+      '<ul class="flags">' + flags.slice(0, 2).map(fl).join('') + '</ul>' +
+      (flags.length > 2 ? '<details class="flag-more"><summary>' + (flags.length - 2) + ' more</summary><ul class="flags">' + flags.slice(2).map(fl).join('') + '</ul></details>' : '') + '</div>' +
       '<div class="req-acts"><button class="btn small" type="button" data-decide="' + esc(r.id) + ':0">Decline</button>' +
       '<button class="btn small primary" type="button" data-decide="' + esc(r.id) + ':1">Approve</button></div></div>';
   }
