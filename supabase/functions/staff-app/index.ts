@@ -326,7 +326,7 @@ const POLICY_DEFAULTS = {
   blackout_from: "12-20",     // shops: no holiday from this day...
   blackout_to: "01-07",       // ...to this day (MM-DD), across the new year
   max_off_store: 1,           // people off at one shop at the same time
-  max_off_retail: 1,          // shop staff off across all shops at the same time
+  max_off_retail: 0,          // shop staff off across all shops at once (0 = no limit; Sameer 14 Dec: per shop only)
   decide_within_days: 7,      // reply to a request within this many days
   office_bank_holidays: true,  // bank holidays on an office worker's usual days come out of their allowance (decided 11 Dec 2026)
   blackout_name: "Christmas blackout", // what the blackout is called on the page
