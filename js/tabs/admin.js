@@ -143,7 +143,7 @@
       return (n ? n + (n === 1 ? ' person' : ' people') + ' based here' : 'Nobody based here') + (m ? ', ' + m + ' more also work here' : '');
     };
     var row = function (x, i) {
-      return '<li data-id="' + esc(x.id) + '"><div><b>' + esc(x.name) + '</b> <span class="chip">' + esc(kindName(x.kind)) + '</span>' +
+      return '<li data-id="' + esc(x.id) + '"><div>' + Y.swatch(Y.placeColour(x.id)) + '<b>' + esc(x.name) + '</b> <span class="chip">' + esc(kindName(x.kind)) + '</span>' +
         '<div class="muted small">' + esc([x.address, x.postcode].filter(Boolean).join(', ') || 'No address yet') + '</div>' +
         '<div class="muted small">' + esc(hoursText(x.opening_hours)) + '</div>' +
         '<div class="muted small">' + (x.lat != null ? 'Pin set, ' + esc(x.radius_m) + ' m radius · <a target="_blank" rel="noopener noreferrer" href="https://www.google.com/maps?q=' + encodeURIComponent(x.lat + ',' + x.lng) + '">check on a map</a>' : 'No map pin yet') + ' · ' + esc(who(x)) + '</div></div>' +
@@ -186,6 +186,8 @@
       '<fieldset><legend>What it is</legend>' + KINDS.map(function (k) {
         return '<label class="check radio"><input type="radio" name="kind" value="' + k[0] + '"' + (x.kind === k[0] ? ' checked' : '') + '><span><b>' + esc(k[1]) + '</b><small class="muted">' + esc(k[2]) + '</small></span></label>';
       }).join('') + '</fieldset>' +
+      (isNew || !(Y.state().settings || {}).colours ? '' : '<label>Colour<span class="colour-row"><input name="colour" type="color" value="' + esc(Y.placeColour(x.id) || '#7e3339') + '"><button class="btn small ghost" type="button" data-x="colour0">Back to the logo colour</button></span>' +
+        '<small class="muted">Shows on its rota, the Today page, people’s initials and the time off calendar.</small></label>') +
       '<label>Address<input name="address" maxlength="200" value="' + esc(x.address || '') + '"></label>' +
       '<label>Postcode<input name="postcode" maxlength="10" value="' + esc(x.postcode || '') + '"></label>' +
       '<fieldset><legend>Opening hours <small class="muted">(empty means closed)</small></legend><div class="hours">' + DAYS.map(function (d) {
@@ -200,6 +202,9 @@
       '<button class="btn" value="close" formnovalidate>Close</button><button class="btn primary" type="submit">' + (isNew ? 'Add' : 'Save') + '</button></div></form>', function (dl) {
       var f = dl.querySelector('form'), err = f.querySelector('.err');
       if (isNew) f.elements.namedItem('name').focus();
+      var colour0 = isNew ? '' : Y.placeColour(x.id).toLowerCase(), colourReset = false;
+      var cb = f.querySelector('[data-x="colour0"]');
+      if (cb) { cb.onclick = function () { colourReset = true; f.colour.value = Y.placeColour(x.id, true); }; f.colour.oninput = function () { colourReset = false; }; }
       f.querySelector('[data-x="copy"]').onclick = function () { DAYS.forEach(function (d) { f['o_' + d[0]].value = f.o_mon.value; f['c_' + d[0]].value = f.c_mon.value; }); };
       f.querySelector('[data-x="here"]').onclick = function () {
         if (!navigator.geolocation) { Y.toast('This device can’t share its location'); return; }
@@ -228,7 +233,12 @@
           lat: f.lat.value.trim(), lng: f.lng.value.trim(), radius_m: f.radius.value, square_location_id: f.square.value.trim() };
         if (!isNew) payload.id = x.id;
         busyOn(f, true);
+        var newColour = f.colour ? f.colour.value.toLowerCase() : '';
+        var saved = !isNew && ((Y.state().settings || {}).colours || { places: {} }).places[x.id];
+        var colourCall = isNew ? null : colourReset ? (saved ? { id: x.id, colour: '' } : null) : newColour !== colour0 ? { id: x.id, colour: newColour } : null;
         placeCall('store_save', payload).then(function () {
+          return colourCall ? Y.api('settings_save', { key: 'colours', value: colourCall }).then(function (r) { Y.setSettings(r.settings); }) : null;
+        }).then(function () {
           dl.close();
           Y.toast(isNew ? (kind === 'store' ? 'Added. Its rota is ready in Teams and rotas.' : 'Added') : 'Saved');
           shops();

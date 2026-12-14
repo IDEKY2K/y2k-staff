@@ -13,7 +13,7 @@
   var DOW = ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'];
   var MONTHS = Y.MONTHS;
   var OVERVIEWS = [['all', 'Everyone'], ['shops', 'All shops'], ['office', 'Head office']];
-  var s = { groupId: '', month: '', week: '', mode: 'view', data: null, dirty: false, saving: false };
+  var s = { groupId: '', month: '', week: '', mode: 'view', data: null, dirty: false, saving: false, phone: 'day', day: '' };
   var view, frame, setupTimer = null;
 
   /* ---------- dates ---------- */
@@ -198,13 +198,79 @@
       return;
     }
     if (office()) { officePaint(); return; }
+    if (s.mode !== 'edit' && isPhone() && s.phone !== 'full') { phonePaint(); return; }
     body.onclick = null;
-    body.innerHTML = '<iframe class="builder" title="Rota" src="/rota/' + tool() + '.html"></iframe>';
+    body.innerHTML = (isPhone() && s.mode !== 'edit' ? phoneSeg() : '') + '<iframe class="builder" title="Rota" src="/rota/' + tool() + '.html"></iframe>';
     frame = body.querySelector('iframe');
     frame.addEventListener('load', function () {
       fit();
       try { new ResizeObserver(fit).observe(frame.contentDocument.body); } catch (e) { /* older browsers: fit() runs on each render */ }
     });
+  }
+
+  /* ---------- a shop rota on a phone: one day at a time, or your week; the full grid is one tap away ----------
+   * The grid squeezed into a phone cut every shift off, so the phone shows the day as a list: your shift first,
+   * then who else is in (opening, middle or closing), then who's off. Week lists your own seven days. */
+  function isPhone() { return !!(window.matchMedia && window.matchMedia('(max-width: 700px)').matches); }
+  function phoneSeg() {
+    var mine = !!membersOf(group()).filter(function (m) { return m.id === Y.state().me_id; }).length;
+    var opts = [['day', 'Day'], ['week', mine ? 'My week' : 'Week'], ['full', 'Full rota']];
+    return '<div class="seg rp-seg" role="group" aria-label="Show">' + opts.map(function (o) {
+      return '<button type="button" data-rp="' + o[0] + '" aria-pressed="' + (s.phone === o[0]) + '">' + o[1] + '</button>';
+    }).join('') + '</div>';
+  }
+  function phonePaint() {
+    var d = s.data, p = d.period, body = view.querySelector('#rota-body'), t = Y.today(), me = Y.state().me_id;
+    if (!s.day || s.day < p.start_date || s.day > p.end_date) s.day = t >= p.start_date && t <= p.end_date ? t : p.start_date;
+    var mem = membersOf(group()), byId = {}; mem.forEach(function (m) { byId[m.id] = m; });
+    var offs = timeOff(mem);
+    function dayShifts(x) { return (d.shifts || []).filter(function (sh) { return sh.shift_date === x; }).sort(function (a, b) { return a.start_time < b.start_time ? -1 : a.start_time > b.start_time ? 1 : 0; }); }
+    function offOn(x) { return offs.filter(function (o) { return o.start_date <= x && o.end_date >= x; }); }
+    function offLabel(o) { return o.kind === 'sick' ? 'Sick' : Y.leave(o.type || 'holiday').label; }
+    function who(id) { var m = byId[id], pp = person(id); return { name: m ? m.name : pp ? Y.first(pp) : 'Someone', title: pp ? pp.job_title || '' : '' }; }
+    function chip(sh, list) { var k = Y.shiftKind(sh, list); return '<span class="sk' + (k ? ' sk-' + k : '') + '"' + (k ? ' title="' + Y.KIND_NAME[k] + '"' : '') + '>' + Y.esc(Y.shiftTime(sh.start_time, sh.end_time)) + '</span>'; }
+    var html = phoneSeg();
+    if (s.phone === 'week') {
+      var start = s.day, mon = addDays(start, -((Y.dow(start) + 6) % 7));
+      html += '<div class="rp-nav"><button class="btn small ghost" type="button" data-rpday="' + addDays(mon, -7) + '" aria-label="Last week"' + (addDays(mon, -1) < p.start_date ? ' disabled' : '') + '>‹</button><b>Week of ' + Y.esc(Y.niceDay(mon)) + '</b>' +
+        '<button class="btn small ghost" type="button" data-rpday="' + addDays(mon, 7) + '" aria-label="Next week"' + (addDays(mon, 7) > p.end_date ? ' disabled' : '') + '>›</button></div><div class="rp-card rp-week">';
+      for (var i = 0; i < 7; i++) {
+        var x = addDays(mon, i), list = dayShifts(x), mine = list.filter(function (sh) { return sh.employee_id === me; }), o = offOn(x).filter(function (z) { return z.employee_id === me; })[0];
+        var inside = x >= p.start_date && x <= p.end_date, dt = d0(x);
+        var right = !inside ? '<span class="sk off">Not on this rota</span>' : o ? '<span class="sk ' + (o.kind === 'sick' ? 'sick' : 'hol') + '">' + Y.esc(offLabel(o)) + '</span>'
+          : byId[me] ? (mine.length ? mine.map(function (sh) { return chip(sh, list); }).join(' ') : '<span class="sk off">Off</span>') : '';
+        html += '<button type="button" class="rp-row' + (x === t ? ' now' : '') + '" data-rpgo="' + x + '"' + (inside ? '' : ' disabled') + '><span class="rp-d"><b>' + Y.DAY3[dt.getUTCDay()] + '</b> ' + dt.getUTCDate() + '</span>' +
+          '<span class="rp-n muted small">' + (inside ? list.length + ' in' : '') + '</span>' + right + '</button>';
+      }
+      html += '</div><p class="muted small">Tap a day to see who’s in.</p>';
+    } else {
+      var x2 = s.day, list2 = dayShifts(x2), dt2 = d0(x2), mine2 = list2.filter(function (sh) { return sh.employee_id === me; });
+      var myOff = offOn(x2).filter(function (z) { return z.employee_id === me; })[0], c = Y.groupColour(group());
+      html += '<div class="rp-nav"><button class="btn small ghost" type="button" data-rpday="' + addDays(x2, -1) + '" aria-label="Day before"' + (x2 <= p.start_date ? ' disabled' : '') + '>‹</button>' +
+        '<b>' + (x2 === t ? 'Today, ' : '') + Y.esc(Y.DAY3[dt2.getUTCDay()] + ' ' + dt2.getUTCDate() + ' ' + MONTHS[dt2.getUTCMonth()]) + '</b>' +
+        '<button class="btn small ghost" type="button" data-rpday="' + addDays(x2, 1) + '" aria-label="Day after"' + (x2 >= p.end_date ? ' disabled' : '') + '>›</button></div>';
+      if (byId[me]) {
+        html += '<section class="me-next rp-me"' + (c ? ' style="--pc:' + Y.esc(c) + '"' : '') + '><div class="mn-when">You · ' + Y.esc(group().name) + '</div>' +
+          (myOff ? '<div class="mn-time">' + Y.esc(offLabel(myOff)) + '</div>'
+            : mine2.length ? mine2.map(function (sh) { var k = Y.shiftKind(sh, list2); return '<div class="mn-time">' + Y.esc(Y.shiftTime(sh.start_time, sh.end_time)) + '</div><div class="mn-sub">' + Y.esc([k ? Y.KIND_NAME[k] : '', sh.break_minutes ? sh.break_minutes + ' min break' : ''].filter(Boolean).join(' · ')) + '</div>'; }).join('')
+            : '<div class="mn-time">Day off</div>') + '</section>';
+      }
+      var others = list2.filter(function (sh) { return sh.employee_id !== me; });
+      html += '<section class="rp-card"><div class="rp-head"><b>' + (byId[me] ? 'Also in' : 'In') + '</b><span class="muted small">' + list2.length + ' on the floor</span></div>' +
+        (others.length ? others.map(function (sh) { var w = who(sh.employee_id); return '<div class="rp-row"><span class="rp-who"><button class="link" type="button" data-person="' + Y.esc(sh.employee_id) + '">' + Y.esc(w.name) + '</button><small>' + Y.esc(w.title) + '</small></span>' + chip(sh, list2) + '</div>'; }).join('')
+          : '<p class="muted small rp-none">Nobody else is on.</p>');
+      var off2 = offOn(x2).filter(function (z) { return z.employee_id !== me; });
+      if (off2.length) html += off2.map(function (o) { var w = who(o.employee_id); return '<div class="rp-row"><span class="rp-who"><button class="link" type="button" data-person="' + Y.esc(o.employee_id) + '">' + Y.esc(w.name) + '</button><small>' + Y.esc(w.title) + '</small></span><span class="sk ' + (o.kind === 'sick' ? 'sick' : 'hol') + '">' + Y.esc(offLabel(o)) + '</span></div>'; }).join('');
+      html += '</section><p class="muted small rp-key"><span class="sk sk-open">Opens</span> <span class="sk sk-mid">Middle</span> <span class="sk sk-close">Closes</span></p>';
+    }
+    body.innerHTML = html;
+    body.onclick = onPhone;
+  }
+  function onPhone(e) {
+    var b = e.target.closest('[data-rp]'); if (b) { s.phone = b.getAttribute('data-rp'); mount(); return; }
+    var dd = e.target.closest('[data-rpday]'); if (dd && !dd.disabled) { s.day = dd.getAttribute('data-rpday'); phonePaint(); return; }
+    var g = e.target.closest('[data-rpgo]'); if (g && !g.disabled) { s.day = g.getAttribute('data-rpgo'); s.phone = 'day'; phonePaint(); return; }
+    var pp = e.target.closest('[data-person]'); if (pp) Y.showPerson(pp.getAttribute('data-person'));
   }
   function setMode(m) {
     if (m === s.mode) return;
@@ -305,9 +371,8 @@
    * bank holidays, time off and sickness on top. Tapping a day changes just that day (other hours, or off), saved
    * straight away. Someone whose hours aren't set yet shows their usual days, faded, until they are. */
   function hm5(t) { return String(t).slice(0, 5); }
-  function shortTime(t) { var h = +t.slice(0, 2), m = t.slice(3, 5); h = h % 12 || 12; return h + (m === '00' ? '' : ':' + m); }
   function mins(t) { var x = String(t).split(':'); return +x[0] * 60 + +x[1]; }
-  function span(a, b) { return shortTime(hm5(a)) + '–' + shortTime(hm5(b)); }
+  function span(a, b) { return Y.shiftTime(a, b, true); }
   function workOf(id) { return (s.data.work || []).filter(function (w) { return w.employee_id === id; })[0] || {}; }
   // null: not set yet; {}: no set hours; otherwise their week by weekday
   function hoursOf(id) { var w = workOf(id); return w.hours === undefined ? null : w.hours; }
@@ -391,7 +456,7 @@
   // Change one day: their usual, different hours, or off. "Book time off instead" for holidays.
   function dayForm(id, dt, list, c) {
     var m = person(id), h = hoursOf(id), dw = d0(dt).getUTCDay(), set = h && h[dw], td = s.data.team_day || { start: '09:00', end: '17:30', brk: 30 };
-    var usualTxt = h == null ? 'their hours aren’t set yet' : set ? shortTime(set.s) + ' to ' + shortTime(set.e) + (set.b ? ' (' + set.b + ' min break)' : '') : 'off';
+    var usualTxt = h == null ? 'their hours aren’t set yet' : set ? Y.shiftTime(set.s, set.e) + (set.b ? ' (' + set.b + ' min break)' : '') : 'off';
     if (!c && Y.bankHoliday(dt) && set) usualTxt = 'off (bank holiday)';
     var cur = c ? (c.start_time ? 'other' : 'off') : 'usual';
     var a = c && c.start_time ? hm5(c.start_time) : set ? set.s : td.start, b = c && c.end_time ? hm5(c.end_time) : set ? set.e : td.end, brk = c && c.start_time ? (c.break_minutes || 0) : set ? set.b : td.brk;

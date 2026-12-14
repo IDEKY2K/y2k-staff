@@ -343,9 +343,11 @@ const SELF_ALL = ["preferred_name", "pronouns", "photo", "personal_mobile", "per
 const CLOCK_PRESET = { grace_min: 5, missed_out_hours: L.MAX_OPEN_H, default_radius_m: 150 };
 const PROFILE_PRESET = { skills: ["First Aid", "Fire Marshal"], self_edit: SELF_ALL };
 const BANK_PRESET = { region: "england-and-wales", auto: true, removed: [] as string[], checked_at: null as string | null };
+// Each place's colour (Admin > Shops and offices). Empty means the page's default: the shop's own logo colour.
+const COLOURS_PRESET = { places: {} as Record<string, string> };
 type Settings = {
   policy: typeof POLICY_DEFAULTS; roles: L.Roles; rules: L.RoleRules; leave: L.LeaveType[];
-  clock: typeof CLOCK_PRESET; profile: typeof PROFILE_PRESET; bank: typeof BANK_PRESET;
+  clock: typeof CLOCK_PRESET; profile: typeof PROFILE_PRESET; bank: typeof BANK_PRESET; colours: typeof COLOURS_PRESET;
 };
 async function settings(c?: Ctx | null): Promise<Settings> {
   if (c && c._set) return c._set;
@@ -360,6 +362,7 @@ async function settings(c?: Ctx | null): Promise<Settings> {
     clock: { ...CLOCK_PRESET, ...(v.get("clock") || {}) },
     profile: { ...PROFILE_PRESET, ...(v.get("profile") || {}) },
     bank: { ...BANK_PRESET, ...(v.get("bank_holidays") || {}) },
+    colours: { places: { ...((v.get("colours") || {}).places || {}) } },
   };
   if (c) c._set = out;
   return out;
@@ -369,9 +372,10 @@ async function policyGet(c?: Ctx | null) { return (await settings(c)).policy; }
 function pageSettings(s: Settings) {
   return {
     roles: s.roles, leave_types: s.leave, clock: s.clock, profile: s.profile, bank_holidays: { region: s.bank.region, auto: s.bank.auto },
+    colours: s.colours,
   };
 }
-const PRESETS = { roles: L.ROLE_PRESET, leave_types: L.LEAVE_PRESET, clock: CLOCK_PRESET, profile: PROFILE_PRESET, policy: POLICY_DEFAULTS };
+const PRESETS = { roles: L.ROLE_PRESET, leave_types: L.LEAVE_PRESET, clock: CLOCK_PRESET, profile: PROFILE_PRESET, policy: POLICY_DEFAULTS, colours: COLOURS_PRESET };
 const leaveOf = (s: Settings, key: string) => s.leave.find((t) => t.key === key) || s.leave.find((t) => t.key === "other")!;
 // Booking rows read from the database carry the kind in type (built-in) or leave_key (added in Admin).
 function kinds<T extends Record<string, any>>(rows: T[] | null | undefined): T[] {
@@ -1729,6 +1733,17 @@ function cleanProfile(v: any) {
   const on = (Array.isArray(v.self_edit) ? v.self_edit : []).map(String);
   return { skills: phraseList(v.skills, "skills"), self_edit: SELF_ALL.filter((k) => on.includes(k)) };
 }
+// One place's colour at a time: { id, colour: "#rrggbb" }, or colour "" to go back to the default.
+async function cleanColours(v: any, set: Settings) {
+  const id = String(v.id || ""), colour = String(v.colour || "").trim().toLowerCase();
+  if (!UUID.test(id)) throw new Http(400, "Bad place.");
+  const { data } = await db.from("staff_stores").select("id").eq("id", id).maybeSingle();
+  if (!data) throw new Http(404, "That place doesn't exist.");
+  if (colour && !/^#[0-9a-f]{6}$/.test(colour)) throw new Http(400, "Pick a colour.");
+  const places = { ...set.colours.places };
+  if (colour) places[id] = colour; else delete places[id];
+  return { places };
+}
 async function settingsSave(c: Ctx, body: any) {
   const key = String(body.key || ""), v = body.value;
   if (!v || typeof v !== "object") throw new Http(400, "Nothing to save.");
@@ -1738,6 +1753,7 @@ async function settingsSave(c: Ctx, body: any) {
     : key === "clock" ? cleanClock(v)
     : key === "profile" ? cleanProfile(v)
     : key === "bank_holidays" ? { ...set.bank, auto: !!v.auto }
+    : key === "colours" ? await cleanColours(v, set)
     : null;
   if (!value) throw new Http(400, "Unknown setting.");
   await saveSetting(c, key, value);

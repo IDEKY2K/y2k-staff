@@ -128,7 +128,7 @@
   function card(p, me) {
     var s = statusOf(p), m = managerNames(p).map(function (x) { return x.split(' ')[0]; });
     return '<button class="row" type="button" data-person="' + esc(p.id) + '">' + Y.avatar(p) +
-      '<span class="who"><b>' + esc(Y.name(p) || 'Vacant role') + (p.pronouns ? ' <span class="pro">' + esc(p.pronouns) + '</span>' : '') + (me && me === p ? ' <span class="chip you">You</span>' : '') + '</b><span>' +
+      '<span class="who"><b>' + esc(Y.name(p) || 'Hiring') + (p.pronouns ? ' <span class="pro">' + esc(p.pronouns) + '</span>' : '') + (me && me === p ? ' <span class="chip you">You</span>' : '') + '</b><span>' +
       esc([p.job_title, p.location].filter(Boolean).join(' · ')) + '</span>' + (m.length ? '<span class="mgr">Reports to ' + esc(m.join(' & ')) + '</span>' : '') + '</span>' +
       (s === 'vacant' ? '<span class="chip warn">Vacant</span>' : s === 'leaver' ? '<span class="chip">Leaver</span>' : p.old_profile ? '<span class="chip">Old profile</span>' : '') +
       '</button>';
@@ -254,7 +254,7 @@
     }).join('') + '</tr>';
     var body = rows.map(function (p) {
       return '<tr data-id="' + esc(p.id) + '"' + (p.active === false ? ' class="left"' : '') + '>' + VC.map(function (c) {
-        if (c.key === 'name') return '<td class="sticky"><div class="namecell">' + Y.avatar(p) + '<button type="button" data-person="' + esc(p.id) + '">' + esc(Y.name(p) || 'Vacant role') + '</button>' +
+        if (c.key === 'name') return '<td class="sticky"><div class="namecell">' + Y.avatar(p) + '<button type="button" data-person="' + esc(p.id) + '">' + esc(Y.name(p) || 'Hiring') + '</button>' +
           (p.role_status === 'Hiring' ? ' <span class="chip warn">Vacant</span>' : '') + '</div></td>';
         var txt = cellText(c, p), editable = !c.readonly;
         return '<td class="c' + (editable ? ' edit' : '') + (txt ? '' : ' empty-cell') + '"' + (editable ? ' data-key="' + c.key + '" tabindex="0"' : '') + ' title="' + esc(txt) + '">' + esc(txt) + '</td>';
@@ -359,9 +359,9 @@
       var m = match(p); if (filtering && m) hits++;
       var only = '';
       if (ctx && ctx.length > 1 && keyOf[p.id].indexOf(',') < 0) { var mg = on[keyOf[p.id]]; if (mg) only = '<span class="t only">Reports to ' + esc(Y.first(mg)) + ' only</span>'; }
-      if (p.role_status === 'Hiring' && Y.name(p)) only += '<span class="t only">Vacant role</span>';
+      if (p.role_status === 'Hiring' && Y.name(p)) only += '<span class="t only">Hiring</span>';
       return '<button type="button" class="oc' + (p.role_status === 'Hiring' ? ' vac' : '') + (filtering ? (m ? ' hit' : ' dim') : '') + '" data-person="' + esc(p.id) + '">' + Y.avatar(p) +
-        '<span><b>' + esc(Y.name(p) || 'Vacant role') + '</b><span class="t">' + esc(p.job_title || '') + '</span><span class="t">' + esc(p.location || '') + '</span>' + only + '</span></button>';
+        '<span><b>' + esc(Y.name(p) || 'Hiring') + '</b><span class="t">' + esc(p.job_title || '') + '</span><span class="t">' + esc(p.location || '') + '</span>' + only + '</span></button>';
     }
     function byFull(a, b) { return (a.full_name || '').localeCompare(b.full_name || ''); }
     function locRank(p) { var i = locs.indexOf(p.location || ''); return i < 0 ? 99 : i; }
@@ -424,8 +424,14 @@
       '<div class="org-wrap"><ul class="org" style="zoom:' + ui.zoom + '">' + html + '</ul></div>' +
       (loose.length ? '<div class="loose"><h3>No line manager set <span class="muted">' + loose.length + '</span></h3><div class="loose-list">' + loose.sort(byFull).map(function (p) { return '<div class="grp">' + oc(p) + '</div>'; }).join('') + '</div></div>' : '')
       : '<div class="empty-note">No one in the directory yet.</div>';
-    // wide screens: start with the top of the chart in the middle of the box
-    var ow = view.querySelector('.org-wrap'); if (ow && ow.scrollWidth > ow.clientWidth) ow.scrollLeft = (ow.scrollWidth - ow.clientWidth) / 2;
+    // wide screens: open fitted to the box (until someone picks a zoom themselves), and if it still doesn't
+    // fit at the smallest readable size, start with the top of the chart in the middle of the box
+    var ow = view.querySelector('.org-wrap'), oo = ow && ow.querySelector('.org');
+    if (oo && !pref('zoom') && window.matchMedia && window.matchMedia('(min-width: 701px)').matches) {
+      var fz = Math.min(1, Math.max(0.7, Math.floor((ow.clientWidth - 16) / (oo.scrollWidth / ui.zoom) * 100) / 100));
+      if (fz !== ui.zoom) { ui.zoom = fz; oo.style.zoom = fz; var zv0 = view.querySelector('#zoomval'); if (zv0) zv0.textContent = Math.round(fz * 100) + '%'; }
+    }
+    if (ow && ow.scrollWidth > ow.clientWidth) ow.scrollLeft = (ow.scrollWidth - ow.clientWidth) / 2;
     var firstHit = view.querySelector('.oc.hit'); if (firstHit && filtering) firstHit.scrollIntoView({ block: 'nearest', inline: 'center' });
   }
   function setZoom(nz, cx, cy) {
@@ -435,7 +441,7 @@
     var r = w.getBoundingClientRect();
     if (cx == null) { cx = r.width / 2; cy = Math.min(r.height, window.innerHeight - r.top) / 2; }
     var k = nz / ui.zoom, ax = w.scrollLeft + cx, ay = window.scrollY + r.top + cy;
-    ui.zoom = nz; setPref('zoom', nz === 1 ? '' : String(nz));
+    ui.zoom = nz; setPref('zoom', String(nz));
     o.style.zoom = nz;
     var zv = view.querySelector('#zoomval'); if (zv) zv.textContent = Math.round(nz * 100) + '%';
     w.scrollLeft = ax * k - cx;

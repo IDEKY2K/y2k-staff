@@ -11,7 +11,6 @@
   var view;
   var addDays = Y.addDays, d0 = Y.d0, num = Y.num;
   function monday(str) { return addDays(str, -((Y.dow(str) + 6) % 7)); }
-  function shortTime(t) { var h = +t.slice(0, 2), m = t.slice(3, 5); return (h % 12 || 12) + (m === '00' ? '' : ':' + m) + (h < 12 ? 'am' : 'pm'); }
   function hours(sh) { var a = sh.start_time.split(':'), b = sh.end_time.split(':'); return Math.max(0, (+b[0] * 60 + +b[1] - (+a[0] * 60 + +a[1]) - (sh.break_minutes || 0)) / 60); }
 
   function people() { return Y.state().employees.filter(Y.live).sort(Y.byName); }
@@ -53,17 +52,28 @@
     var managers = (e.line_manager_ids || []).map(function (id) { return st.byId[id]; }).filter(Boolean).map(Y.name);
     var left = d.allowance == null ? null : num(d.allowance - used);
 
-    var html = '<div class="me-head">' + Y.avatar(e, true) + '<div><h1>' + esc(Y.name(e)) + '</h1>' +
-      '<div class="muted">' + esc([e.job_title, e.location].filter(Boolean).join(' · ')) + '</div>' +
-      (managers.length ? '<div class="muted small">Manager: ' + esc(managers.join(' and ')) + '</div>' : '') + '</div>' +
-      '<span class="grow"></span><button class="btn primary" type="button" data-x="ask">Ask for time off</button></div>';
-
-    html += '<div class="me-grid">' + (s.mode === 'page' ? details(e) : '') + '<div class="me-main"><div class="tiles">' +
-      tile('Holiday left', left == null ? '–' : left, left == null ? 'Allowance not set yet' : 'of ' + num(d.allowance) + ' days in ' + y, left != null && left < 0 ? 'bad' : '') +
-      tile('Holiday used', num(used), 'days booked in ' + y + (bh ? ', with ' + bh + ' bank holidays' : '')) +
-      tile('Waiting', num(waitDays), waiting.length ? (waiting.length === 1 ? '1 request with your manager' : waiting.length + ' requests with your manager') : 'nothing waiting', waiting.length ? 'warn' : '') +
-      tile('Sick', sick, sickTimes ? (sickTimes === 1 ? 'days, 1 time this year' : 'days, ' + sickTimes + ' times this year') : 'days this year') +
-      '</div>';
+    var leftTxt = left == null ? 'Allowance not set yet' : 'of ' + num(d.allowance) + ' days in ' + y;
+    var html;
+    if (s.mode === 'page') {
+      // My page leads with today: the next shift (and clocking in), then a one-line holiday summary, then the weeks.
+      html = '<div class="me-head">' + Y.avatar(e, true) + '<div><h1>' + esc(Y.name(e)) + '</h1>' +
+        '<div class="muted">' + esc([e.job_title, e.location].filter(Boolean).join(' · ')) + '</div>' +
+        (managers.length ? '<div class="muted small">Manager: ' + esc(managers.join(' and ')) + '</div>' : '') + '</div></div>';
+      html += '<div class="me-grid"><div class="me-main">' + nextShift(p) +
+        '<div class="me-strip">' + strip(left == null ? '–' : left, 'days left', left != null && left < 0 ? 'bad' : '', leftTxt) +
+        strip(num(waitDays), 'waiting', waiting.length ? 'warn' : '', waiting.length ? 'With your manager' : 'Nothing waiting') +
+        strip(sick, 'sick days', '', 'This year') +
+        '<button class="btn" type="button" data-x="ask">Ask for time off</button></div>';
+    } else {
+      // Time off: no second copy of the name card, straight to the numbers that matter here.
+      html = '<div class="me-head to-head"><h1>Time off</h1><span class="grow"></span><button class="btn primary" type="button" data-x="ask">Ask for time off</button></div>';
+      html += '<div class="me-grid"><div class="me-main"><div class="tiles">' +
+        tile('Holiday left', left == null ? '–' : left, leftTxt, left != null && left < 0 ? 'bad' : '') +
+        tile('Holiday used', num(used), 'days booked in ' + y + (bh ? ', with ' + bh + ' bank holidays' : '')) +
+        tile('Waiting', num(waitDays), waiting.length ? (waiting.length === 1 ? '1 request with your manager' : waiting.length + ' requests with your manager') : 'nothing waiting', waiting.length ? 'warn' : '') +
+        tile('Sick', sick, sickTimes ? (sickTimes === 1 ? 'days, 1 time this year' : 'days, ' + sickTimes + ' times this year') : 'days this year') +
+        '</div>';
+    }
 
     if (s.mode === 'page') html += '<section class="me-sect"><h2>My next four weeks</h2>' + weeks(p) + '</section>';
     else html += teamOff(d);
@@ -89,7 +99,7 @@
         (x.fit_note ? '<span class="chip">Fit note</span>' : '') + '</li>';
     }).join('') + '</ul>' : '<p class="muted">None this year.</p>') + '</section>';
 
-    html += '</div><section class="me-sect me-rules"><h2>How time off works</h2>' + rules(p) + '</section></div>';
+    html += '</div>' + (s.mode === 'page' ? details(e) : '') + '<section class="me-sect me-rules"><h2>How time off works</h2>' + rules(p) + '</section></div>';
 
     view.querySelector('#me-body').innerHTML = html;
     var dt = view.querySelector('.me-details');
@@ -114,6 +124,37 @@
   }
   function tile(label, big, small, cls) {
     return '<div class="tile ' + (cls || '') + '"><span class="eyebrow">' + esc(label) + '</span><b>' + esc(String(big)) + '</b><span class="muted small">' + esc(small) + '</span></div>';
+  }
+  function strip(big, label, cls, title) {
+    return '<div class="ms ' + (cls || '') + '" title="' + esc(title) + '"><b>' + esc(String(big)) + '</b><span>' + esc(label) + '</span></div>';
+  }
+  // The card at the top of My page: their shift today (with Clock in), or the next one coming up.
+  function nextShift(p) {
+    var d = s.data, t = Y.today(), mine = Y.rotaGroupsFor(p), h = mine.some(function (g) { return g.rota_mode !== 'shifts'; }) ? Y.hoursOf(p.id) : null;
+    var offDay = {};
+    d.holidays.forEach(function (hh) { if (hh.status === 'approved') for (var x = hh.start_date; x <= hh.end_date; x = addDays(x, 1)) offDay[x] = Y.leave(Y.typeOf(hh)).label; });
+    d.sickness.forEach(function (k) { var end = k.end_date || t; for (var x = k.start_date; x <= end; x = addDays(x, 1)) offDay[x] = 'Off sick'; });
+    var offs = {}; (d.off_days || []).forEach(function (x) { offs[x] = 1; });
+    for (var i = 0; i < 28; i++) {
+      var x = addDays(t, i), list = d.shifts.filter(function (sh) { return sh.shift_date === x; }).sort(function (a, b) { return a.start_time < b.start_time ? -1 : 1; });
+      if (offDay[x] && i === 0) return card(x, null, offDay[x]);
+      if (offDay[x]) continue;
+      if (!list.length && h && h[Y.dow(x)] && !offs[x] && !Y.bankHoliday(x)) list = [{ start_time: h[Y.dow(x)].s, end_time: h[Y.dow(x)].e, set: true }];
+      if (list.length) return card(x, list);
+    }
+    return '';
+    function card(x, list, offLabel) {
+      var when = x === t ? 'Today' : x === addDays(t, 1) ? 'Tomorrow' : Y.niceDay(x);
+      var g = list && list[0].group_id ? Y.state().groups.filter(function (z) { return z.id === list[0].group_id; })[0] : null;
+      var where = g ? g.name : p.location || '';
+      var c = g ? Y.groupColour(g) : Y.placeColour(p.location);
+      var me = !Y.viewing() && Y.state().me_id === p.id;
+      return '<section class="me-next"' + (c ? ' style="--pc:' + esc(c) + '"' : '') + '><div class="mn-when">' + esc(when) + (where ? ' · ' + esc(where) : '') + '</div>' +
+        (offLabel ? '<div class="mn-time">' + esc(offLabel) + '</div>'
+          : '<div class="mn-time">' + list.map(function (sh) { return esc(Y.shiftTime(sh.start_time, sh.end_time)); }).join('<br>') + '</div>' +
+            '<div class="mn-sub">' + esc(list[0].set ? 'Your set hours' : list[0].break_minutes ? list[0].break_minutes + ' min break' : '') + '</div>') +
+        (me && x === t && !offLabel ? '<a class="btn mn-btn" href="#clock">Clock in or out</a>' : '') + '</section>';
+    }
   }
   function kvRow(k, v) { return v ? '<dt>' + esc(k) + '</dt><dd>' + esc(v) + '</dd>' : ''; }
   function rules(p) {
@@ -164,7 +205,7 @@
           inner = list.map(function (sh) {
             hrs += hours(sh);
             var g = Y.state().groups.filter(function (z) { return z.id === sh.group_id; })[0];
-            return '<span class="t">' + esc(shortTime(sh.start_time) + '–' + shortTime(sh.end_time)) + '</span>' +
+            return '<span class="t">' + esc(Y.shiftTime(sh.start_time, sh.end_time)) + '</span>' +
               (sh.change ? '<span class="g">Changed</span>' : g && mine.length > 1 ? '<span class="g">' + esc(g.name) + '</span>' : '');
           }).join('');
           if (o && o.k === 'asked') inner += '<span class="g">Time off asked</span>';
