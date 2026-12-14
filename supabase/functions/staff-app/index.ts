@@ -2040,7 +2040,15 @@ function weekStartOf(v: unknown) {
 async function weekRows(c: Ctx, g: any, ws: string) {
   const we = L.addDays(ws, 6), o = await org(c), nowIso = new Date().toISOString(), ck = (await settings(c)).clock;
   const { data: gsh } = isOffice(g) ? { data: [] } : await db.from("rota_shifts").select("employee_id,group_id,shift_date").eq("group_id", g.id).gte("shift_date", ws).lte("shift_date", we).limit(3000);
-  const ids = [...new Set([...(o.members.get(g.id) || []), ...(await onPublished(gsh || [])).map((x: any) => x.employee_id)])];
+  // A shop's timesheet: the people based there, plus anyone on its published rota that week. Someone who can
+  // also work here (an extra place) but is based at another shop is on that shop's timesheet unless they worked here.
+  let mem: string[] = o.members.get(g.id) || [];
+  if (!isOffice(g)) {
+    const shopNames = new Set(o.groups.filter((x: any) => x.kind === "shop" && x.store_id).map((x: any) => o.storeName.get(x.store_id)));
+    const here = o.storeName.get(g.store_id);
+    mem = mem.filter((id) => { const loc = o.byId.get(id)?.location; return loc === here || !shopNames.has(loc); });
+  }
+  const ids = [...new Set([...mem, ...(await onPublished(gsh || [])).map((x: any) => x.employee_id)])];
   if (!ids.length) return [];
   const [shifts, evs, hol, sick, tsw] = await Promise.all([
     planned(c, ws, we, ids),

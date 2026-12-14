@@ -388,6 +388,7 @@
       ? 'Everyone here works set hours, so there’s nothing to build or publish. Tap a day to change just that day: it saves straight away and they’ll see it. Set hours changes someone’s usual week. Time off and sick days come from the Time off tab.'
       : 'Everyone here works set hours each week. A day that’s different from usual is marked.') + '</p>';
     if (!mem.length) { view.querySelector('#rota-body').innerHTML = '<p class="muted">Nobody is on this team yet. Add people in Admin, Teams and rotas.</p>'; return; }
+    var given = {}; Object.keys(chg).forEach(function (k) { given[k.split('|')[0]] = 1; });
     for (var w = 0; w * 7 < all.length; w++) {
       var wk = all.slice(w * 7, w * 7 + 7);
       html += '<div class="dweek"><h3 class="eyebrow">Week of ' + Y.esc(niceDate(wk[0])) + '</h3><div class="scroll"><table class="days office' + (edit ? ' editing' : '') + '"><thead><tr><th class="nm">Name</th>' +
@@ -396,7 +397,8 @@
           return '<th class="' + (x.getUTCDay() % 6 === 0 ? 'we' : '') + (dt === t ? ' now' : '') + (bh ? ' bh' : '') + '"' + (bh ? ' title="' + Y.esc(bh) + '"' : '') + '>' + DOW[x.getUTCDay()] + '<small>' + x.getUTCDate() + ' ' + MONTHS[x.getUTCMonth()].slice(0, 3) + '</small>' + (bh ? '<em>Bank hol</em>' : '') + '</th>';
         }).join('') + '<th class="tot">Hours</th></tr></thead><tbody>';
       mem.forEach(function (m) {
-        var h = hoursOf(m.id), line = hoursLine(h), usual = h == null ? (Y.usualDays(person(m.id)) || [1, 2, 3, 4, 5]) : null, total = 0;
+        // no set hours, but days on the rota this month: those days are their week, so no "In" guesses around them
+        var h = hoursOf(m.id), line = hoursLine(h), usual = h == null && !given[m.id] ? (Y.usualDays(person(m.id)) || [1, 2, 3, 4, 5]) : null, total = 0;
         html += '<tr><td class="nm"><button class="link" type="button" data-person="' + Y.esc(m.id) + '">' + Y.esc(m.name) + '</button>' +
           (edit && (m.id !== Y.state().me_id || Y.rank() >= 3) ? '<button class="hrs ' + line.cls + '" type="button" data-hours="' + Y.esc(m.id) + '" title="Set hours">' + Y.esc(line.t) + '</button>' : '<small class="hrs ' + line.cls + '">' + Y.esc(line.t) + '</small>') + '</td>' + wk.map(function (dt) {
           var k = m.id + '|' + dt, list = plan[k] || [], c = chg[k], o = off[k], dw = d0(dt).getUTCDay(), bh = Y.bankHoliday(dt);
@@ -425,7 +427,7 @@
           var k = m.id + '|' + dt, h = hoursOf(m.id);
           if (off[k]) return false;
           if ((plan[k] || []).length) return true;
-          return h == null && !Y.bankHoliday(dt) && !(chg[k] && !chg[k].start_time) && (Y.usualDays(person(m.id)) || [1, 2, 3, 4, 5]).indexOf(dw) >= 0;
+          return h == null && !given[m.id] && !Y.bankHoliday(dt) && !(chg[k] && !chg[k].start_time) && (Y.usualDays(person(m.id)) || [1, 2, 3, 4, 5]).indexOf(dw) >= 0;
         }).length;
         return '<td class="' + (dw % 6 === 0 ? 'we' : '') + '">' + (n || '–') + '</td>';
       }).join('') + '<td></td></tr></tfoot></table></div></div>';

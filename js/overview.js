@@ -101,15 +101,20 @@
       var g = sec.group, mode = g ? (g.rota_mode === 'shifts' ? 'shifts' : 'office') : 'office';
       var period = g ? data.periods.filter(function (p) { return p.group_id === g.id && p.start_date <= r.to && p.end_date >= r.from; })[0] : null;
       var rows = sec.people.map(function (p) {
-        var usual = Y.usualDays(p) || [];
+        // no set hours but days on the rota in this range: those are their days, so no usual-day guesses
+        var given = dates.some(function (d) { return (shifts[p.id + '|' + d] || []).some(function (x) { return x.change; }); });
+        var usual = given ? [] : Y.usualDays(p) || [];
         var cells = dates.map(function (d) {
-          var k = p.id + '|' + d, sh = shifts[k] || [], of = off[k], ask = asked[k], bh = Y.bankHoliday(d), w = Y.dow(d);
+          var k = p.id + '|' + d, allSh = shifts[k] || [], of = off[k], ask = asked[k], bh = Y.bankHoliday(d), w = Y.dow(d);
+          // in a shop's section, a shift at another shop shows as "at <shop>" and doesn't count towards this shop's cover
+          var sh = mode === 'shifts' && g ? allSh.filter(function (x) { return x.change || !x.group_id || x.group_id === g.id; }) : allSh;
+          var away = allSh.filter(function (x) { return sh.indexOf(x) < 0; });
           // office people whose set hours aren't in yet: their usual days, as before
-          var c = { d: d, shifts: sh, off: of, ask: ask, bh: bh, we: w % 6 === 0, usual: !sh.length && !of && mode === 'office' && Y.hoursOf(p.id) == null && usual.indexOf(w) >= 0 && !Y.shopRole(p), flags: [] };
+          var c = { d: d, shifts: sh, off: of, ask: ask, bh: bh, we: w % 6 === 0, away: away, usual: !allSh.length && !of && mode === 'office' && Y.hoursOf(p.id) == null && usual.indexOf(w) >= 0 && !Y.shopRole(p), flags: [] };
           if (c.usual && bh) { c.usual = false; c.bhday = true; }
-          if (of && sh.length) c.flags.push(of.kind === 'sick' ? 'On a rota while off sick' : 'On a rota on a day off');
-          if (sh.length > 1) {
-            var ss = sh.slice().sort(function (a, b) { return a.start_time < b.start_time ? -1 : 1; });
+          if (of && allSh.length) c.flags.push(of.kind === 'sick' ? 'On a rota while off sick' : 'On a rota on a day off');
+          if (allSh.length > 1) {
+            var ss = allSh.slice().sort(function (a, b) { return a.start_time < b.start_time ? -1 : 1; });
             for (var i = 1; i < ss.length; i++) if (mins(ss[i].start_time) < mins(ss[i - 1].end_time)) c.flags.push('Two shifts at once' + (ss[i].group_id !== ss[i - 1].group_id ? ' (' + names(ss, groupById) + ')' : ''));
           }
           c.working = !!sh.length && !of || c.usual;
@@ -196,6 +201,10 @@
       cls += ' in' + (c.shifts.some(function (x) { return x.change; }) ? ' chg' : '') + (kind ? ' sk-' + kind : '');
       title = (kind ? Y.KIND_NAME[kind] + ': ' : '') + c.shifts.map(function (x) { return Y.shiftTime(x.start_time, x.end_time); }).join(', ');
       inner = week ? Y.shiftTime(sh.start_time, sh.end_time, true) + (c.shifts.length > 1 ? '<sup>+' + (c.shifts.length - 1) + '</sup>' : '') : sh.start_time.slice(0, 2);
+    } else if (c.away && c.away.length) {
+      var at = c.away.map(function (x) { var gg = Y.state().groups.filter(function (q) { return q.id === x.group_id; })[0]; return gg ? gg.name : 'another rota'; }).filter(function (x, i, a) { return a.indexOf(x) === i; }).join(' and ');
+      cls += ' away'; title = 'At ' + at + ': ' + c.away.map(function (x) { return Y.shiftTime(x.start_time, x.end_time); }).join(', ');
+      inner = week ? 'At ' + esc(at) : '↗';
     } else if (c.bhday) { cls += ' bhday'; inner = week ? 'Bank hol' : 'BH'; title = c.bh; }
     else if (c.usual) { cls += ' usual'; inner = week ? 'In' : '•'; title = 'Usual day in'; }
     if (c.ask && !c.off) { cls += ' ask'; title = (title ? title + '. ' : '') + 'Time off asked for'; if (!c.shifts.length && !c.usual) inner = week ? 'Asked' : '?'; }

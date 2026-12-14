@@ -60,9 +60,9 @@
         '<div class="muted">' + esc([e.job_title, e.location].filter(Boolean).join(' · ')) + '</div>' +
         (managers.length ? '<div class="muted small">Manager: ' + esc(managers.join(' and ')) + '</div>' : '') + '</div></div>';
       html += '<div class="me-grid"><div class="me-main">' + nextShift(p) +
-        '<div class="me-strip">' + strip(left == null ? '–' : left, 'days left', left != null && left < 0 ? 'bad' : '', leftTxt) +
+        '<div class="me-strip">' + strip(left == null ? '–' : left, left === 1 ? 'day left' : 'days left', left != null && left < 0 ? 'bad' : '', leftTxt) +
         strip(num(waitDays), 'waiting', waiting.length ? 'warn' : '', waiting.length ? 'With your manager' : 'Nothing waiting') +
-        strip(sick, 'sick days', '', 'This year') +
+        strip(sick, sick === 1 ? 'sick day' : 'sick days', '', 'This year') +
         '<button class="btn" type="button" data-x="ask">Ask for time off</button></div>';
     } else {
       // Time off: no second copy of the name card, straight to the numbers that matter here.
@@ -180,7 +180,9 @@
     var mine = Y.rotaGroupsFor(p);
     var rotas = mine.filter(function (g) { return g.rota_mode === 'shifts'; }), office = mine.length > rotas.length;
     var h = office ? Y.hoursOf(p.id) : null;
-    var usual = office && h == null ? Y.usualDays(p) || [1, 2, 3, 4, 5] : null;
+    // no set hours, but their days are on the team's rota: those are their days (no guesses, nothing "changed")
+    var given = office && h == null && s.data.shifts.some(function (sh) { return sh.change; });
+    var usual = office && h == null && !given ? Y.usualDays(p) || [1, 2, 3, 4, 5] : null;
     if (!mine.length) return '<p class="muted">You’re not on a rota yet. Your time off and sick days are below.</p>';
     var gids = {}; rotas.forEach(function (g) { gids[g.id] = g; });
     var byDay = {}; d.shifts.forEach(function (sh) { (byDay[sh.shift_date] = byDay[sh.shift_date] || []).push(sh); });
@@ -192,7 +194,7 @@
     });
     d.sickness.forEach(function (k) { var end = k.end_date || t; for (var x = k.start_date; x <= end; x = addDays(x, 1)) off[x] = { k: 'sick' }; });
     function out(x) { return d.published.some(function (pp) { return gids[pp.group_id] && pp.start_date <= x && pp.end_date >= x; }); }
-    var html = office && h != null && !Object.keys(h).length ? '' : office && h == null ? '<p class="muted small">Your set hours aren’t in yet, so your usual days show as in.</p>' : '';
+    var html = office && h != null && !Object.keys(h).length ? '' : office && h == null && !given ? '<p class="muted small">Your set hours aren’t in yet, so your usual days show as in.</p>' : '';
     for (var w = 0; w < 4; w++) {
       var wk = [], hrs = 0;
       for (var i = 0; i < 7; i++) wk.push(addDays(start, w * 7 + i));
@@ -201,17 +203,17 @@
         if (o && o.k === 'hol') { cls += Y.leave(o.type).allowance ? ' hol' : ' leave'; inner = Y.leave(o.type).label; }
         else if (o && o.k === 'sick') { cls += ' sick'; inner = 'Sick'; }
         else if (list.length) {
-          cls += ' in' + (list.some(function (sh) { return sh.change; }) ? ' chg' : '');
+          cls += ' in' + (h && list.some(function (sh) { return sh.change; }) ? ' chg' : '');
           inner = list.map(function (sh) {
             hrs += hours(sh);
             var g = Y.state().groups.filter(function (z) { return z.id === sh.group_id; })[0];
             return '<span class="t">' + esc(Y.shiftTime(sh.start_time, sh.end_time)) + '</span>' +
-              (sh.change ? '<span class="g">Changed</span>' : g && mine.length > 1 ? '<span class="g">' + esc(g.name) + '</span>' : '');
+              (sh.change && h ? '<span class="g">Changed</span>' : g && mine.length > 1 ? '<span class="g">' + esc(g.name) + '</span>' : '');
           }).join('');
           if (o && o.k === 'asked') inner += '<span class="g">Time off asked</span>';
         } else if (offs[x]) { cls += ' off chg'; inner = 'Off<span class="g">Changed</span>'; }
         else if (h && h[dw] && bh) { cls += ' bh'; inner = 'Bank holiday'; }
-        else if (h) { cls += ' off'; inner = o && o.k === 'asked' ? 'Asked' : 'Off'; }
+        else if (h || given) { cls += ' off'; inner = o && o.k === 'asked' ? 'Asked' : 'Off'; }
         else if (usual) {
           if (bh && usual.indexOf(dw) >= 0) { cls += ' bh'; inner = 'Bank holiday'; }
           else if (usual.indexOf(dw) >= 0) { cls += ' in usual'; inner = o && o.k === 'asked' ? 'In<span class="g">Time off asked</span>' : 'In'; }

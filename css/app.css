@@ -576,6 +576,7 @@ table.ov td sup { font-size: 9px; margin-left: 1px; }
 table.ov td.we { background: color-mix(in srgb, var(--sunk) 65%, transparent); }
 table.ov td.now { background: color-mix(in srgb, var(--accent) 7%, transparent); }
 table.ov td.in > span { background: var(--accent-soft); color: var(--fg); }
+table.ov td.away > span { background: transparent; color: var(--muted); border: 1px dashed var(--line); font-weight: 500; }
 table.ov td.usual > span { color: var(--accent); box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--accent) 45%, transparent); }
 table.ov td.hol > span { background: var(--warn-soft); color: var(--warn); }
 table.ov td.leave > span { background: var(--leave-soft); color: var(--leave); }

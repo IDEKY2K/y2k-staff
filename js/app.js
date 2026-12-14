@@ -528,7 +528,11 @@
     var placed = {}, take = function (list) { return list.filter(function (p) { if (placed[p.id]) return false; placed[p.id] = 1; return true; }); };
     var mk = function (g) { return { id: g.id, name: g.name, kind: g.kind, group: g, people: [] }; };
     var teams = state.groups.filter(function (g) { return g.kind === 'team'; }).map(function (g) { var x = mk(g); x.people = take(membersOf(g)); return x; });
-    var shops = state.groups.filter(function (g) { return g.kind === 'shop'; }).map(function (g) { var x = mk(g); x.people = take(membersOf(g)); return x; });
+    // shops: everyone under their home shop first, then anyone only on a shop as an extra place
+    var shopGs = state.groups.filter(function (g) { return g.kind === 'shop'; }), home = {};
+    shopGs.forEach(function (g) { take(membersOf(g).filter(function (p) { return storeName(g.store_id) === p.location; })).forEach(function (p) { home[p.id] = g.id; }); });
+    shopGs.forEach(function (g) { take(membersOf(g)).forEach(function (p) { home[p.id] = g.id; }); });
+    var shops = shopGs.map(function (g) { var x = mk(g); x.people = membersOf(g).filter(function (p) { return home[p.id] === g.id; }); return x; });
     var out = shops.concat(teams);
     var rest = state.employees.filter(function (p) { return live(p) && !placed[p.id]; }).sort(byName);
     if (rest.length) out.push({ id: 'other', name: 'Everyone else', kind: 'other', group: null, people: rest });
