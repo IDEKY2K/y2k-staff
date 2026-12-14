@@ -286,7 +286,8 @@
   function avatar(p, big) {
     var cls = 'av' + (big ? ' lg' : '');
     if (p && p.photo_url) return '<span class="' + cls + '"><img src="' + esc(p.photo_url) + '" alt="" loading="lazy" decoding="async"></span>';
-    return '<span class="' + cls + '" aria-hidden="true">' + esc(p && p.role_status === 'Hiring' ? '?' : initials(p)) + '</span>';
+    var c = p && p.role_status !== 'Hiring' && p.location ? placeColour(p.location) : '';
+    return '<span class="' + cls + (c ? ' tint' : '') + '" aria-hidden="true"' + (c ? ' style="--pc:' + esc(c) + '"' : '') + '>' + esc(p && p.role_status === 'Hiring' ? '?' : initials(p)) + '</span>';
   }
   function fmtDate(d) {
     if (!d) return '';
@@ -467,7 +468,7 @@
       box.innerHTML = '<table class="grid prota"><tbody>' + list.map(function (sh) {
         var hrs = Math.max(0, (toMin(sh.end_time) - toMin(sh.start_time) - (sh.break_minutes || 0)) / 60);
         return '<tr class="' + (sh.shift_date < t ? 'past' : sh.shift_date === t ? 'now' : '') + '"><td>' + esc(niceDay(sh.shift_date)) + '</td>' +
-          '<td class="mono">' + esc(sh.start_time.slice(0, 5) + '–' + sh.end_time.slice(0, 5)) + '</td><td class="mono">' + (Math.round(hrs * 100) / 100) + 'h</td>' +
+          '<td class="mono">' + esc(shiftTime(sh.start_time, sh.end_time)) + '</td><td class="mono">' + (Math.round(hrs * 100) / 100) + 'h</td>' +
           '<td><a href="#rota?group=' + esc(sh.group_id || '') + '&month=' + sh.shift_date.slice(0, 7) + '">' + esc(groupName(sh.group_id)) + '</a></td></tr>';
       }).join('') + '</tbody></table>' + (open ? '<p>' + open + '</p>' : '');
     }).catch(function () { var box = $('p-rota'); if (box) box.textContent = 'Couldn’t load the rota.'; });
@@ -833,9 +834,26 @@
   function paintTabs(active) {
     if (active) activeTab = active;
     var list = tabsFor();
-    $('tabs').innerHTML = list.map(function (t) {
-      return '<button class="tab" type="button" data-tab="' + t.id + '"' + (t.id === activeTab ? ' aria-current="page"' : '') + '>' + esc(t.label) + ' ' + badgeFor(t.id) + '</button>';
+    // On a computer the menu is grouped: the day to day, then hours and money, then Admin. Managers and up
+    // find My page and Clock in under their name on the right; staff keep them in the menu.
+    var GROUP = { today: 1, team: 1, me: 1, clock: 1, rota: 1, holiday: 1, people: 1, timesheets: 2, payroll: 2, pay: 2, admin: 3 };
+    var under = rank() >= 1 && state.me_id ? ['me', 'clock'] : [];
+    var last = 0;
+    $('tabs').innerHTML = list.filter(function (t) { return under.indexOf(t.id) < 0; }).map(function (t) {
+      var gap = last && GROUP[t.id] !== last; last = GROUP[t.id];
+      return (gap ? '<span class="tab-gap" aria-hidden="true"></span>' : '') + '<button class="tab" type="button" data-tab="' + t.id + '"' + (t.id === activeTab ? ' aria-current="page"' : '') + '>' + esc(t.label) + ' ' + badgeFor(t.id) + '</button>';
     }).join('');
+    var mm = $('me-menu');
+    if (!mm) { mm = document.createElement('details'); mm.id = 'me-menu'; mm.className = 'me-menu'; $('bell').parentNode.insertBefore(mm, $('bell')); }
+    var mp = state.me_id && state.byId[state.me_id];
+    mm.hidden = !under.length || !mp;
+    if (!mm.hidden) {
+      var wasOpen = mm.open;
+      mm.innerHTML = '<summary aria-label="Your page and clock in">' + avatar(mp) + '<span>' + esc(first(mp)) + '</span><span class="chev" aria-hidden="true"></span></summary><div class="me-pop">' +
+        under.map(function (id) { var t = TABS.filter(function (x) { return x.id === id; })[0]; return '<a href="#' + id + '"' + (id === activeTab ? ' aria-current="page"' : '') + '>' + icon(id) + esc(t.label) + '</a>'; }).join('') + '</div>';
+      mm.open = wasOpen;
+      mm.classList.toggle('on', under.indexOf(activeTab) >= 0);
+    }
     // phone: up to five at the bottom, the rest under More
     var ids = list.map(function (t) { return t.id; });
     var main = PHONE[rank()].filter(function (id) { return ids.indexOf(id) >= 0; });
@@ -847,6 +865,7 @@
     }).join('') + (more.length ? '<button type="button" data-more="' + more.join(',') + '"' + (more.indexOf(activeTab) >= 0 ? ' aria-current="page"' : '') + '>' + icon('more') + '<span>More</span></button>' : '');
   }
   function paintBadge() { if (!$('app').hidden) paintTabs(); }
+  document.addEventListener('click', function (e) { var mm = $('me-menu'); if (mm && mm.open && (!mm.contains(e.target) || e.target.closest('a'))) mm.open = false; });
   $('tabs').addEventListener('click', function (e) {
     var b = e.target.closest('button[data-tab]'); if (b) location.hash = b.getAttribute('data-tab');
   });
@@ -1047,9 +1066,41 @@
     state.bh = {}; state.bankHolidays.forEach(function (b) { state.bh[b.date] = b.name; });
   }
 
+
+  /* ---------- times: one way everywhere, the 24-hour clock ("07:15 to 15:45"; "07:15–15:45" in a tight grid) ---------- */
+  function hhmm(t) { t = String(t || ''); return t.length >= 5 ? t.slice(0, 5) : t; }
+  function shiftTime(a, b, tight) { return hhmm(a) + (tight ? '–' : ' to ') + hhmm(b); }
+  // Opens, middle or closes: the earliest start that day opens, the latest finish closes (nothing hard-coded,
+  // so it follows each shop's own hours). list = that day's shifts at one place.
+  function shiftKind(sh, list) {
+    var st = list.map(function (x) { return hhmm(x.start_time); }).sort(), en = list.map(function (x) { return hhmm(x.end_time); }).sort();
+    if (list.length < 2) return '';
+    if (hhmm(sh.start_time) === st[0] && st[0] !== st[st.length - 1]) return 'open';
+    if (hhmm(sh.end_time) === en[en.length - 1] && en[0] !== en[en.length - 1]) return 'close';
+    return 'mid';
+  }
+  var KIND_NAME = { open: 'Opening', mid: 'Middle shift', close: 'Closing' };
+
+  /* ---------- a colour for each shop and office: set in Admin, Shops and offices; until then each shop's own
+   * logo colour (the same as the sold items app), so "that's Brick Lane" shows before you read it ---------- */
+  var BRAND_COLOURS = [[/mssy/i, '#6e5fa6'], [/brighton/i, '#556aa0'], [/leeds/i, '#c56a2f'], [/\bmen|mens\b/i, '#622602'],
+    [/women|womens/i, '#7e3339'], [/notting/i, '#b0476b'], [/london fields|wholesale/i, '#2f6b6b']];
+  var SPARE_COLOURS = ['#3d7a5a', '#8a6d3b', '#4b6a88', '#9a4f7c', '#5d7a2f', '#7a5a9a'];
+  function placeColour(idOrName, logoOnly) {
+    var st = placeOf(idOrName) || state.storesAll.filter(function (x) { return x.name === idOrName; })[0];
+    if (!st) return '';
+    var set = (state.settings && state.settings.colours && state.settings.colours.places) || {};
+    if (!logoOnly && /^#[0-9a-f]{6}$/i.test(set[st.id] || '')) return set[st.id];
+    if (st.kind === 'head_office') return '#6f625b';
+    for (var i = 0; i < BRAND_COLOURS.length; i++) if (BRAND_COLOURS[i][0].test(st.name)) return BRAND_COLOURS[i][1];
+    var n = 0; for (var j = 0; j < st.name.length; j++) n = (n * 31 + st.name.charCodeAt(j)) >>> 0;
+    return SPARE_COLOURS[n % SPARE_COLOURS.length];
+  }
+  function groupColour(g) { return g ? placeColour(g.store_id) : ''; }
+  function swatch(c) { return c ? '<i class="swatch" style="background:' + esc(c) + '"></i>' : ''; }
+
   /* ---------- set hours (office teams), in a few words: "Mo–Fr 8–4:30", "Hours not set", "No set hours" ---------- */
   var WEEK_ORDER = [1, 2, 3, 4, 5, 6, 0];
-  function clock12(t) { var h = +t.slice(0, 2), m = t.slice(3, 5); h = h % 12 || 12; return h + (m === '00' ? '' : ':' + m); }
   function hoursText(h) {
     if (h == null) return { t: 'Hours not set', cls: 'warn' };
     var days = WEEK_ORDER.filter(function (d) { return h[d]; });
@@ -1058,7 +1109,7 @@
     var names = days.map(function (d) { return DAY3[d].slice(0, 2); });
     var run = days.length > 2 && days.every(function (d, i) { return !i || WEEK_ORDER.indexOf(d) === WEEK_ORDER.indexOf(days[i - 1]) + 1; });
     var dl = run ? names[0] + '–' + names[names.length - 1] : names.join(' ');
-    return { t: dl + (same ? ' ' + clock12(h[days[0]].s) + '–' + clock12(h[days[0]].e) : ', times vary'), cls: '' };
+    return { t: dl + (same ? ' ' + shiftTime(h[days[0]].s, h[days[0]].e) : ', times vary'), cls: '' };
   }
   // Their own set hours, or null when not set (state.work comes with bootstrap and changes with Set hours)
   function hoursOf(id) { var w = state.work[id]; return w && w.hours !== undefined ? w.hours : null; }
@@ -1126,7 +1177,7 @@
     var box = $('demo-pick');
     if (!box) { box = document.createElement('div'); box.id = 'demo-pick'; box.className = 'gate-card'; $('gate').appendChild(box); }
     showForm('demo');
-    box.innerHTML = '<div class="brand big"><span class="logo">Y2K</span><span>Staff</span></div><h1>Demo</h1>' +
+    box.innerHTML = '<div class="brand big"><span class="logo" role="img" aria-label="Y2K Vintage"></span><span class="brand-sub">Staff</span></div><h1>Demo</h1>' +
       '<p class="muted">A made-up company with shifts, clock-ins and time off, so every screen has something in it. Nothing here is real, nothing is saved, and reloading starts it again.</p>' +
       '<p class="small"><b>See the app as</b></p><ul class="demo-list">' + DEMO_PEOPLE.map(function (d) {
         return '<li><button class="btn" type="button" data-demo="' + esc(d[0]) + '"><b>' + esc(d[1]) + '</b><small>' + esc(d[2]) + '</small></button></li>';
@@ -1178,6 +1229,7 @@
     setWork: function (list) { state.work = {}; list.forEach(function (w) { state.work[w.employee_id] = w; }); },
     setWorkOne: setWorkOne, setPending: setPending, bumpPending: bumpPending,
     rank: rank, me: function () { return state.me || {}; }, viewing: function () { return !!viewAs; }, mySections: mySections,
+    hhmm: hhmm, shiftTime: shiftTime, shiftKind: shiftKind, KIND_NAME: KIND_NAME, placeColour: placeColour, groupColour: groupColour, swatch: swatch,
     since: since, setUnread: setUnread, icon: icon, API: API, token: token, fixTime: fixTime, clockFine: clockFine, far: far
   };
 

@@ -267,6 +267,15 @@ ok(boot0.settings && boot0.settings.roles.shop_titles.includes("Sales Assistant"
 for (const tk of [HRT, M1]) ok((await call("settings_save", { key: "clock", value: { grace_min: 10, missed_out_hours: 16, default_radius_m: 150 } }, tk)).status === 403, "only admins change settings");
 ok((await call("settings_save", { key: "clock", value: { grace_min: 99, missed_out_hours: 16, default_radius_m: 150 } }, ADMIN)).status === 400, "settings are checked");
 ok((await call("settings_save", { key: "nonsense", value: {} }, ADMIN)).status === 400, "unknown settings are refused");
+// a place's colour: one at a time, checked, and back to the default with ""
+ok((await call("settings_save", { key: "colours", value: { id: S1, colour: "red" } }, ADMIN)).status === 400, "a colour must be #rrggbb");
+ok((await call("settings_save", { key: "colours", value: { id: S1, colour: "#7e3339" } }, M1)).status === 403, "only admins colour places");
+r = await call("settings_save", { key: "colours", value: { id: S1, colour: "#7E3339" } }, ADMIN);
+ok(r.status === 200 && r.body.settings.colours.places[S1] === "#7e3339", "admin sets a shop's colour");
+r = await call("settings_save", { key: "colours", value: { id: S2, colour: "#556aa0" } }, ADMIN);
+ok(r.body.settings.colours.places[S1] === "#7e3339" && r.body.settings.colours.places[S2] === "#556aa0", "colours are kept per place");
+r = await call("settings_save", { key: "colours", value: { id: S1, colour: "" } }, ADMIN);
+ok(!(S1 in r.body.settings.colours.places) && (await call("bootstrap", {}, ADMIN)).body.settings.colours.places[S2] === "#556aa0", "back to the default colour");
 
 // job titles: take supervisors off shop rotas and they're off everywhere, then back to the preset
 r = await call("bootstrap", { view_as: P.m2 }, ADMIN);

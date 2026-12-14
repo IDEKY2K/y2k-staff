@@ -5,8 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Y2K Staff</title>
 <meta name="robots" content="noindex">
-<meta name="theme-color" content="#5b3fd6">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%235b3fd6'/%3E%3Ctext x='16' y='21' font-family='Arial' font-weight='700' font-size='13' fill='white' text-anchor='middle'%3EY2K%3C/text%3E%3C/svg%3E">
+<meta name="theme-color" content="#7e3339">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%237e3339'/%3E%3Ctext x='16' y='21' font-family='Arial' font-weight='700' font-size='13' fill='%23fffbef' text-anchor='middle'%3EY2K%3C/text%3E%3C/svg%3E">
 <link rel="stylesheet" href="/css/app.css">
 </head>
 <body>
@@ -14,7 +14,7 @@
      An invite or reset link (#invite=...) opens the "set your password" form. -->
 <section id="gate" class="gate" hidden>
   <form id="signin-form" class="gate-card" autocomplete="on">
-    <div class="brand big"><span class="logo">Y2K</span><span>Staff</span></div>
+    <div class="brand big"><span class="logo" role="img" aria-label="Y2K Vintage"></span><span class="brand-sub">Staff</span></div>
     <p class="muted">Your rota, holiday and hours in one place.</p>
     <label>Email
       <input id="si-email" type="email" autocomplete="username" inputmode="email" required>
@@ -34,7 +34,7 @@
   </form>
 
   <form id="invite-form" class="gate-card" autocomplete="on" hidden>
-    <div class="brand big"><span class="logo">Y2K</span><span>Staff</span></div>
+    <div class="brand big"><span class="logo" role="img" aria-label="Y2K Vintage"></span><span class="brand-sub">Staff</span></div>
     <h1 id="inv-title">Set your password</h1>
     <p id="inv-help" class="muted"></p>
     <input id="inv-email" type="email" autocomplete="username" hidden>
@@ -56,7 +56,7 @@
 
   <!-- The admin passcode: one-time setup, or unlock. -->
   <form id="gate-form" class="gate-card" autocomplete="off" hidden>
-    <div class="brand"><span class="logo">Y2K</span><span>Staff</span></div>
+    <div class="brand"><span class="logo" role="img" aria-label="Y2K Vintage"></span><span class="brand-sub">Staff</span></div>
     <h1 id="gate-title">Unlock</h1>
     <p id="gate-help" class="muted"></p>
     <label id="dir-wrap" hidden>Your current directory passcode
@@ -85,7 +85,7 @@
 <div id="app" hidden>
   <div id="viewbar" class="viewbar" hidden></div>
   <header class="top">
-    <div class="brand"><span class="logo">Y2K</span><span>Staff</span></div>
+    <div class="brand"><span class="logo" role="img" aria-label="Y2K Vintage"></span><span class="brand-sub">Staff</span></div>
     <nav id="tabs" class="tabs" aria-label="Sections"></nav>
     <button id="viewas-btn" class="btn ghost small" type="button" hidden>View as…</button>
     <button id="bell" class="bell" type="button" aria-label="Notifications"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22a2.5 2.5 0 0 0 2.45-2h-4.9A2.5 2.5 0 0 0 12 22Zm7-6V11a7 7 0 0 0-5.5-6.84V3.5a1.5 1.5 0 0 0-3 0v.66A7 7 0 0 0 5 11v5l-2 2v1h18v-1Z" fill="currentColor"/></svg><span id="bell-n" class="badge" hidden></span></button>

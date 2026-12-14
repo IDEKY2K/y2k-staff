@@ -1,10 +1,10 @@
 /* Makes the Rota Builder and Rota Planner look like the rest of the staff app (css/app.css):
  * the app's colours, fonts, buttons, cards and dark mode. Loaded last, after each tool's own styles. */
 :root {
-  --bg: #f7f6fb; --surface: #ffffff; --sunk: #f0eef6; --line: #e6e3ef; --fg: #1c1a29; --muted: #6b6880;
-  --accent: #5b3fd6; --accent-dark: #4a30c0; --accent-ink: #ffffff; --accent-soft: #ece8fd;
-  --danger: #c62828; --ok: #1a7d54; --warn: #a65b00; --warn-soft: #fbe9cf;
-  --danger-soft: #fbe4e4; --ok-soft: #e2f3ea; --strong-line: #d5d1e2;
+  --bg: #fbf5e6; --surface: #fffdf7; --sunk: #f3ead6; --line: #e9dec7; --fg: #2b1d1c; --muted: #76655f;
+  --accent: #7e3339; --accent-dark: #66262c; --accent-ink: #fffbef; --accent-soft: #f4e2dc;
+  --danger: #c0262d; --ok: #2f7a4d; --warn: #a65b00; --warn-soft: #fbe6c6;
+  --danger-soft: #f8dfdc; --ok-soft: #e1f0e4; --strong-line: #d9c9b4;
   --font: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   --r: 12px;
@@ -18,10 +18,10 @@
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #12111a; --surface: #1b1a25; --sunk: #232131; --line: #2c2a3b; --fg: #ecebf3; --muted: #9c99b0;
-    --accent: #a594ff; --accent-dark: #8c78ff; --accent-ink: #12111a; --accent-soft: #2a2550;
-    --danger: #ff8a80; --ok: #6fd3a5; --warn: #f0a94a; --warn-soft: #3a2a12;
-    --danger-soft: #3a1c1c; --ok-soft: #173326; --strong-line: #3a3850;
+    --bg: #1d1a18; --surface: #262220; --sunk: #2f2a27; --line: #3b3431; --fg: #f4ede8; --muted: #b2a59d;
+    --accent: #e7a6a6; --accent-dark: #d48e8e; --accent-ink: #1d1a18; --accent-soft: #452a2b;
+    --danger: #ff8f86; --ok: #7fcf9c; --warn: #f0a94a; --warn-soft: #3a2a12;
+    --danger-soft: #3d1f1e; --ok-soft: #1c3326; --strong-line: #4a413c;
     color-scheme: dark;
   }
 }

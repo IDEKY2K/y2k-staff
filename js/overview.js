@@ -16,7 +16,6 @@
   function monthOf(str) { return str.slice(0, 7); }
   function shiftMonth(m, n) { var y = +m.slice(0, 4), mo = +m.slice(5, 7) - 1 + n; y += Math.floor(mo / 12); mo = ((mo % 12) + 12) % 12; return y + '-' + Y.pad(mo + 1); }
   function lastDay(m) { return addDays(shiftMonth(m, 1) + '-01', -1); }
-  function hm(t) { var h = +t.slice(0, 2), m = t.slice(3, 5); return (h % 12 || 12) + (m === '00' ? '' : ':' + m); }
   function mins(t) { var x = String(t).split(':'); return +x[0] * 60 + +x[1]; }
 
   function render(container, opts) {
@@ -158,12 +157,14 @@
       if (S.g && S.mode === 'shifts') chip = !S.period ? '<span class="chip">No rota yet</span>' : S.period.status === 'published' ? '<span class="chip ok">Published</span>' : '<span class="chip warn">Draft</span>';
       else if (S.g) chip = '<span class="chip">Set hours</span>';
       var nIssues = S.rows.reduce(function (n, r) { return n + r.cells.reduce(function (m, c) { return m + c.flags.length; }, 0); }, 0) + S.foot.reduce(function (n, f) { return n + f.flags.length; }, 0);
-      html += '<tbody><tr class="sec"><th colspan="' + (b.dates.length + 1) + '"><span class="sec-in"><b>' + esc(S.sec.name) + '</b>' + chip +
+      var dayShifts = b.dates.map(function (d, i) { return S.rows.reduce(function (a, r) { return a.concat(r.cells[i].shifts.filter(function (x) { return !x.change; })); }, []); });
+      var colour = Y.groupColour(S.g) || Y.placeColour(S.sec.name);
+      html += '<tbody' + (colour ? ' style="--pc:' + esc(colour) + '"' : '') + '><tr class="sec"><th colspan="' + (b.dates.length + 1) + '"><span class="sec-in">' + Y.swatch(colour) + '<b>' + esc(S.sec.name) + '</b>' + chip +
         (nIssues ? '<span class="chip bad">' + nIssues + ' to check</span>' : '') +
         (S.g ? '<button class="btn small ghost" type="button" data-open="' + esc(S.g.id) + '">Open rota</button>' : '') + '</span></th></tr>';
       S.rows.forEach(function (row) {
         html += '<tr><td class="nm"><button class="link" type="button" data-person="' + esc(row.p.id) + '">' + esc(Y.name(row.p)) + '</button>' + (week ? '<small>' + esc(row.p.job_title || '') + '</small>' : '') + '</td>' +
-          row.cells.map(function (c) { return cell(c, week, t); }).join('') + '</tr>';
+          row.cells.map(function (c, i) { return cell(c, week, t, dayShifts[i]); }).join('') + '</tr>';
       });
       html += '<tr class="foot"><td class="nm">In</td>' + S.foot.map(function (f, i) {
         var d = b.dates[i];
@@ -171,7 +172,7 @@
       }).join('') + '</tr></tbody>';
     });
     html += '</table></div>';
-    html += '<p class="muted small legend-line ov-legend"><span class="key in">11–7</span> shift <span class="key usual">In</span> usual day <span class="key hol">H</span> holiday <span class="key leave">D</span> day off or other leave ' +
+    html += '<p class="muted small legend-line ov-legend"><span class="key in sk-open">Opens</span> <span class="key in sk-mid">Middle</span> <span class="key in sk-close">Closes</span> shifts <span class="key usual">In</span> usual day <span class="key hol">H</span> holiday <span class="key leave">D</span> day off or other leave ' +
       '<span class="key sick">S</span> sick <span class="key ask">?</span> asked for <span class="key bh">BH</span> bank holiday <span class="key flag">!</span> check</p>';
     if (b.issues.length) {
       html += '<section class="card issues"><h2>To check <span class="chip bad">' + b.issues.length + '</span></h2><ul>' + b.issues.slice(0, 40).map(function (x) {
@@ -183,7 +184,7 @@
     var now = el.querySelector('.ov thead th.now');
     if (now && !week) { var w = el.querySelector('.ov-wrap'); w.scrollLeft = Math.max(0, now.offsetLeft - 200); }
   }
-  function cell(c, week, t) {
+  function cell(c, week, t, day) {
     var cls = (c.we ? 'we' : '') + (c.d === t ? ' now' : ''), inner = '', title = '';
     if (c.off) {
       var ty = c.off.kind === 'sick' ? null : c.off.type;
@@ -191,10 +192,10 @@
       title = c.off.kind === 'sick' ? 'Sick' : Y.leave(ty).label;
       inner = c.off.kind === 'sick' ? (week ? 'Sick' : 'S') : week ? (ty === 'holiday' ? Y.leave(ty).label : Y.leave(ty).label.split(' ')[0]) : Y.leave(ty).short;
     } else if (c.shifts.length) {
-      cls += ' in' + (c.shifts.some(function (x) { return x.change; }) ? ' chg' : '');
-      var sh = c.shifts[0];
-      title = c.shifts.map(function (x) { return hm(x.start_time) + '–' + hm(x.end_time); }).join(', ');
-      inner = week ? hm(sh.start_time) + '–' + hm(sh.end_time) + (c.shifts.length > 1 ? '<sup>+' + (c.shifts.length - 1) + '</sup>' : '') : String(+sh.start_time.slice(0, 2) % 12 || 12);
+      var sh = c.shifts[0], kind = sh.change ? '' : Y.shiftKind(sh, day || []);
+      cls += ' in' + (c.shifts.some(function (x) { return x.change; }) ? ' chg' : '') + (kind ? ' sk-' + kind : '');
+      title = (kind ? Y.KIND_NAME[kind] + ': ' : '') + c.shifts.map(function (x) { return Y.shiftTime(x.start_time, x.end_time); }).join(', ');
+      inner = week ? Y.shiftTime(sh.start_time, sh.end_time, true) + (c.shifts.length > 1 ? '<sup>+' + (c.shifts.length - 1) + '</sup>' : '') : sh.start_time.slice(0, 2);
     } else if (c.bhday) { cls += ' bhday'; inner = week ? 'Bank hol' : 'BH'; title = c.bh; }
     else if (c.usual) { cls += ' usual'; inner = week ? 'In' : '•'; title = 'Usual day in'; }
     if (c.ask && !c.off) { cls += ' ask'; title = (title ? title + '. ' : '') + 'Time off asked for'; if (!c.shifts.length && !c.usual) inner = week ? 'Asked' : '?'; }
