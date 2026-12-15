@@ -1244,3 +1244,214 @@ table.ov td.in.sk-close > span, .legend-line .key.sk-close, .sk.sk-close { backg
   .me-next, .demobar { background: #6b2a30; color: #f4ede8; }
   .me-next .mn-btn, .demobar .btn { background: #f4ede8; color: #6b2a30; border-color: #f4ede8; }
 }
+
+/* =====================================================================
+   People directory: three looks to choose from (look-a phone book, look-b staff passes, look-c swing tags).
+   Each person's shop colour arrives as --pc on their row.
+   ===================================================================== */
+.people-view .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--pc, var(--muted)); flex: none; }
+.people-view .letter .dot { display: none; }
+.people-view .row .eid, .people-view .row .mgr { display: none; }
+.people-view .who .sub { display: flex; align-items: center; gap: 0; min-width: 0; }
+.people-view .who .sub > span { display: inline-flex; align-items: center; gap: 6px; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 13px; color: var(--muted); }
+.people-view .who .sub .job { flex: 0 1 auto; display: inline; }
+.people-view .who .sub .job + .store::before { content: "·"; margin: 0 6px 0 2px; color: var(--muted); }
+.people-view .az-jump { display: none; }
+.people-view #plist:has(> .lgrp) { columns: auto; }
+.people-view #plist .rows.cards { display: grid; }
+.people-view #plist .rows.cards .row { margin: 0; }
+.people-view .row:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.people-view .bd-card .av { box-shadow: 0 0 0 2px var(--surface), 0 0 0 3.5px var(--accent); }
+
+/* ---------- A: phone book. Big letters down the side, hairline rows, nothing boxed twice ---------- */
+.look-a .lgrp { display: grid; grid-template-columns: 76px minmax(0, 1fr); gap: 0 8px; margin: 0 0 18px; }
+.look-a .lgrp .letter { position: sticky; top: 64px; align-self: start; background: none; padding: 0; font-size: 46px; line-height: .9; font-weight: 800; letter-spacing: -.04em; color: var(--accent); z-index: 0; }
+.look-a .lgrp .letter .muted { display: block; font-size: 12px; letter-spacing: 0; font-weight: 600; margin-top: 6px; }
+.look-a .lgrp .letter .dot { display: block; width: 14px; height: 14px; margin-bottom: 8px; }
+.look-a .lgrp:has(.letter .dot) .letter { font-size: 20px; letter-spacing: -.01em; line-height: 1.15; color: var(--fg); }
+.look-a .rows.cards { background: var(--surface); border: 1px solid var(--line); border-radius: 16px; padding: 2px 18px; gap: 0 36px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 360px), 1fr)); }
+.look-a .rows.cards .row { border: 0; border-bottom: 1px solid var(--line); border-radius: 0; background: none; min-height: 60px; padding: 10px 0; gap: 14px; }
+.look-a .rows.cards .row:last-child { border-bottom: 0; }
+.look-a .rows.cards .row:hover { background: none; }
+.look-a .rows.cards .row:hover b { color: var(--accent); }
+.look-a .rows.cards .av { width: 38px; height: 38px; font-size: 12px; }
+.look-a .who b { font-size: 15px; font-weight: 650; }
+.look-a .row .mgr { display: block; flex: none; font-size: 12px; color: var(--muted); white-space: nowrap; }
+details.place { --pc: var(--muted); }
+.look-a details.place { background: none; border: 0; border-top: 1px solid var(--line); border-radius: 0; margin: 0; }
+.look-a details.place > summary { padding: 18px 4px; gap: 12px; }
+.look-a details.place > summary .dot { width: 12px; height: 12px; }
+.look-a details.place .pl-name b { font-size: 20px; font-weight: 750; letter-spacing: -.01em; }
+.look-a details.place .rows { padding: 2px 18px; margin: 0 0 18px; }
+.look-a details.place .row { background: none; border-color: var(--line); }
+.look-a details.place .row:hover { border-color: var(--line); }
+@media (max-width: 700px) {
+  .look-a .lgrp { grid-template-columns: 34px minmax(0, 1fr); gap: 0 6px; }
+  .look-a .lgrp .letter { font-size: 26px; top: 110px; }
+  .look-a .lgrp .letter .muted { display: none; }
+  .look-a .lgrp:has(.letter .dot) { grid-template-columns: minmax(0, 1fr); }
+  .look-a .lgrp:has(.letter .dot) .letter { position: static; display: flex; align-items: center; gap: 8px; margin: 0 0 8px; }
+  .look-a .lgrp:has(.letter .dot) .letter .dot { margin: 0; }
+  .look-a .rows.cards { padding: 0 14px; border-radius: 14px; }
+  .look-a .row .mgr { display: none; }
+  .look-a .az-jump { display: flex; flex-direction: column; position: fixed; right: 2px; top: 50%; transform: translateY(-50%); z-index: 4; gap: 1px; }
+  .look-a .az-jump a { font-size: 10.5px; font-weight: 800; color: var(--accent); text-decoration: none; padding: 1px 5px; line-height: 1.2; }
+  .look-a #plist:has(.az-jump) .lgrp { margin-right: 14px; }
+}
+
+/* ---------- B: staff passes. Every person is a little ID card in their shop's colour ---------- */
+.look-b .rows.cards { grid-template-columns: repeat(auto-fill, minmax(196px, 1fr)); gap: 16px; }
+.look-b .rows.cards .row { position: relative; flex-direction: column; justify-content: flex-start; text-align: center; gap: 0; padding: 0 12px 0; min-height: 0; overflow: hidden;
+  border: 1px solid var(--line); border-radius: 18px; background: linear-gradient(var(--pc, var(--muted)) 0 58px, var(--surface) 58px); box-shadow: 0 1px 0 var(--line);
+  transition: transform .18s ease, box-shadow .18s ease; }
+.look-b .rows.cards .row::after { content: ""; position: absolute; top: 11px; left: 50%; width: 38px; height: 7px; margin-left: -19px; border-radius: 4px; background: var(--bg); box-shadow: inset 0 1px 2px rgba(0,0,0,.25); }
+.look-b .rows.cards .row:hover { transform: translateY(-3px) rotate(-.6deg); box-shadow: 0 12px 26px -14px rgba(43,29,28,.45); }
+.look-b .rows.cards .av { width: 76px; height: 76px; font-size: 22px; margin-top: 26px; box-shadow: 0 0 0 4px var(--surface); }
+.look-b .who { flex: none; width: 100%; padding: 10px 0 0; }
+.look-b .who b { white-space: normal; font-size: 16px; font-weight: 750; letter-spacing: -.01em; line-height: 1.2; }
+.look-b .who b .pro { display: block; font-size: 11.5px; margin-top: 2px; }
+.look-b .who .sub { flex-direction: column; gap: 6px; margin-top: 4px; }
+.look-b .who .sub .job + .store::before { content: none; }
+.look-b .who .sub .store { font-size: 10.5px; font-weight: 800; letter-spacing: .1em; text-transform: uppercase; color: var(--pc, var(--muted)); background: color-mix(in srgb, var(--pc, var(--muted)) 12%, var(--surface)); padding: 3px 9px; border-radius: 999px; }
+.look-b .who .sub .store .dot { display: none; }
+.look-b .row .eid { display: block; width: calc(100% + 24px); margin-top: 14px; padding: 9px 12px 10px; border-top: 1px dashed var(--line); font: 600 11px/1 var(--mono); letter-spacing: .12em; color: var(--muted); text-align: left;
+  background: repeating-linear-gradient(90deg, var(--fg) 0 1px, transparent 1px 3px, var(--fg) 3px 5px, transparent 5px 6px, var(--fg) 6px 7px, transparent 7px 10px) right 12px center / 64px 14px no-repeat; opacity: .75; }
+.look-b .row .chip { position: absolute; top: 24px; right: 10px; }
+.look-b .lgrp { margin: 0 0 26px; }
+.look-b .lgrp .letter, .look-b .letter { position: static; display: flex; align-items: baseline; gap: 12px; background: none; padding: 0 0 10px; font-size: 30px; font-weight: 800; letter-spacing: -.03em; color: transparent; -webkit-text-stroke: 1.2px var(--accent); }
+.look-b .lgrp .letter .muted { -webkit-text-stroke: 0; color: var(--muted); font-size: 13px; letter-spacing: 0; font-weight: 600; }
+.look-b .lgrp .letter .dot { display: none; }
+.look-b .lgrp .letter::after { content: ""; flex: 1; height: 1px; background: var(--line); align-self: center; }
+.look-b details.place { background: none; border: 0; margin: 0 0 6px; }
+.look-b details.place > summary { padding: 14px 2px; border-bottom: 1px solid var(--line); }
+.look-b details.place > summary .dot { width: 12px; height: 12px; }
+.look-b details.place .pl-name b { font-size: 19px; font-weight: 750; }
+.look-b details.place .rows { padding: 16px 0 10px; }
+.look-b details.place .row { border-color: var(--line); }
+@media (max-width: 700px) {
+  .look-b .rows.cards { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .look-b .rows.cards .row { background: linear-gradient(var(--pc, var(--muted)) 0 46px, var(--surface) 46px); border-radius: 16px; padding: 0 8px; }
+  .look-b .rows.cards .av { width: 60px; height: 60px; font-size: 18px; margin-top: 20px; }
+  .look-b .who b { font-size: 14.5px; }
+  .look-b .who .sub .job { white-space: normal; font-size: 12px; line-height: 1.3; }
+  .look-b .row .eid { width: calc(100% + 16px); padding: 8px; background-size: 44px 12px; background-position: right 8px center; font-size: 10px; }
+  .look-b .row .chip { top: 18px; right: 6px; }
+}
+
+/* ---------- C: swing tags. Each shop is a clothes rail; people hang from it like price tags ---------- */
+.look-c .rows.cards { display: flex !important; flex-wrap: wrap; gap: 30px 18px; padding: 34px 16px 16px; position: relative; }
+.look-c .rows.cards::before { content: ""; position: absolute; left: 0; right: 0; top: 8px; height: 6px; border-radius: 6px; background: linear-gradient(180deg, #cdbfa9, #9d8e79); box-shadow: 0 2px 3px rgba(0,0,0,.15); }
+.look-c .rows.cards .row { position: relative; flex: 0 0 168px; flex-direction: column; text-align: center; gap: 0; padding: 30px 12px 0; min-height: 0; overflow: visible;
+  border: 0; border-radius: 70px 70px 14px 14px; background: color-mix(in srgb, var(--pc, var(--muted)) 10%, var(--surface));
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--pc, var(--muted)) 55%, transparent), 0 8px 18px -12px rgba(43,29,28,.5);
+  transform-origin: 50% -26px; transition: transform .35s cubic-bezier(.3,1.6,.5,1); }
+.look-c .rows.cards .row:nth-child(3n+1) { transform: rotate(-2.2deg); }
+.look-c .rows.cards .row:nth-child(3n+2) { transform: rotate(1.4deg); }
+.look-c .rows.cards .row:nth-child(3n) { transform: rotate(-.6deg); }
+.look-c .rows.cards .row:hover { transform: rotate(0) translateY(-2px); }
+.look-c .rows.cards .row::before { content: ""; position: absolute; top: 11px; left: 50%; width: 11px; height: 11px; margin-left: -5.5px; border-radius: 50%; background: var(--bg); box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--pc, var(--muted)) 55%, transparent); }
+.look-c .rows.cards .row::after { content: ""; position: absolute; top: -26px; left: 50%; width: 1.5px; height: 42px; margin-left: -.75px; background: linear-gradient(var(--muted), color-mix(in srgb, var(--muted) 40%, transparent)); z-index: -1; }
+.look-c .rows.cards .av { width: 64px; height: 64px; font-size: 19px; box-shadow: 0 0 0 3px var(--surface), 0 0 0 4.5px var(--pc, var(--line)); }
+.look-c .who { flex: none; width: 100%; padding: 10px 0 0; }
+.look-c .who b { white-space: normal; font-size: 15px; font-weight: 750; line-height: 1.2; }
+.look-c .who b .pro { display: block; font-size: 11px; }
+.look-c .who .sub { flex-direction: column; gap: 3px; margin-top: 3px; }
+.look-c .who .sub .job { white-space: normal; font-size: 12.5px; line-height: 1.3; }
+.look-c .who .sub .job + .store::before { content: none; }
+.look-c .who .sub .store { font-size: 10px; font-weight: 800; letter-spacing: .12em; text-transform: uppercase; color: var(--pc, var(--muted)); }
+.look-c .who .sub .store .dot { display: none; }
+.look-c .row .eid { display: block; margin: 12px -12px 0; width: calc(100% + 24px); padding: 8px 0 10px; border-top: 1.5px dashed color-mix(in srgb, var(--pc, var(--muted)) 45%, transparent); font: 800 13px/1 var(--font); letter-spacing: .06em; color: var(--pc, var(--fg)); }
+.look-c .row .chip { margin: 6px auto 0; }
+.look-c .lgrp { margin: 0 0 14px; }
+.look-c .lgrp .letter { position: static; display: inline-grid; place-items: center; min-width: 44px; height: 44px; padding: 0 10px; margin: 0 0 -4px 6px; border: 2px solid var(--fg); border-radius: 8px; background: var(--surface); font-size: 22px; font-weight: 800; color: var(--fg); position: relative; z-index: 2; }
+.look-c .lgrp .letter .muted { display: none; }
+.look-c .lgrp:has(.letter .dot) .letter { display: inline-flex; gap: 8px; font-size: 15px; height: 36px; border-color: var(--pc); }
+.look-c .lgrp:has(.letter .dot) .letter .dot { display: inline-block; }
+.look-c details.place { background: none; border: 0; margin: 0 0 10px; }
+.look-c details.place > summary { padding: 12px 2px 6px; }
+.look-c details.place > summary .dot { width: 14px; height: 14px; }
+.look-c details.place .pl-name b { font-size: 20px; font-weight: 800; letter-spacing: -.01em; }
+.look-c details.place .rows { padding: 34px 16px 22px; }
+.look-c details.place .row { border: 0; }
+.look-c details.place .row:hover { border: 0; }
+@media (max-width: 700px) {
+  .look-c details.place .rows.cards, .look-c .rows.cards { flex-wrap: nowrap; overflow-x: auto; scroll-snap-type: x mandatory; padding: 40px 18px 26px; gap: 14px; scrollbar-width: none; margin: 0 -16px; }
+  .look-c .rows.cards::-webkit-scrollbar { display: none; }
+  .look-c .rows.cards::before { left: 10px; right: 10px; top: 14px; }
+  .look-c .rows.cards .row { flex: 0 0 148px; scroll-snap-align: center; }
+  .look-c .rows.cards .row::after { top: -22px; height: 38px; }
+}
+/* shared tidy-ups: birthdays as slim pills, a small + on phones */
+.people-view .bday-row { gap: 8px; }
+.people-view .bd-card { display: inline-flex; align-items: center; gap: 9px; width: auto; padding: 5px 14px 5px 5px; border-radius: 999px; justify-items: start; }
+.people-view .bd-card .av { width: 32px; height: 32px; font-size: 11px; }
+.people-view .bd-t { display: grid; text-align: left; line-height: 1.15; }
+.people-view .bd-t b { font-size: 13.5px; }
+.people-view .bd-t span { font-size: 11.5px; color: var(--muted); }
+@media (max-width: 700px) {
+  .people-view .people-tools { flex-wrap: nowrap; }
+  .people-view .people-tools .seg { overflow-x: auto; scrollbar-width: none; min-width: 0; }
+  .people-view #padd { width: 36px; height: 36px; min-height: 36px; padding: 0; font-size: 22px; font-weight: 500; flex: none; }
+  .people-view #padd .lbl { display: none; }
+}
+/* A, B, C: the A to Z without half-empty boxes */
+.look-a #plist:has(> .lgrp) { columns: 2 440px; column-gap: 56px; }
+.look-a .lgrp { break-inside: avoid; margin: 0; padding: 14px 0 12px; border-top: 1px solid var(--line); grid-template-columns: 64px minmax(0, 1fr); }
+.look-a .lgrp .letter { position: static; }
+.look-a .lgrp .rows.cards { background: none; border: 0; border-radius: 0; padding: 0; grid-template-columns: minmax(0, 1fr); }
+.look-a .lgrp .rows.cards .row { border-bottom: 0; min-height: 54px; padding: 7px 0; }
+.look-b #plist:has(> .lgrp) { display: grid; grid-template-columns: repeat(auto-fill, minmax(196px, 1fr)); gap: 16px; align-items: stretch; }
+.look-b #plist:has(> .lgrp) > .lgrp, .look-b #plist:has(> .lgrp) .rows.cards { display: contents; }
+.look-b #plist:has(> .lgrp) .letter { display: flex; flex-direction: column; justify-content: space-between; padding: 14px 16px; border: 1.5px dashed var(--line); border-radius: 18px; font-size: 88px; line-height: .9; -webkit-text-stroke: 2px var(--accent); }
+.look-b #plist:has(> .lgrp) .letter::after { display: none; }
+.look-b #plist:has(> .lgrp) .lgrp:has(.letter .dot) .letter { font-size: 26px; -webkit-text-stroke: 0; color: var(--pc); justify-content: flex-end; border-style: solid; border-color: var(--pc); }
+.look-b #plist:has(> .lgrp) .az-jump { display: none; }
+.look-c #plist:has(> .lgrp) { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 18px 34px; }
+.look-c #plist:has(> .lgrp) .lgrp { margin: 0; }
+@media (max-width: 700px) {
+  .look-a #plist:has(> .lgrp) { columns: auto; }
+  .look-a .lgrp { grid-template-columns: 38px minmax(0, 1fr); }
+  .look-b #plist:has(> .lgrp) { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .look-b #plist:has(> .lgrp) .letter { font-size: 64px; }
+  .look-c #plist:has(> .lgrp) { display: block; }
+  .look-c #plist:has(> .lgrp) .lgrp { margin: 0 0 6px; }
+}
+
+/* ---------- profile: opens like a staff pass in the person's shop colour ---------- */
+.panel.person-view .panel-close { background: color-mix(in srgb, #fff 88%, transparent); border-color: transparent; z-index: 2; }
+.person-pass { --pc: var(--accent); margin: -18px -20px 0; }
+.pass-band { position: relative; height: 112px; padding: 16px 20px; display: flex; align-items: flex-end; justify-content: space-between; gap: 10px; color: #fffbef;
+  background: radial-gradient(120% 140% at 100% 0%, color-mix(in srgb, #fff 18%, var(--pc)) 0%, var(--pc) 55%, color-mix(in srgb, #000 22%, var(--pc)) 100%); }
+.pass-band::before { content: ""; position: absolute; top: 14px; left: 50%; width: 46px; height: 8px; margin-left: -23px; border-radius: 5px; background: var(--surface); box-shadow: inset 0 1px 2px rgba(0,0,0,.3); }
+.pass-store { font-size: 11px; font-weight: 800; letter-spacing: .16em; text-transform: uppercase; padding-left: 108px; }
+.pass-id { font: 600 11px/1 var(--mono); letter-spacing: .14em; opacity: .85; }
+.person-pass .head { margin: -44px 0 0; padding: 0 20px; align-items: flex-end; gap: 16px; }
+.person-pass .av.lg { width: 92px; height: 92px; font-size: 28px; box-shadow: 0 0 0 5px var(--surface); }
+.person-pass .head > div { padding-bottom: 2px; min-width: 0; }
+.person-pass .head h2 { font-size: 23px; font-weight: 800; letter-spacing: -.02em; line-height: 1.1; margin-top: 50px; }
+.pass-role { color: var(--muted); font-size: 14px; margin-top: 2px; }
+.pass-acts { display: flex; flex-wrap: wrap; gap: 8px; padding: 16px 20px 4px; }
+.panel.person-view .sect { margin: 16px 0 0; background: var(--bg); border: 1px solid var(--line); border-radius: 14px; padding: 12px 14px; }
+.panel.person-view .sect h3 { margin: 0 0 8px; color: var(--pc, var(--muted)); }
+.panel.person-view dl.kv { grid-template-columns: 128px minmax(0, 1fr); gap: 0; }
+.panel.person-view dl.kv dt, .panel.person-view dl.kv dd { padding: 7px 0; border-top: 1px solid var(--line); font-size: 14px; }
+.panel.person-view dl.kv dt:first-of-type, .panel.person-view dl.kv dd:first-of-type { border-top: 0; }
+.panel.person-view .mini-tiles { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+.panel.person-view .mini { background: none; border-radius: 0; padding: 10px 12px; border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+.panel.person-view .mini:nth-child(3n) { border-right: 0; }
+.panel.person-view .mini:nth-last-child(-n+3) { border-bottom: 0; }
+.panel.person-view table.prota td.mono { font-family: var(--font); font-variant-numeric: tabular-nums; }
+.panel.person-view table.prota tr:last-child td { border-bottom: 0; }
+@media (max-width: 700px) {
+  .pass-store { padding-left: 0; }
+  .panel.person-view dl.kv { grid-template-columns: minmax(0, 1fr); }
+  .panel.person-view dl.kv dt { padding-bottom: 0; font-size: 12px; }
+  .panel.person-view dl.kv dd { border-top: 0; padding-top: 1px; }
+}
+/* separators: the coloured dot already splits role from shop */
+.people-view .who .sub { gap: 10px; }
+.people-view .who .sub .job + .store::before { content: none; }
+.look-b #plist .letter { display: none !important; }
+.person-pass .head { position: relative; z-index: 1; }
+.panel.person-view dl.kv dd { margin: 0; }
+.panel.person-view .sect > p:last-child { margin-bottom: 0; }

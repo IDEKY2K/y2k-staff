@@ -262,7 +262,8 @@
 
   /* ---------- profile panel (shared by every tab) ---------- */
   var panelDirty = false, panelData = null;
-  function openPanel(html) {
+  function openPanel(html, cls) {
+    $('panel').classList.toggle('person-view', cls === 'person-view');
     $('panel-body').innerHTML = html; $('panel').hidden = false; $('scrim').hidden = false;
     $('panel').scrollTop = 0;
   }
@@ -360,24 +361,30 @@
     var bday = e.birthday_day && e.birthday_month ? e.birthday_day + ' ' + MONTHS[e.birthday_month - 1] : '';
     var usual = usualDays(e), dpw = daysPerWeek(e), ws = state.work[e.id];
     var fullShown = e.full_name && name(e) !== e.full_name;
+    var pc = e.location && e.role_status !== 'Hiring' ? placeColour(e.location) : '';
+    var phone = e.personal_mobile ? String(e.personal_mobile).replace(/[^+\d]/g, '') : '';
+    // a section only shows when it has something in it
+    function sect(title, rows) { var body = kv(rows); return body.indexOf('<dl') === 0 ? '<section class="sect"><h3>' + title + '</h3>' + body + '</section>' : ''; }
     openPanel(
+      '<div class="person-pass"' + (pc ? ' style="--pc:' + esc(pc) + '"' : '') + '><div class="pass-band"><span class="pass-store">' + esc(e.location || '') + '</span><span class="pass-id">' + esc(e.employee_id || '') + '</span></div>' +
       '<div class="head">' + avatar(e, true) + '<div><h2>' + esc(name(e) || 'Vacant role') + (e.pronouns ? ' <span class="pro">' + esc(e.pronouns) + '</span>' : '') + '</h2>' +
       (fullShown ? '<div class="muted small">' + esc(e.full_name) + '</div>' : '') +
-      '<div class="muted">' + esc([e.job_title, e.location].filter(Boolean).join(' · ')) + '</div>' +
+      '<div class="pass-role">' + esc(e.job_title || '') + '</div>' +
       (status ? '<span class="chip warn">' + esc(status) + '</span>' : '') + '</div></div>' +
-      (canEdit ? '<div class="panel-acts"><button class="btn small primary" type="button" data-p="edit">Edit profile</button>' +
+      '<div class="pass-acts">' +
+      (e.work_email ? '<a class="btn small" href="mailto:' + esc(e.work_email) + '">Email</a>' : '') +
+      (phone ? '<a class="btn small" href="tel:' + esc(phone) + '">Call</a>' : '') +
+      (canEdit ? '<button class="btn small primary" type="button" data-p="edit">Edit profile</button>' +
         (e.active === false ? '<button class="btn small" type="button" data-p="restore">Restore</button>'
-          : e.role_status !== 'Hiring' ? '<button class="btn small ghost" type="button" data-p="leaver">Mark as leaver</button>' : '') + '</div>'
-        : e.id === state.me_id && !viewAs ? '<div class="panel-acts"><a class="btn small" href="#me?edit=1">Change my details</a></div>' : '') +
-      '<section class="sect"><h3>Role</h3>' + kv([
-        ['Employee ID', esc(e.employee_id)],
+          : e.role_status !== 'Hiring' ? '<button class="btn small ghost" type="button" data-p="leaver">Mark as leaver</button>' : '')
+        : e.id === state.me_id && !viewAs ? '<a class="btn small" href="#me?edit=1">Change my details</a>' : '') + '</div></div>' +
+      sect('Role', [
         ['Function', esc([e['function'], e.sub_function].filter(Boolean).join(' / '))],
-        ['Store', esc(e.location)],
         ['Also works at', esc((e.additional_locations || []).join(', '))],
         ['Line manager' + (managers.length > 1 ? 's' : ''), managers.map(personLink).join(', ')],
         ['Their team (' + reports.length + ')', reports.map(personLink).join(', ')]
-      ]) + '</section>' +
-      (!team ? '' : '<section class="sect"><h3>Employment</h3>' + kv([
+      ]) +
+      (!team ? '' : sect('Employment', [
         ['Start date', esc(fmtDate(e.start_date))],
         ['Contract', esc(e.employment_type)],
         ['Pattern', esc([e.working_pattern, dpw ? num(dpw) + ' days a week' : ''].filter(Boolean).join(', '))],
@@ -385,23 +392,24 @@
         ['Probation ends', esc(fmtDate(e.probation_end_date))],
         ['Last role change', esc(fmtDate(e.last_role_change_date))],
         ['Skills', esc((e.skills || []).join(', '))]
-      ]) + '</section>') +
-      '<section class="sect"><h3>Contact</h3>' + kv([
+      ])) +
+      sect('Contact', [
         ['Work email', e.work_email ? '<a href="mailto:' + esc(e.work_email) + '">' + esc(e.work_email) + '</a>' : ''],
-        ['Personal mobile', e.personal_mobile ? '<a href="tel:' + esc(String(e.personal_mobile).replace(/[^+\d]/g, '')) + '">' + esc(e.personal_mobile) + '</a>' : ''],
+        ['Personal mobile', phone ? '<a href="tel:' + esc(phone) + '">' + esc(e.personal_mobile) + '</a>' : ''],
         ['Personal email', esc(e.personal_email)],
         ['Birthday', esc(bday)],
         ['Emergency contact', esc([e.emergency_contact_name, e.emergency_contact_relationship ? '(' + e.emergency_contact_relationship + ')' : '', e.emergency_contact_number].filter(Boolean).join(' '))]
-      ]) + '</section>' +
-      (access !== 'full' ? '' : '<section class="sect"><h3>Documents</h3>' + kv([
+      ]) +
+      (access !== 'full' ? '' : sect('Documents', [
         ['Folder', urlLink(e.documents_folder_url, 'Open folder')],
         ['New starter checklist', urlLink(e.new_starter_checklist_url, 'Open')],
         ['Signed contract', urlLink(e.signed_contract_url, 'Open')],
         ['Right to work', urlLink(e.right_to_work_url, 'Open')]
-      ]) + '</section>') +
+      ])) +
       (!team ? '' : '<section class="sect"><h3>Time off in ' + y + '</h3><div id="p-off" class="muted">Loading…</div></section>' +
         '<section class="sect"><h3>Rota</h3><div id="p-rota" class="muted">Loading…</div></section>') +
-      (access !== 'full' ? '' : '<section class="sect"><h3>Change history</h3>' + historyHtml(panelData.history) + '</section>')
+      (access !== 'full' ? '' : '<section class="sect"><h3>Change history</h3>' + historyHtml(panelData.history) + '</section>'),
+      'person-view'
     );
     if (team) { personRota(e); personOff(e, y); }
   }
