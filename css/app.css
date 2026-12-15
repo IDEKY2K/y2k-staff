@@ -340,13 +340,15 @@ body[data-tab="rota"] .view, body[data-tab="people"] .view, body[data-tab="holid
 .who .pro { display: inline; }
 .who .mgr { font-size: 12px; }
 .rows.cards .row { min-height: 66px; }
-/* wide screens: the A to Z list flows down three columns, like a phone book */
+/* wide screens: the A to Z list flows down three columns, like a phone book; a letter never ends a column */
 @media (min-width: 960px) {
-  #plist:has(> .rows.cards) { columns: 3 300px; column-gap: 12px; }
-  #plist:has(> .rows.cards) .letter { position: static; break-after: avoid; padding-top: 6px; }
-  #plist .rows.cards { display: block; }
-  #plist .rows.cards .row { break-inside: avoid; margin-bottom: 6px; }
+  #plist:has(> .lgrp) { columns: 3 300px; column-gap: 16px; }
+  #plist .lgrp { break-inside: avoid; padding-bottom: 6px; }
+  #plist .lgrp .letter { position: static; padding-top: 6px; }
 }
+.pdot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin: 0 5px 1px 0; vertical-align: middle; }
+/* long lists: the browser skips laying out letters that are off screen */
+#plist .lgrp { content-visibility: auto; contain-intrinsic-size: auto 240px; }
 
 /* ---------- people: grid ---------- */
 .hint-line { margin: 0 0 8px; }
@@ -885,9 +887,11 @@ details.place .faces { display: flex; }
 details.place .faces .av { width: 28px; height: 28px; font-size: 10px; margin-left: -8px; box-shadow: 0 0 0 2px var(--surface); }
 details.place[open] .faces { display: none; }
 details.place .pl-n { font-weight: 700; color: var(--muted); min-width: 22px; text-align: right; font-variant-numeric: tabular-nums; }
-details.place .rows { padding: 0 8px 8px; }
-details.place .row { border-color: transparent; background: var(--sunk); }
-details.place .row:hover { border-color: var(--accent); }
+details.place .rows { padding: 0 14px 6px; gap: 0; border-top: 1px solid var(--line); }
+details.place .row { border: 0; border-bottom: 1px solid var(--line); border-radius: 0; background: none; padding: 10px 2px; }
+details.place .row:last-child { border-bottom: 0; }
+details.place .row:hover { background: none; }
+details.place .row:hover .who b { color: var(--accent); }
 
 /* admin: logins and access */
 .acc-bar { margin: 8px 0 10px; }
@@ -1244,3 +1248,22 @@ table.ov td.in.sk-close > span, .legend-line .key.sk-close, .sk.sk-close { backg
   .me-next, .demobar { background: #6b2a30; color: #f4ede8; }
   .me-next .mn-btn, .demobar .btn { background: #f4ede8; color: #6b2a30; border-color: #f4ede8; }
 }
+
+/* ---------- people: small tidy-ups (15 Dec) ---------- */
+.bday-row { gap: 8px; }
+.bd-card { display: inline-flex; align-items: center; gap: 9px; width: auto; padding: 5px 14px 5px 5px; border-radius: 999px; }
+.bd-card .av { width: 32px; height: 32px; font-size: 11px; box-shadow: 0 0 0 2px var(--surface), 0 0 0 3.5px var(--warn); }
+.bd-t { display: grid; line-height: 1.15; }
+.bd-t b { font-size: 13.5px; }
+.bd-t span { font-size: 11.5px; color: var(--muted); }
+.people-tools .seg button { white-space: nowrap; }
+@media (max-width: 700px) {
+  .people-tools { flex-wrap: nowrap; }
+  .people-tools .seg { overflow-x: auto; scrollbar-width: none; min-width: 0; }
+  #padd { width: 38px; height: 38px; min-height: 38px; padding: 0; font-size: 22px; font-weight: 500; flex: none; margin-left: auto; }
+  #padd .lbl { display: none; }
+}
+/* profile: quick contact buttons, no empty sections, plain figures for times */
+.panel-acts .btn.quick { background: var(--accent-soft); border-color: transparent; color: var(--accent); }
+.panel .mini-tiles { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+table.prota td.mono { font-family: var(--font); font-variant-numeric: tabular-nums; }

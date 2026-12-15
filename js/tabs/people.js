@@ -68,7 +68,7 @@
       '<div class="bar people-tools"><div class="seg" role="group" aria-label="View">' +
       views().map(function (v) { return '<button type="button" data-view="' + v[0] + '" aria-pressed="' + (ui.view === v[0]) + '">' + v[1] + '</button>'; }).join('') +
       '</div><span class="count" id="pcount"></span><span class="grow"></span>' +
-      '<span id="pextra"></span>' + (hr() && !Y.viewing() ? '<button class="btn small primary" type="button" id="padd">Add person</button>' : '') + '</div>' +
+      '<span id="pextra"></span>' + (hr() && !Y.viewing() ? '<button class="btn small primary" type="button" id="padd" aria-label="Add person"><span aria-hidden="true">+</span><span class="lbl"> Add person</span></button>' : '') + '</div>' +
       '<div id="plist"></div>';
     var qT = null, q = view.querySelector('#pq');
     q.addEventListener('input', function () { clearTimeout(qT); qT = setTimeout(function () { f.q = q.value; paint(); }, 90); });
@@ -127,9 +127,10 @@
   /* ---------- cards ---------- */
   function card(p, me) {
     var s = statusOf(p), m = managerNames(p).map(function (x) { return x.split(' ')[0]; });
+    var c = p.location && s !== 'vacant' ? Y.placeColour(p.location) : '';
     return '<button class="row" type="button" data-person="' + esc(p.id) + '">' + Y.avatar(p) +
       '<span class="who"><b>' + esc(Y.name(p) || 'Hiring') + (p.pronouns ? ' <span class="pro">' + esc(p.pronouns) + '</span>' : '') + (me && me === p ? ' <span class="chip you">You</span>' : '') + '</b><span>' +
-      esc([p.job_title, p.location].filter(Boolean).join(' · ')) + '</span>' + (m.length ? '<span class="mgr">Reports to ' + esc(m.join(' & ')) + '</span>' : '') + '</span>' +
+      esc(p.job_title || '') + (p.job_title && p.location ? ' · ' : '') + (p.location ? (c ? '<i class="pdot" style="background:' + esc(c) + '"></i>' : '') + esc(p.location) : '') + '</span>' + (m.length ? '<span class="mgr">Reports to ' + esc(m.join(' & ')) + '</span>' : '') + '</span>' +
       (s === 'vacant' ? '<span class="chip warn">Vacant</span>' : s === 'leaver' ? '<span class="chip">Leaver</span>' : p.old_profile ? '<span class="chip">Old profile</span>' : '') +
       '</button>';
   }
@@ -140,16 +141,16 @@
       var by = {};
       rows.forEach(function (p) { (by[p.location || 'No store'] = by[p.location || 'No store'] || []).push(p); });
       html = locOrder().concat(Object.keys(by).filter(function (l) { return locOrder().indexOf(l) < 0; })).filter(function (l) { return by[l]; }).map(function (l) {
-        return '<div class="letter">' + esc(l) + ' <span class="muted">' + by[l].length + '</span></div><div class="rows cards">' + by[l].map(function (p) { return card(p); }).join('') + '</div>';
+        return '<section class="lgrp"><div class="letter">' + esc(l) + ' <span class="muted">' + by[l].length + '</span></div><div class="rows cards">' + by[l].map(function (p) { return card(p); }).join('') + '</div></section>';
       }).join('');
     } else {
       var letter = '';
       rows.forEach(function (p) {
         var L = (Y.name(p)[0] || '#').toUpperCase();
-        if (L !== letter) { if (letter) html += '</div>'; letter = L; html += '<div class="letter">' + esc(L) + '</div><div class="rows cards">'; }
+        if (L !== letter) { if (letter) html += '</div></section>'; letter = L; html += '<section class="lgrp"><div class="letter">' + esc(L) + '</div><div class="rows cards">'; }
         html += card(p);
       });
-      if (letter) html += '</div>';
+      if (letter) html += '</div></section>';
     }
     view.querySelector('#plist').innerHTML = html || '<div class="empty-note">No one matches.</div>';
   }
@@ -183,8 +184,8 @@
     var bd = searching ? [] : birthdays(st.employees.filter(Y.live));
     if (bd.length) {
       html += '<section class="bdays"><h3 class="eyebrow">Birthdays this week</h3><div class="bday-row">' + bd.map(function (b) {
-        return '<button type="button" class="bd-card" data-person="' + esc(b.p.id) + '">' + Y.avatar(b.p) + '<b>' + esc(Y.first(b.p)) + '</b><span>' +
-          (b.i === 0 ? 'Today' : b.i === 1 ? 'Tomorrow' : Y.DAY3[Y.dow(b.d)]) + '</span></button>';
+        return '<button type="button" class="bd-card" data-person="' + esc(b.p.id) + '">' + Y.avatar(b.p) + '<span class="bd-t"><b>' + esc(Y.first(b.p)) + '</b><span>' +
+          (b.i === 0 ? 'Today' : b.i === 1 ? 'Tomorrow' : Y.DAY3[Y.dow(b.d)]) + '</span></span></button>';
       }).join('') + '</div></section>';
     }
     html += secs.map(function (x) {
