@@ -1455,3 +1455,11 @@ details.place { --pc: var(--muted); }
 .person-pass .head { position: relative; z-index: 1; }
 .panel.person-view dl.kv dd { margin: 0; }
 .panel.person-view .sect > p:last-child { margin-bottom: 0; }
+.people-view .seg button { white-space: nowrap; }
+@media (max-width: 700px) {
+  .look-c .lgrp .letter { min-width: 36px; height: 36px; font-size: 18px; margin: 0 0 0 4px; }
+  .look-c .lgrp .rows.cards { padding-top: 34px; }
+  .look-c .lgrp .rows.cards .row { flex-basis: 136px; }
+  .look-c .rows.cards .av { width: 54px; height: 54px; font-size: 16px; }
+}
+.look-c .lgrp .letter, .look-b .letter { top: auto; }
