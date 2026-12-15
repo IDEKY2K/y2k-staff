@@ -499,7 +499,8 @@
         if (c && c.note) cell.note = c.note;
         if (over.length) cell.note = 'Was down here ' + over.map(function (x) { return Y.shiftTime(x.start_time, x.end_time); }).join(', ');
         if (list.some(function (x) { return !x.office && isOff; })) cell.note = 'On a shop’s rota';
-        if (!isOff && o && list.length) { cell.flags.push(o.kind === 'sick' ? 'On the rota while off sick' : 'On the rota on a day off'); issues.push({ d: dt, who: m.name, pid: m.id, text: cell.flags[0] }); }
+        // time off wins over a shift that was already down: the day shows as off and the shift doesn't count, nothing to re-enter
+        if (!isOff && o && list.length) cell.note = 'Was down ' + list.map(function (x) { return Y.shiftTime(x.start_time, x.end_time); }).join(', ');
         if (!o) list.forEach(function (x) { total += Math.max(0, mins(x.end_time) - mins(x.start_time) - (x.break_minutes || 0)); });
         cell.working = (!!list.length && !o) || !!cell.usual;
         if (list.length || o || cell.ask || cell.offday || cell.away.length) any = true;

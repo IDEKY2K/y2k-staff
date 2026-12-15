@@ -117,7 +117,8 @@
           var c = { p: p, d: d, shifts: sh, off: of, ask: ask, bh: bh, we: w % 6 === 0, away: away, usual: !allSh.length && !of && mode === 'office' && Y.hoursOf(p.id) == null && usual.indexOf(w) >= 0 && !Y.shopRole(p), flags: [] };
           if (c.usual && bh) { c.usual = false; c.bhday = true; }
           if (over.length) c.note = 'Was down here ' + over.map(function (x) { return Y.shiftTime(x.start_time, x.end_time); }).join(', ');
-          if (of && allSh.length) c.flags.push(of.kind === 'sick' ? 'On a rota while off sick' : 'On a rota on a day off');
+          // time off wins over a shift that was already down: the day shows as off and the shift doesn't count
+          if (of && allSh.length) c.note = 'Was down ' + allSh.map(function (x) { return Y.shiftTime(x.start_time, x.end_time); }).join(', ');
           if (allSh.length > 1) {
             var ss = allSh.slice().sort(function (a, b) { return a.start_time < b.start_time ? -1 : 1; });
             for (var i = 1; i < ss.length; i++) if (mins(ss[i].start_time) < mins(ss[i - 1].end_time)) c.flags.push('Two shifts at once' + (ss[i].group_id !== ss[i - 1].group_id ? ' (' + names(ss, groupById) + ')' : ''));
