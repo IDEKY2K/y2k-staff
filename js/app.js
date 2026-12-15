@@ -224,6 +224,7 @@
     var had = token();
     setToken(''); setViewAs(null);
     state = blank(state.loaded);
+    clearPhotos();
     $('view').innerHTML = ''; closePanel(true);
     if (had && !silent) api('lock').catch(function () {});
     if (DEMO) showDemo(); else showSignin();
@@ -262,8 +263,7 @@
 
   /* ---------- profile panel (shared by every tab) ---------- */
   var panelDirty = false, panelData = null;
-  function openPanel(html, cls) {
-    $('panel').classList.toggle('person-view', cls === 'person-view');
+  function openPanel(html) {
     $('panel-body').innerHTML = html; $('panel').hidden = false; $('scrim').hidden = false;
     $('panel').scrollTop = 0;
   }
@@ -284,9 +284,64 @@
   function initials(p) {
     return name(p).split(/\s+/).filter(Boolean).slice(0, 2).map(function (w) { return w[0]; }).join('').toUpperCase() || '?';
   }
+  /* ---------- photos kept on this device ----------
+   * The server hands out photo links that change every time the app opens, so the browser can't reuse
+   * yesterday's download and fetched every face again (about 1.7 MB) on each visit. Instead each photo is
+   * kept in this browser's Cache Storage under its file name, which changes whenever a new photo is
+   * uploaded, and shown from there. Signing out clears them. */
+  var PHOTOS = 'staff-photos-v1', photoMem = {}, photoFill = null;
+  function photoKey(path) { return location.origin + '/__photo/' + encodeURIComponent(path); }
+  function photoSrc(p) { return (p.photo_path && photoMem[p.photo_path]) || p.photo_url; }
+  // Before the first paint: load the photos this device already has (gives up waiting after 400 ms).
+  function warmPhotos(list) {
+    if (DEMO || !window.caches) return Promise.resolve();
+    var want = {};
+    list.forEach(function (p) { if (p.photo_path) want[photoKey(p.photo_path)] = p.photo_path; });
+    var job = caches.open(PHOTOS).then(function (c) {
+      return c.keys().then(function (keys) {
+        return Promise.all(keys.map(function (req) {
+          var path = want[req.url];
+          if (!path) return c.delete(req);                        // replaced or removed photo
+          if (photoMem[path]) return null;
+          return c.match(req).then(function (r) { return r && r.blob(); }).then(function (b) { if (b && b.size) photoMem[path] = URL.createObjectURL(b); });
+        }));
+      });
+    }).catch(function () { /* private mode or storage full: just use the links */ });
+    return Promise.race([job, new Promise(function (r) { setTimeout(r, 400); })]);
+  }
+  // After the page is up: save any photo this device doesn't have yet, four at a time, when the browser is idle.
+  function fillPhotos() {
+    if (DEMO || !window.caches || photoFill) return;
+    var todo = state.employees.filter(function (p) { return p.photo_path && p.photo_url && !photoMem[p.photo_path]; });
+    if (!todo.length) return;
+    var idle = window.requestIdleCallback || function (f) { return setTimeout(f, 1500); };
+    photoFill = new Promise(function (done) {
+      idle(function () {
+        caches.open(PHOTOS).then(function (c) {
+          function next() {
+            var p = todo.shift(); if (!p) return Promise.resolve();
+            return fetch(p.photo_url, { mode: 'cors', credentials: 'omit', cache: 'force-cache' }).then(function (r) {
+              if (!r.ok) return null;
+              return r.blob().then(function (b) {
+                if (!b.size) return null;
+                photoMem[p.photo_path] = URL.createObjectURL(b);
+                return c.put(photoKey(p.photo_path), new Response(b, { headers: { 'Content-Type': b.type || 'image/jpeg' } }));
+              });
+            }).catch(function () { /* try again next visit */ }).then(next);
+          }
+          return Promise.all([next(), next(), next(), next()]);
+        }).catch(function () {}).then(function () { photoFill = null; done(); });
+      });
+    });
+  }
+  function clearPhotos() {
+    Object.keys(photoMem).forEach(function (k) { URL.revokeObjectURL(photoMem[k]); });
+    photoMem = {};
+    if (window.caches) caches.delete(PHOTOS).catch(function () {});
+  }
   function avatar(p, big) {
     var cls = 'av' + (big ? ' lg' : '');
-    if (p && p.photo_url) return '<span class="' + cls + '"><img src="' + esc(p.photo_url) + '" alt="" loading="lazy" decoding="async"></span>';
+    if (p && p.photo_url) return '<span class="' + cls + '"><img src="' + esc(photoSrc(p)) + '" alt="" loading="lazy" decoding="async"></span>';
     var c = p && p.role_status !== 'Hiring' && p.location ? placeColour(p.location) : '';
     return '<span class="' + cls + (c ? ' tint' : '') + '" aria-hidden="true"' + (c ? ' style="--pc:' + esc(c) + '"' : '') + '>' + esc(p && p.role_status === 'Hiring' ? '?' : initials(p)) + '</span>';
   }
@@ -340,8 +395,14 @@
   function showPerson(id, opts) {
     if (!$('panel').hidden && panelDirty && !closePanel()) return;
     panelDirty = false;
-    var p = state.byId[id];
-    openPanel('<div class="loading">Loading…</div>');
+    var p = state.byId[id], y = +today().slice(0, 4);
+    // Show who it is straight away from the list we already have, and ask for the profile, their time off
+    // and their rota all at once (one wait instead of two).
+    openPanel(p ? '<div class="head">' + avatar(p, true) + '<div><h2>' + esc(name(p) || 'Vacant role') + '</h2><div class="muted">' +
+      esc([p.job_title, p.location].filter(Boolean).join(' · ')) + '</div></div></div><div class="loading">Loading…</div>' : '<div class="loading">Loading…</div>');
+    var early = rank() >= 1 || id === state.me_id;
+    panelPre = early ? { id: id, off: offCall(id, y), rota: rotaCall(id) } : null;
+    if (panelPre) { panelPre.off.catch(function () {}); panelPre.rota.catch(function () {}); }
     api('get', { id: id }).then(function (r) {
       if (!r.employee) return;
       mergeEmployee(r.employee);
@@ -352,6 +413,14 @@
       openPanel('<p class="err">' + esc(err.message) + '</p>' + (p ? '<p>' + esc(name(p)) + '</p>' : ''));
     });
   }
+  var panelPre = null;
+  function offCall(id, y) { return api('me_get', { employee_id: id, year: y, from: today(), to: today() }); }
+  function rotaCall(id) { return api('person_rota', { employee_id: id, from: addDays(today(), -7), to: addDays(today(), 35) }); }
+  // the early request if it's for this person, otherwise a fresh one (after an edit, say)
+  function pre(kind, id, make) {
+    if (panelPre && panelPre.id === id && panelPre[kind]) { var x = panelPre[kind]; panelPre[kind] = null; return x; }
+    return make();
+  }
   function paintPerson() {
     var e = panelData.employee, y = +today().slice(0, 4);
     var access = panelData.access || 'full', canEdit = rank() >= 2 && !viewAs, team = access !== 'public';
@@ -361,25 +430,22 @@
     var bday = e.birthday_day && e.birthday_month ? e.birthday_day + ' ' + MONTHS[e.birthday_month - 1] : '';
     var usual = usualDays(e), dpw = daysPerWeek(e), ws = state.work[e.id];
     var fullShown = e.full_name && name(e) !== e.full_name;
-    var pc = e.location && e.role_status !== 'Hiring' ? placeColour(e.location) : '';
     var phone = e.personal_mobile ? String(e.personal_mobile).replace(/[^+\d]/g, '') : '';
-    // a section only shows when it has something in it
-    function sect(title, rows) { var body = kv(rows); return body.indexOf('<dl') === 0 ? '<section class="sect"><h3>' + title + '</h3>' + body + '</section>' : ''; }
+    function sect(title, rows) { var b = kv(rows); return b.indexOf('<dl') === 0 ? '<section class="sect"><h3>' + title + '</h3>' + b + '</section>' : ''; }
+    var quick = (e.work_email ? '<a class="btn small quick" href="mailto:' + esc(e.work_email) + '">Email</a>' : '') + (phone ? '<a class="btn small quick" href="tel:' + esc(phone) + '">Call</a>' : '');
     openPanel(
-      '<div class="person-pass"' + (pc ? ' style="--pc:' + esc(pc) + '"' : '') + '><div class="pass-band"><span class="pass-store">' + esc(e.location || '') + '</span><span class="pass-id">' + esc(e.employee_id || '') + '</span></div>' +
       '<div class="head">' + avatar(e, true) + '<div><h2>' + esc(name(e) || 'Vacant role') + (e.pronouns ? ' <span class="pro">' + esc(e.pronouns) + '</span>' : '') + '</h2>' +
       (fullShown ? '<div class="muted small">' + esc(e.full_name) + '</div>' : '') +
-      '<div class="pass-role">' + esc(e.job_title || '') + '</div>' +
+      '<div class="muted">' + esc([e.job_title, e.location].filter(Boolean).join(' · ')) + '</div>' +
       (status ? '<span class="chip warn">' + esc(status) + '</span>' : '') + '</div></div>' +
-      '<div class="pass-acts">' +
-      (e.work_email ? '<a class="btn small" href="mailto:' + esc(e.work_email) + '">Email</a>' : '') +
-      (phone ? '<a class="btn small" href="tel:' + esc(phone) + '">Call</a>' : '') +
-      (canEdit ? '<button class="btn small primary" type="button" data-p="edit">Edit profile</button>' +
+      (canEdit ? '<div class="panel-acts">' + quick + '<button class="btn small primary" type="button" data-p="edit">Edit profile</button>' +
         (e.active === false ? '<button class="btn small" type="button" data-p="restore">Restore</button>'
-          : e.role_status !== 'Hiring' ? '<button class="btn small ghost" type="button" data-p="leaver">Mark as leaver</button>' : '')
-        : e.id === state.me_id && !viewAs ? '<a class="btn small" href="#me?edit=1">Change my details</a>' : '') + '</div></div>' +
+          : e.role_status !== 'Hiring' ? '<button class="btn small ghost" type="button" data-p="leaver">Mark as leaver</button>' : '') + '</div>'
+        : e.id === state.me_id && !viewAs ? '<div class="panel-acts">' + quick + '<a class="btn small" href="#me?edit=1">Change my details</a></div>' : quick ? '<div class="panel-acts">' + quick + '</div>' : '') +
       sect('Role', [
+        ['Employee ID', esc(e.employee_id)],
         ['Function', esc([e['function'], e.sub_function].filter(Boolean).join(' / '))],
+        ['Store', esc(e.location)],
         ['Also works at', esc((e.additional_locations || []).join(', '))],
         ['Line manager' + (managers.length > 1 ? 's' : ''), managers.map(personLink).join(', ')],
         ['Their team (' + reports.length + ')', reports.map(personLink).join(', ')]
@@ -395,7 +461,7 @@
       ])) +
       sect('Contact', [
         ['Work email', e.work_email ? '<a href="mailto:' + esc(e.work_email) + '">' + esc(e.work_email) + '</a>' : ''],
-        ['Personal mobile', phone ? '<a href="tel:' + esc(phone) + '">' + esc(e.personal_mobile) + '</a>' : ''],
+        ['Personal mobile', e.personal_mobile ? '<a href="tel:' + esc(String(e.personal_mobile).replace(/[^+\d]/g, '')) + '">' + esc(e.personal_mobile) + '</a>' : ''],
         ['Personal email', esc(e.personal_email)],
         ['Birthday', esc(bday)],
         ['Emergency contact', esc([e.emergency_contact_name, e.emergency_contact_relationship ? '(' + e.emergency_contact_relationship + ')' : '', e.emergency_contact_number].filter(Boolean).join(' '))]
@@ -408,8 +474,7 @@
       ])) +
       (!team ? '' : '<section class="sect"><h3>Time off in ' + y + '</h3><div id="p-off" class="muted">Loading…</div></section>' +
         '<section class="sect"><h3>Rota</h3><div id="p-rota" class="muted">Loading…</div></section>') +
-      (access !== 'full' ? '' : '<section class="sect"><h3>Change history</h3>' + historyHtml(panelData.history) + '</section>'),
-      'person-view'
+      (access !== 'full' ? '' : '<section class="sect"><h3>Change history</h3>' + historyHtml(panelData.history) + '</section>')
     );
     if (team) { personRota(e); personOff(e, y); }
   }
@@ -444,7 +509,7 @@
   }
   // This year's holiday and sickness for the profile.
   function personOff(e, y) {
-    api('me_get', { employee_id: e.id, year: y, from: today(), to: today() }).then(function (r) {
+    pre('off', e.id, function () { return offCall(e.id, y); }).then(function (r) {
       var box = $('p-off'); if (!box) return;
       var hol = r.holidays.filter(function (h) { return h.status === 'approved'; });
       var used = usedDays(hol.filter(function (h) { return h.start_date <= today(); }), y) + bhUsed(e, y, true);
@@ -463,9 +528,8 @@
 
   // The last week and the next five, from every rota, each linking back to that rota.
   function personRota(e) {
-    var day = function (n) { return addDays(today(), n); };
     var t = today();
-    api('person_rota', { employee_id: e.id, from: day(-7), to: day(35) }).then(function (r) {
+    pre('rota', e.id, function () { return rotaCall(e.id); }).then(function (r) {
       var box = $('p-rota'); if (!box) return;
       var groupName = function (id) { var g = state.groups.filter(function (x) { return x.id === id; })[0]; return g ? g.name : ''; };
       var list = r.shifts || [];
@@ -1044,8 +1108,11 @@
       // photo links last an hour, so redraw at least that often
       if (signature(r) === sig && Date.now() - was < 45 * 60000) { setUnread(r.unread || 0); state.pending = r.pending_count || 0; return; }
       if (busy()) { lastLoad = was; return; }
-      load(r); paintChrome();
-      lastRoute = ''; route();
+      return warmPhotos(r.employees || []).then(function () {
+        load(r); paintChrome();
+        lastRoute = ''; route();
+        fillPhotos();
+      });
     }).catch(function () { lastLoad = was; });
   }
   setInterval(function () { if (document.visibilityState === 'visible' && Date.now() - lastLoad >= REFRESH_MS - 5000) refresh(); }, 60000);
@@ -1058,11 +1125,14 @@
     api('bootstrap').then(function (r) {
       // picking yourself in "View as" gives you your own admin view back, so drop the preview
       if (viewAs && r.me && r.me.via === 'passcode') { setViewAs(null); toast('That’s you: full admin view'); }
-      load(r);
-      paintChrome();
-      lastRoute = '';
-      route();
-      if (window.Y2K.afterStart) window.Y2K.afterStart();
+      return warmPhotos(r.employees || []).then(function () {
+        load(r);
+        paintChrome();
+        lastRoute = '';
+        route();
+        fillPhotos();
+        if (window.Y2K.afterStart) window.Y2K.afterStart();
+      });
     }).catch(function (err) {
       if (err.status === 404 && viewAs) { setViewAs(null); start(); return; }   // the person they looked as has gone
       if (err.status !== 401) $('view').innerHTML = '<p class="err">' + esc(err.message) + '</p>';

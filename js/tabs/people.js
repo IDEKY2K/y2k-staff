@@ -49,7 +49,6 @@
   function views() { return [['places', 'Shops'], ['cards', 'A to Z']].concat(hr() ? [['grid', 'Grid']] : []).concat([['org', 'Org chart']]); }
   function render(el) {
     view = el;
-    view.className = (view.className.replace(/\s*look-\w+/g, '') + ' people-view look-' + (pref('look') || 'a')).trim();
     var qs = Y.hashQuery();
     var ok = views().map(function (v) { return v[0]; });
     if (ok.indexOf(qs.view) >= 0) ui.view = qs.view;
@@ -129,12 +128,9 @@
   function card(p, me) {
     var s = statusOf(p), m = managerNames(p).map(function (x) { return x.split(' ')[0]; });
     var c = p.location && s !== 'vacant' ? Y.placeColour(p.location) : '';
-    return '<button class="row" type="button" data-person="' + esc(p.id) + '"' + (c ? ' style="--pc:' + esc(c) + '"' : '') + '>' + Y.avatar(p) +
-      '<span class="who"><b>' + esc(Y.name(p) || 'Hiring') + (p.pronouns ? ' <span class="pro">' + esc(p.pronouns) + '</span>' : '') + (me && me === p ? ' <span class="chip you">You</span>' : '') + '</b>' +
-      '<span class="sub">' + (p.job_title ? '<span class="job">' + esc(p.job_title) + '</span>' : '') +
-      (p.location ? '<span class="store"><i class="dot"></i>' + esc(p.location) + '</span>' : '') + '</span></span>' +
-      (p.employee_id ? '<span class="eid">' + esc(p.employee_id) + '</span>' : '') +
-      (m.length ? '<span class="mgr">Reports to ' + esc(m.join(' & ')) + '</span>' : '') +
+    return '<button class="row" type="button" data-person="' + esc(p.id) + '">' + Y.avatar(p) +
+      '<span class="who"><b>' + esc(Y.name(p) || 'Hiring') + (p.pronouns ? ' <span class="pro">' + esc(p.pronouns) + '</span>' : '') + (me && me === p ? ' <span class="chip you">You</span>' : '') + '</b><span>' +
+      esc(p.job_title || '') + (p.job_title && p.location ? ' · ' : '') + (p.location ? (c ? '<i class="pdot" style="background:' + esc(c) + '"></i>' : '') + esc(p.location) : '') + '</span>' + (m.length ? '<span class="mgr">Reports to ' + esc(m.join(' & ')) + '</span>' : '') + '</span>' +
       (s === 'vacant' ? '<span class="chip warn">Vacant</span>' : s === 'leaver' ? '<span class="chip">Leaver</span>' : p.old_profile ? '<span class="chip">Old profile</span>' : '') +
       '</button>';
   }
@@ -145,18 +141,16 @@
       var by = {};
       rows.forEach(function (p) { (by[p.location || 'No store'] = by[p.location || 'No store'] || []).push(p); });
       html = locOrder().concat(Object.keys(by).filter(function (l) { return locOrder().indexOf(l) < 0; })).filter(function (l) { return by[l]; }).map(function (l) {
-        var c = Y.placeColour(l);
-        return '<section class="lgrp"><div class="letter"' + (c ? ' style="--pc:' + esc(c) + '"' : '') + '><i class="dot"></i>' + esc(l) + ' <span class="muted">' + by[l].length + '</span></div><div class="rows cards">' + by[l].map(function (p) { return card(p); }).join('') + '</div></section>';
+        return '<section class="lgrp"><div class="letter">' + esc(l) + ' <span class="muted">' + by[l].length + '</span></div><div class="rows cards">' + by[l].map(function (p) { return card(p); }).join('') + '</div></section>';
       }).join('');
     } else {
-      var letter = '', letters = [];
+      var letter = '';
       rows.forEach(function (p) {
         var L = (Y.name(p)[0] || '#').toUpperCase();
-        if (L !== letter) { if (letter) html += '</div></section>'; letter = L; letters.push(L); html += '<section class="lgrp" id="pl-' + esc(L) + '"><div class="letter">' + esc(L) + '</div><div class="rows cards">'; }
+        if (L !== letter) { if (letter) html += '</div></section>'; letter = L; html += '<section class="lgrp"><div class="letter">' + esc(L) + '</div><div class="rows cards">'; }
         html += card(p);
       });
       if (letter) html += '</div></section>';
-      if (letters.length > 6) html = '<nav class="az-jump" aria-label="Jump to letter">' + letters.map(function (L) { return '<a href="#people" data-jump="' + esc(L) + '">' + esc(L) + '</a>'; }).join('') + '</nav>' + html;
     }
     view.querySelector('#plist').innerHTML = html || '<div class="empty-note">No one matches.</div>';
   }
@@ -176,7 +170,7 @@
     var st = Y.state(), shown = {}, searching = !!(f.q.trim() || f.loc || f.fn || f.status !== 'current');
     filtered().forEach(function (p) { shown[p.id] = 1; });
     var secs = Y.sections().map(function (x) {
-      return { id: x.id, name: x.name, kind: x.kind, group: x.group, people: x.people.filter(function (p) { return shown[p.id]; }) };
+      return { id: x.id, name: x.name, kind: x.kind, people: x.people.filter(function (p) { return shown[p.id]; }) };
     }).filter(function (x) { return x.people.length; });
     // people the sections leave out (vacant roles and leavers, when asked for)
     var placed = {}; secs.forEach(function (x) { x.people.forEach(function (p) { placed[p.id] = 1; }); });
@@ -197,8 +191,7 @@
     html += secs.map(function (x) {
       var open = searching || x === mine || secs.length === 1;
       var faces = x.people.slice(0, 4).map(function (p) { return Y.avatar(p); }).join('');
-      var c = x.group ? Y.groupColour(x.group) : '';
-      return '<details class="place"' + (open ? ' open' : '') + (c ? ' style="--pc:' + esc(c) + '"' : '') + '><summary><i class="dot"></i><span class="pl-name"><b>' + esc(x.name) + '</b>' + (x === mine ? '<span class="muted small"> · yours</span>' : '') +
+      return '<details class="place"' + (open ? ' open' : '') + '><summary><span class="pl-name"><b>' + esc(x.name) + '</b>' + (x === mine ? '<span class="muted small"> · yours</span>' : '') +
         '</span><span class="faces">' + faces + '</span><span class="pl-n">' + x.people.length + '</span></summary>' +
         '<div class="rows cards">' + x.people.map(function (p) { return card(p, me); }).join('') + '</div></details>';
     }).join('');
@@ -457,8 +450,6 @@
   }
 
   function onList(ev) {
-    var j = ev.target.closest('[data-jump]');
-    if (j) { ev.preventDefault(); var to = document.getElementById('pl-' + j.getAttribute('data-jump')); if (to) to.scrollIntoView({ behavior: 'smooth', block: 'start' }); return; }
     var sb = ev.target.closest('[data-sort]');
     if (sb) { var k = sb.getAttribute('data-sort'); ui.sort = { key: k, dir: ui.sort.key === k ? -ui.sort.dir : 1 }; paintGrid(); return; }
     var td = ev.target.closest('td.edit');
