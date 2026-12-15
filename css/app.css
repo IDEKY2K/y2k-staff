@@ -1191,6 +1191,7 @@ table.ov td.in.sk-mid > span, .legend-line .key.sk-mid, .sk.sk-mid { background:
 table.ov td.in.sk-close > span, .legend-line .key.sk-close, .sk.sk-close { background: var(--close-bg); color: var(--close-fg); }
 .sk { display: inline-block; border-radius: 8px; padding: 3px 9px; font-weight: 600; font-size: 13px; white-space: nowrap; background: var(--accent-soft); color: var(--fg); font-variant-numeric: tabular-nums; }
 .sk.off { background: var(--sunk); color: var(--muted); }
+.sk.away { background: none; color: var(--ink-2, var(--muted)); border: 1px dashed var(--line-strong, var(--line)); }
 .sk.hol { background: var(--leave-soft); color: var(--leave); }
 .sk.sick { background: var(--sick-soft); color: var(--danger); }
 /* My page: next shift first, then a one-line holiday summary */
@@ -1255,7 +1256,7 @@ table.ov .nm .hrs.warn { color: var(--warn); font-weight: 600; }
 table.ov td.chg > span { box-shadow: inset 0 0 0 1.5px var(--accent); }
 table.ov td.chg.offday > span { background: transparent; color: var(--accent); }
 table.ov td[tabindex] { cursor: pointer; }
-@media (hover: hover) { table.ov.editing td[data-day]:hover, table.ov td[data-tap]:hover { background-color: var(--accent-soft); } }
+@media (hover: hover) { table.ov.editing td[data-day]:hover, table.ov td[data-tap]:hover, table.ov td[data-cover]:hover { background-color: var(--accent-soft); } }
 table.ov td[tabindex]:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .quiet { margin: 8px 2px 0; }
 details.card.reqs > summary { list-style: none; cursor: pointer; }
@@ -1303,3 +1304,16 @@ td.tsd.miss button { color: var(--danger); background: color-mix(in srgb, var(--
 .need.ts-miss .ts-more { pointer-events: none; }
 @media (max-width: 700px) { .need.ts-miss > details > summary { flex-wrap: wrap; } }
 @media (max-width: 700px) { .rota-bar.ts-bar { flex-wrap: wrap; } .rota-bar.ts-bar select { flex: 1 1 100%; } }
+
+/* a shop's rota: its own people, then people based at another shop who also work there */
+table.ov tr.also td { text-align: left; height: 30px !important; padding: 6px 10px 4px; background: var(--sunk); border-top: 2px solid var(--line); position: static; max-width: none; box-shadow: none; }
+table.ov tr.also td span { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .06em; color: var(--fg); position: sticky; left: 10px; }
+table.ov tr.also td small { display: inline; margin-left: 8px; font-size: 11px; font-weight: 400; text-transform: none; letter-spacing: 0; color: var(--muted); }
+table.ov td.away > span { line-height: 1.15; padding: 2px 7px; }
+table.ov td.away > span small { display: block; font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; }
+table.ov td.away.cover > span { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 45%, transparent); font-weight: 600; }
+table.ov.one td.tot small { display: block; font-size: 10px; font-weight: 500; }
+
+/* the section heading already says it */
+details.reqs.step .req-step { display: none; }
+table.ov td > span small.also-at { display: block; font-size: 10px; font-weight: 500; opacity: .8; white-space: nowrap; }

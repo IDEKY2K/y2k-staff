@@ -17,7 +17,9 @@
     return Y.rank() >= 2 ? all : all.filter(function (g) { return (me.manage || []).indexOf(g.id) >= 0; });
   }
   function person(id) { return Y.state().byId[id]; }
-  function pname(id) { var p = person(id); return p ? Y.name(p) : 'Someone'; }
+  // Timesheets are a pay record, so they use full names, not preferred names (Sameer, 15 Dec).
+  function pname(id) { var p = person(id); return p ? p.full_name || Y.name(p) : 'Someone'; }
+  function byFull(a, b) { return pname(a.employee_id).localeCompare(pname(b.employee_id), 'en-GB'); }
   function dayName(str) { return ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'][Y.dow(str)]; }
   function nice(str) { var d = Y.d0(str); return d.getUTCDate() + ' ' + Y.MONTHS[d.getUTCMonth()]; }
 
@@ -68,7 +70,7 @@
     return { t: '–', cls: 'none' };
   }
   function paint() {
-    var d = s.data, t = Y.today(), rows = d.rows.slice().sort(function (a, b) { return Y.byName(person(a.employee_id) || {}, person(b.employee_id) || {}); });
+    var d = s.data, t = Y.today(), rows = d.rows.slice().sort(byFull);
     var dates = []; for (var i = 0; i < 7; i++) dates.push(Y.addDays(d.week_start, i));
     var rota = 0, worked = 0, late = 0;
     rows.forEach(function (r) { rota += r.rota_min; worked += r.worked_min; late += r.late_days; });
@@ -86,7 +88,7 @@
     }).join('') + '<th class="r">Hours</th></tr></thead><tbody>' +
       shown.map(function (r) {
         var p = person(r.employee_id);
-        return '<tr><td class="nm"><button class="link" type="button" data-person="' + esc(r.employee_id) + '">' + esc(p ? Y.name(p) : 'Someone') + '</button>' +
+        return '<tr><td class="nm"><button class="link" type="button" data-person="' + esc(r.employee_id) + '">' + esc(pname(r.employee_id)) + '</button>' +
           (r.status === 'signed_off' ? ' <span class="tick" title="Signed off by ' + esc(r.signed_by || '') + '">✓</span>' : '') + (!r.manageable ? ' <span class="muted small">someone else signs</span>' : '') + '</td>' +
           r.days.map(function (x) {
             var c = cell(x, t);
@@ -261,7 +263,7 @@
       var X = window.XLSX, dates = [];
       for (var i = 0; i < 7; i++) dates.push(Y.addDays(d.week_start, i));
       var head = ['Name'].concat(dates.map(function (x) { return Y.niceDay(x); })).concat(['Worked hours', 'Rota hours', 'Late days', 'Signed off by', 'Signed off on']);
-      var rows = d.rows.slice().sort(function (a, b) { return Y.byName(person(a.employee_id) || {}, person(b.employee_id) || {}); }).map(function (r) {
+      var rows = d.rows.slice().sort(byFull).map(function (r) {
         return [pname(r.employee_id)].concat(r.days.map(function (x) {
           if (x.off) return x.off === 'sick' ? 'Sick' : Y.leave(x.off).label;
           if (x.flags.some(function (f) { return f.kind === 'no_out' || f.kind === 'no_in'; })) return 'Missing time';

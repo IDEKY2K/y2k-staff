@@ -110,9 +110,13 @@
           // in a shop's section, a shift at another shop shows as "at <shop>" and doesn't count towards this shop's cover
           var sh = mode === 'shifts' && g ? allSh.filter(function (x) { return x.change || !x.group_id || x.group_id === g.id; }) : allSh;
           var away = allSh.filter(function (x) { return sh.indexOf(x) < 0; });
+          // covering another shop over a shift here: the cover stands, the shift here doesn't
+          var over = mode === 'shifts' && g && p.location === Y.storeName(g.store_id) ? Y.coveredOver(sh.filter(function (x) { return !x.change; }), away) : [];
+          if (over.length) { sh = sh.filter(function (x) { return over.indexOf(x) < 0; }); allSh = allSh.filter(function (x) { return over.indexOf(x) < 0; }); }
           // office people whose set hours aren't in yet: their usual days, as before
-          var c = { d: d, shifts: sh, off: of, ask: ask, bh: bh, we: w % 6 === 0, away: away, usual: !allSh.length && !of && mode === 'office' && Y.hoursOf(p.id) == null && usual.indexOf(w) >= 0 && !Y.shopRole(p), flags: [] };
+          var c = { p: p, d: d, shifts: sh, off: of, ask: ask, bh: bh, we: w % 6 === 0, away: away, usual: !allSh.length && !of && mode === 'office' && Y.hoursOf(p.id) == null && usual.indexOf(w) >= 0 && !Y.shopRole(p), flags: [] };
           if (c.usual && bh) { c.usual = false; c.bhday = true; }
+          if (over.length) c.note = 'Was down here ' + over.map(function (x) { return Y.shiftTime(x.start_time, x.end_time); }).join(', ');
           if (of && allSh.length) c.flags.push(of.kind === 'sick' ? 'On a rota while off sick' : 'On a rota on a day off');
           if (allSh.length > 1) {
             var ss = allSh.slice().sort(function (a, b) { return a.start_time < b.start_time ? -1 : 1; });
@@ -124,6 +128,19 @@
         });
         return { p: p, cells: cells };
       });
+      // people based somewhere else with a shift on this shop's rota: listed under a divider, with just their
+      // shifts here (their time off and anything to check stay with their own shop, so nothing counts twice)
+      if (mode === 'shifts' && g) {
+        var seen = {}, here = {}, shopName = Y.storeName(g.store_id);
+        data.shifts.forEach(function (x) { if (x.group_id === g.id && !x.change && !sec.ids[x.employee_id] && x.shift_date >= r.from && x.shift_date <= r.to) here[x.employee_id] = 1; });
+        Object.keys(here).map(function (id) { return Y.state().byId[id]; }).filter(Boolean).sort(Y.byName).forEach(function (p) {
+          if (seen[p.id]) return; seen[p.id] = 1;
+          rows.push({ p: p, extra: true, cover: (p.additional_locations || []).indexOf(shopName) < 0, cells: dates.map(function (d) {
+            var sh = (shifts[p.id + '|' + d] || []).filter(function (x) { return x.group_id === g.id; });
+            return { d: d, shifts: sh, off: null, ask: null, bh: Y.bankHoliday(d), we: Y.dow(d) % 6 === 0, away: [], usual: false, flags: [], working: !!sh.length && !off[p.id + '|' + d] };
+          }) });
+        });
+      }
       // per day: who's in, who's off, and the shop checks
       var foot = dates.map(function (d, i) {
         var inn = 0, outN = 0, mgr = false, any = false;
@@ -164,8 +181,10 @@
       html += '<tbody' + (colour ? ' style="--pc:' + esc(colour) + '"' : '') + '><tr class="sec"><th colspan="' + (b.dates.length + 1) + '"><span class="sec-in">' + Y.swatch(colour) + '<b>' + esc(S.sec.name) + '</b>' + chip +
         (nIssues ? '<span class="chip bad">' + nIssues + ' to check</span>' : '') +
         (S.g ? '<button class="btn small ghost" type="button" data-open="' + esc(S.g.id) + '">Open rota</button>' : '') + '</span></th></tr>';
+      var cut = false;
       S.rows.forEach(function (row) {
-        html += '<tr><td class="nm"><button class="link" type="button" data-person="' + esc(row.p.id) + '">' + esc(Y.name(row.p)) + '</button>' + (week ? '<small>' + esc(row.p.job_title || '') + '</small>' : '') + '</td>' +
+        if (row.extra && !cut) { cut = true; html += divider(b.dates.length + 1); }
+        html += '<tr' + (row.extra ? ' class="extra"' : '') + '><td class="nm"><button class="link" type="button" data-person="' + esc(row.p.id) + '">' + esc(Y.name(row.p)) + '</button>' + (week ? '<small>' + esc(row.extra ? (row.cover ? 'Cover · based at ' : 'Based at ') + (row.p.location || 'another shop') : row.p.job_title || '') + '</small>' : '') + '</td>' +
           row.cells.map(function (c, i) { return cell(c, week, t, dayShifts[i]); }).join('') + '</tr>';
       });
       html += '<tr class="foot"><td class="nm">In</td>' + S.foot.map(function (f, i) {
@@ -193,10 +212,17 @@
       cls += ' in' + (c.shifts.some(function (x) { return x.change; }) ? ' chg' : '') + (kind ? ' sk-' + kind : '');
       title = (kind ? Y.KIND_NAME[kind] + ': ' : '') + c.shifts.map(function (x) { return Y.shiftTime(x.start_time, x.end_time); }).join(', ');
       inner = week ? Y.shiftTime(sh.start_time, sh.end_time, true) + (c.shifts.length > 1 ? '<sup>+' + (c.shifts.length - 1) + '</sup>' : '') : sh.start_time.slice(0, 2);
+      if (c.away && c.away.length) {
+        var also = c.away.map(function (x) { var q = Y.state().groups.filter(function (z) { return z.id === x.group_id; })[0]; return Y.shortPlace(q ? q.name : 'another shop') + ' ' + Y.shiftTime(x.start_time, x.end_time, true); }).join(', ');
+        title += '. Also at ' + also; if (week) inner += '<small class="also-at">+ ' + esc(also) + '</small>';
+      }
     } else if (c.away && c.away.length) {
-      var at = c.away.map(function (x) { var gg = Y.state().groups.filter(function (q) { return q.id === x.group_id; })[0]; return gg ? gg.name : 'another rota'; }).filter(function (x, i, a) { return a.indexOf(x) === i; }).join(' and ');
-      cls += ' away'; title = 'At ' + at + ': ' + c.away.map(function (x) { return Y.shiftTime(x.start_time, x.end_time); }).join(', ');
-      inner = week ? 'At ' + esc(at) : '↗';
+      // a shift at another shop: "At Mssy" if that's one of their places, "Cover for BL Mens" if they're only helping out
+      var gg = Y.state().groups.filter(function (q) { return q.id === c.away[0].group_id; })[0], place = gg ? gg.name : 'another shop';
+      var regular = !!gg && !!c.p && (c.p.additional_locations || []).indexOf(Y.storeName(gg.store_id)) >= 0;
+      var times = c.away.map(function (x) { return Y.shiftTime(x.start_time, x.end_time, true); }).join(', ');
+      cls += ' away' + (regular ? '' : ' cover'); title = (regular ? 'At ' : 'Cover for ') + place + ': ' + times;
+      inner = week ? esc((regular ? 'At ' : 'Cover for ') + Y.shortPlace(place)) + '<small>' + esc(times) + '</small>' : '↗';
     } else if (c.offday) { cls += ' chg offday'; inner = 'Off'; title = 'Off this day'; }
     else if (c.bhday) { cls += ' bhday'; inner = week ? 'Bank hol' : 'BH'; title = c.bh; }
     else if (c.usual) { cls += ' usual'; inner = week ? 'In' : '•'; title = 'Usual day in'; }
@@ -241,6 +267,8 @@
         (week ? DOW[x.getUTCDay()] + '<small>' + x.getUTCDate() + ' ' + Y.MON[x.getUTCMonth()] + '</small>' : DOW1[x.getUTCDay()] + '<small>' + x.getUTCDate() + '</small>') + (bh ? '<em>' + (week ? 'Bank hol' : 'BH') + '</em>' : '') + '</th>';
     }).join('') + (extra || '') + '</tr>';
   }
+  // The line between a shop's own people and people based elsewhere who also work there.
+  function divider(cols) { return '<tr class="also"><td class="nm" colspan="' + cols + '"><span>From other shops <small>also work here, or covering</small></span></td></tr>'; }
   function issues(list) {
     if (!list.length) return '';
     return '<section class="card issues"><h2>To check <span class="chip bad">' + list.length + '</span></h2><ul>' + list.slice(0, 40).map(function (x) {
@@ -248,5 +276,5 @@
     }).join('') + (list.length > 40 ? '<li class="muted">and ' + (list.length - 40) + ' more</li>' : '') + '</ul></section>';
   }
 
-  Y.overview = { render: render, cell: cell, legend: legend, head: head, issues: issues, pref: pref, setPref: setPref };
+  Y.overview = { render: render, cell: cell, legend: legend, head: head, issues: issues, divider: divider, pref: pref, setPref: setPref };
 })();

@@ -701,11 +701,12 @@
     var flags = requestFlags(r, secs);
     var order = { bad: 0, warn: 1, info: 2, ok: 3 };
     flags.sort(function (a, b) { return order[a.lvl] - order[b.lvl]; });
-    return '<div class="req" data-req="' + esc(r.id) + '">' + avatar(p) +
+    return '<div class="req" data-req="' + esc(r.id) + '"' + (r.mine === false ? ' data-step="1"' : '') + '>' + avatar(p) +
       '<div class="req-main"><div><b>' + (p ? personLink(p) : 'Someone') + '</b>' + (p && p.location ? ' <span class="muted small">' + esc(p.job_title ? p.job_title + ', ' + p.location : p.location) + '</span>' : '') + '</div>' +
       '<div><span class="muted">' + esc(leave(type).label) + '</span> <b>' + esc(niceRange(r.start_date, r.end_date)) + '</b> <span class="chip">' + esc(days1(r.days)) + '</span>' +
       (r.requested_at ? ' <span class="muted small">asked ' + esc(ago(r.requested_at)) + '</span>' : '') + '</div>' +
       (r.note ? '<div class="req-note">“' + esc(r.note) + '”</div>' : '') +
+      (r.mine === false ? '<div class="muted small req-step">Their own manager decides this. You can step in.</div>' : '') +
       // the two that matter most, the rest one tap away, so a list of requests stays short
       '<ul class="flags">' + flags.slice(0, 2).map(fl).join('') + '</ul>' +
       (flags.length > 2 ? '<details class="flag-more"><summary>' + (flags.length - 2) + ' more</summary><ul class="flags">' + flags.slice(2).map(fl).join('') + '</ul></details>' : '') + '</div>' +
@@ -737,7 +738,7 @@
     var btns = b.parentNode.querySelectorAll('button');
     Array.prototype.forEach.call(btns, function (z) { z.disabled = true; });
     api('holiday_decide', { id: id, approve: ok, note: note }).then(function (r) {
-      toast(ok ? 'Approved' : 'Declined'); bumpPending(-1);
+      toast(ok ? 'Approved' : 'Declined'); if (!b.closest('[data-step]')) bumpPending(-1);
       then(r.holiday, ok);
     }).catch(function (err) {
       Array.prototype.forEach.call(btns, function (z) { z.disabled = false; });
@@ -807,6 +808,8 @@
   function emit(evt) { (listeners[evt] || []).forEach(function (fn) { try { fn(); } catch (e) { /* a tab that isn't showing */ } }); }
 
   function setWorkOne(id, w) { if (w) state.work[id] = Object.assign({ employee_id: id }, w); else delete state.work[id]; }
+  // The requests waiting for this person: their direct reports'. Ones further down the line they can step in on.
+  function mineOnly(list) { return (list || []).filter(function (r) { return r.mine !== false; }); }
   function setPending(n) { state.pending = Math.max(0, n || 0); paintBadge(); }
   function bumpPending(d) { setPending(state.pending + d); }
 
@@ -1087,6 +1090,15 @@
     return 'mid';
   }
   var KIND_NAME = { open: 'Opening', mid: 'Middle shift', close: 'Closing' };
+  // A shop's name short enough for a rota cell: "Brick Lane Mens" is "BL Mens", "Notting Hill" is "NH".
+  // Cover wins: a shift at their own shop that overlaps a shift they have at another shop that day doesn't stand
+  // (they can't be in both). Shifts that don't overlap (morning here, afternoon there) both stand.
+  function coveredOver(here, away) {
+    return (here || []).filter(function (h) {
+      return (away || []).some(function (c) { return String(c.start_time).slice(0, 5) < String(h.end_time).slice(0, 5) && String(h.start_time).slice(0, 5) < String(c.end_time).slice(0, 5); });
+    });
+  }
+  function shortPlace(n) { var w = String(n || '').trim().split(/\s+/); return w.length < 2 ? w[0] || '' : (w[0][0] + w[1][0]).toUpperCase() + (w.length > 2 ? ' ' + w.slice(2).join(' ') : ''); }
 
   /* ---------- a colour for each shop and office: set in Admin, Shops and offices; until then each shop's own
    * logo colour (the same as the sold items app), so "that's Brick Lane" shows before you read it ---------- */
@@ -1234,9 +1246,9 @@
     setPolicy: function (p) { state.policy = p; },
     setBankHolidays: setBankHolidays,
     setWork: function (list) { state.work = {}; list.forEach(function (w) { state.work[w.employee_id] = w; }); },
-    setWorkOne: setWorkOne, setPending: setPending, bumpPending: bumpPending,
+    setWorkOne: setWorkOne, setPending: setPending, mineOnly: mineOnly, coveredOver: coveredOver, bumpPending: bumpPending,
     rank: rank, me: function () { return state.me || {}; }, viewing: function () { return !!viewAs; }, mySections: mySections,
-    hhmm: hhmm, shiftTime: shiftTime, shiftKind: shiftKind, KIND_NAME: KIND_NAME, placeColour: placeColour, groupColour: groupColour, swatch: swatch,
+    hhmm: hhmm, shiftTime: shiftTime, shiftKind: shiftKind, KIND_NAME: KIND_NAME, shortPlace: shortPlace, placeColour: placeColour, groupColour: groupColour, swatch: swatch,
     since: since, setUnread: setUnread, icon: icon, API: API, token: token, fixTime: fixTime, clockFine: clockFine, far: far
   };
 
