@@ -1289,3 +1289,17 @@ details.me-rules > summary::-webkit-details-marker { display: none; }
 details.me-rules > summary h2 { display: inline-flex; align-items: center; gap: 8px; }
 details.me-rules > summary h2::after { content: 'Show'; font-size: 12px; font-weight: 600; color: var(--accent); }
 details.me-rules[open] > summary h2::after { content: 'Hide'; }
+
+/* timesheet: days with no clock-in show the rota's hours, faded; the list to check is one line a person */
+td.tsd.miss button { color: var(--danger); background: color-mix(in srgb, var(--danger) 7%, transparent); font-weight: 500; font-style: italic; }
+.legend-line .key.miss { color: var(--danger); background: color-mix(in srgb, var(--danger) 7%, transparent); font-style: italic; }
+.ts-checks h2 { display: flex; align-items: center; gap: 8px; }
+.ts-checks h2 .grow { flex: 1; }
+.need.ts-miss { display: block; padding-right: 0; }
+.need.ts-miss > details > summary { display: flex; align-items: center; gap: 12px; list-style: none; cursor: pointer; }
+.need.ts-miss > details > summary::-webkit-details-marker { display: none; }
+.need.ts-miss > details[open] .ts-more { background: var(--sunk); }
+.need.ts-miss > details > .need-list { margin: 8px 0 0 4px; }
+.need.ts-miss .ts-more { pointer-events: none; }
+@media (max-width: 700px) { .need.ts-miss > details > summary { flex-wrap: wrap; } }
+@media (max-width: 700px) { .rota-bar.ts-bar { flex-wrap: wrap; } .rota-bar.ts-bar select { flex: 1 1 100%; } }
