@@ -53,6 +53,8 @@ function cors(req: Request) {
     "Access-Control-Allow-Origin": ok ? o : "https://y2k-staff.vercel.app",
     "Access-Control-Allow-Headers": "authorization, content-type, apikey, x-client-info",
     "Access-Control-Allow-Methods": "POST, OPTIONS",
+    // the browser's pre-check before each call: remembered for two hours (the most Chrome allows) instead of asked again every time
+    "Access-Control-Max-Age": "7200",
     "Vary": "Origin",
     "Cache-Control": "no-store",
   };
