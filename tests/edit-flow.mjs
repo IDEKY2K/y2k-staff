@@ -1,0 +1,162 @@
+import { createRequire } from 'module'; const require = createRequire(import.meta.url);
+const { chromium } = require('playwright'); import fs from 'fs';
+const T = JSON.parse(fs.readFileSync('/tmp/y2k-tokens.json', 'utf8'));
+const API = 'https://xotyvlaeuyujoqrtdxiy.supabase.co/functions/v1/staff-app-v2';
+// Editing a shop's rota on the grid itself, end to end, on the made-up company
+// (tests/api/serve.ts on 8787, the app's files on 8123). Uses Notting Hill, February 2027, which starts empty.
+let pass = 0, fail = 0; const ok = (c, m) => { if (c) pass++; else { fail++; console.log('FAIL:', m); } };
+const b = await chromium.launch();
+const NH = T.groups['Notting Hill'], HASH = '#rota?group=' + NH + '&month=2027-02';
+const calls = [];
+async function context(phone, delay) {
+  const ctx = await b.newContext(phone ? { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true } : { viewport: { width: 1360, height: 900 } });
+  ctx.delay = delay || 0;
+  await ctx.route(API, async r => {
+    let body = {}; try { body = JSON.parse(r.request().postData()); } catch { /* not ours */ }
+    calls.push(body);
+    if (ctx.delay) await new Promise(res => setTimeout(res, ctx.delay));
+    const x = await r.fetch({ url: 'http://127.0.0.1:8787/' }); await r.fulfill({ response: x });
+  });
+  await ctx.addInitScript(([t]) => { localStorage.setItem('staff.token', t); if (!localStorage.getItem('staff.rota.overview')) localStorage.setItem('staff.rota.overview', 'week'); }, [T.Cam]);
+  return ctx;
+}
+async function page(ctx) {
+  const pg = await ctx.newPage(); pg.errs = []; pg.on('pageerror', e => pg.errs.push(e.message)); pg.on('dialog', d => d.accept());
+  return pg;
+}
+const count = (pg, sel) => pg.locator(sel).count();
+const tools = (pg) => pg.locator('#rota-tools').innerText();
+const saved = (pg) => pg.waitForFunction(() => /Saved/.test(document.querySelector('#rota-tools [data-act="save"]').textContent));
+const named = (a) => calls.filter(c => c.action === a);
+
+const ctx = await context(false);
+let pg = await page(ctx);
+await pg.goto('http://localhost:8123/index.html' + HASH);
+await pg.waitForSelector('#rota-tools [data-act="edit"]:not([disabled])');
+
+// 1. Edit rota opens on the grid, and the builder isn't fetched just to type
+await pg.click('[data-act="edit"]'); await pg.waitForSelector('table.ov.typing');
+ok(await count(pg, '#rota-panel iframe') === 0 && await count(pg, '#rota-body iframe') === 0, 'no builder frame until Build or Setup');
+ok(/Setup\s+Build\s+Undo\s+Saved\s+Publish\s+More\s+Done/.test(await tools(pg)), 'one bar: ' + (await tools(pg)).replace(/\s+/g, ' '));
+ok(await pg.evaluate(() => getComputedStyle(document.querySelector('#rota-tools')).position) === 'sticky', 'the bar stays on screen');
+const cells = pg.locator('td[data-edit]');
+// (a day of approved time off isn't typed into: it opens the time off instead)
+ok(await cells.count() + await pg.locator('table.ov tbody td[data-tap]').count() === 35 && await pg.locator('table.ov tbody tr').first().locator('td[data-edit]').count() === 7, '5 people x 7 days to type into: ' + await cells.count());
+
+// 2. typing: Enter saves and moves down, Tab moves along
+await cells.nth(0).click(); await pg.waitForSelector('.cell-edit');
+await pg.keyboard.type('9-5'); await pg.keyboard.press('Enter');
+ok(/09:00.17:00/.test(await cells.nth(0).innerText()), 'typed 9-5: ' + await cells.nth(0).innerText());
+ok(await count(pg, '.cell-edit') === 1 && await cells.nth(7).evaluate(el => el.classList.contains('sel')), 'Enter moved to the next person, same day');
+await pg.keyboard.type('10-18:30'); await pg.keyboard.press('Tab');
+ok(/10:00.18:30/.test(await cells.nth(7).innerText()) && await cells.nth(8).evaluate(el => el.classList.contains('sel')), 'Tab moved along the week');
+await pg.keyboard.press('Escape');
+ok(/Unsaved changes/.test(await tools(pg)) && await pg.locator('[data-act="save"]').isEnabled(), 'unsaved changes are flagged');
+ok(/8h/.test(await pg.locator('table.ov tbody tr').nth(1).locator('td.tot').innerText()), 'hours follow: a break comes off 10:00 to 18:30');
+
+// 3. something that isn't a time is refused, the day stays as it was
+await cells.nth(2).click(); await pg.keyboard.type('late'); await pg.keyboard.press('Enter');
+ok(await pg.locator('.cell-edit .err').innerText() !== '' && await count(pg, 'td[data-edit].in') === 2, 'nonsense is not taken');
+await pg.keyboard.press('Escape');
+
+// 4. undo, by button and by Ctrl+Z
+await pg.click('[data-act="undo"]'); ok(await count(pg, 'td[data-edit].in') === 1, 'Undo took the last one off');
+await pg.keyboard.press('Control+z'); ok(await count(pg, 'td[data-edit].in') === 0 && !/Unsaved/.test(await tools(pg)), 'Ctrl+Z took the first; nothing left to save');
+
+// 5. one click fills a usual shift; Delete clears; a digit starts typing
+await cells.nth(3).click(); await pg.locator('.ce-quick button').first().click();
+ok(await count(pg, 'td[data-edit].in') === 1 && await count(pg, '.cell-edit') === 0, 'quick pick filled the day');
+await cells.nth(3).focus(); await pg.keyboard.press('Delete'); ok(await count(pg, 'td[data-edit].in') === 0, 'Delete cleared it');
+await cells.nth(4).focus(); await pg.keyboard.type('12-8'); await pg.keyboard.press('Enter'); await pg.keyboard.press('Escape');
+ok(/12:00.20:00/.test(await cells.nth(4).innerText()), 'typing on a selected day opens it: ' + await cells.nth(4).innerText());
+await pg.click('[data-act="undo"]');
+
+// 6. Build fills the same grid; the checks come with it
+await pg.click('[data-act="build"]'); await pg.waitForFunction(() => document.querySelectorAll('td[data-edit].in').length > 10);
+const builtWeek = await count(pg, 'td[data-edit].in');
+ok(await count(pg, '#rota-panel iframe') === 1, 'the builder loaded when Build was pressed');
+ok(await count(pg, 'td.in.sk-open') > 0 && await count(pg, 'td.in.sk-close') > 0, 'Opens and Closes colours, like the rest of the rota');
+ok(await count(pg, '#rota-checks details.checks li') > 0, 'hours and rules, one line a person');
+await pg.click('[data-act="undo"]'); ok(await count(pg, 'td[data-edit].in') === 0, 'Undo brings back what was there before Build');
+await pg.click('[data-act="build"]'); await pg.waitForFunction(() => document.querySelectorAll('td[data-edit].in').length > 10);
+
+// 7. drag a shift onto a free day
+const from = pg.locator('table.ov tbody tr').first().locator('td[data-edit].in').first(), to = pg.locator('table.ov tbody tr').first().locator('td[data-edit]:not(.in)').first();
+const fromKey = await from.getAttribute('data-edit'), toKey = await to.getAttribute('data-edit');
+await from.dragTo(to); await pg.waitForTimeout(200);
+ok(await count(pg, `td[data-edit="${toKey}"].in`) === 1 && await count(pg, `td[data-edit="${fromKey}"].in`) === 0, 'drag moved the shift');
+ok(await count(pg, 'td[data-edit].in') === builtWeek, 'nothing lost in the move');
+
+// 8. Month view is the same grid, still typed into
+await pg.click('[data-gm="month"]'); ok(await count(pg, 'table.ov thead th') === 30, 'month: 28 days across');
+const total = await count(pg, 'td[data-edit].in');
+await pg.click('[data-gm="week"]');
+
+// 9. Save: one call, the whole rota
+await pg.click('[data-act="save"]'); await saved(pg);
+const sv = named('rota_save');
+ok(sv.length === 1 && sv[0].shifts.length === total && sv[0].start_date === '2027-02-01' && sv[0].end_date === '2027-02-28', 'saved ' + (sv[0] && sv[0].shifts.length) + ' of ' + total);
+ok(sv[0].setup === undefined, 'the setup is not sent with every save');
+ok(/Draft/.test(await tools(pg)), 'still a draft after saving');
+
+// 10. Setup is a side panel over the same rota; a change in it is saved as it closes
+await pg.click('[data-act="setup"]'); await pg.waitForSelector('#rota-panel.open');
+const fr = pg.frames().find(f => /builder\.html/.test(f.url()));
+ok(await fr.evaluate(() => document.getElementById('setup').open && getComputedStyle(document.getElementById('results')).display === 'none' && getComputedStyle(document.querySelector('.actions')).display === 'none'), 'the panel shows the setup only');
+ok(await count(pg, 'table.ov.typing') === 1, 'the rota is still there behind it');
+await fr.fill('#maxConsec', '6'); await fr.dispatchEvent('#maxConsec', 'change'); await pg.waitForTimeout(600);
+const before = named('setup_save').length;
+await pg.click('[data-act="panel-close"]'); await pg.waitForTimeout(300);
+ok(named('setup_save').length === before + 1 && named('setup_save').pop().setup.settings.maxConsec === '6', 'setup saved on closing the panel');
+
+// 11. cover from another shop goes in with everything else
+await pg.click('details.more summary'); await pg.click('[data-act="cover"]');
+await pg.selectOption('dialog select[name=who]', T.ids.Mia);
+await pg.fill('dialog input[name=a]', '11:00'); await pg.fill('dialog input[name=b]', '19:30');
+const coverDay = await pg.inputValue('dialog input[name=day]');
+await pg.click('dialog button[type=submit]'); await pg.waitForTimeout(200);
+ok(named('rota_save').length === 1 && /Unsaved/.test(await tools(pg)), 'cover waits for Save while editing');
+await pg.click('[data-gm="month"]');
+ok(await count(pg, 'tr.also ~ tr td[data-edit].in') === 1, 'she is under the divider, and can be typed over like anyone');
+
+// 12. Publish saves first, then publishes
+await pg.click('#rota-tools > [data-act="publish"]'); await pg.waitForFunction(() => /Published/.test(document.querySelector('#rota-tools').innerText));
+ok(named('rota_save').length === 2 && named('rota_publish').length === 1 && named('rota_save')[1].shifts.length === total + 1, 'saved, then published');
+ok(await count(pg, '#rota-tools > [data-act="publish"]') === 0, 'no Publish button once it is out');
+await pg.click('[data-act="done"]'); await pg.waitForSelector('table.ov:not(.typing)');
+ok(await count(pg, 'td[data-cover]') === 1 && await count(pg, 'td[data-edit]') === 0, 'back to reading: the cover shift is there');
+ok(pg.errs.length === 0, 'no page errors: ' + pg.errs.join('; '));
+
+// 13. next visit: the last copy shows before the server answers, and can't be edited until it has
+ctx.delay = 900;
+const p2 = await page(ctx);
+const t0 = Date.now();
+await p2.goto('http://localhost:8123/index.html' + HASH); await p2.waitForSelector('table.ov td.in');
+const shown = Date.now() - t0;
+ok(shown < 800, 'rota on screen in ' + shown + ' ms with the server 900 ms away');
+ok(await p2.locator('[data-act="edit"]').isDisabled(), 'Edit waits for the server’s copy');
+await p2.waitForSelector('#rota-tools [data-act="edit"]:not([disabled])');
+ok(Date.now() - t0 < 1900, 'server copy in one round trip (start-up and rota asked for together): ' + (Date.now() - t0) + ' ms');
+ok(await count(p2, 'td.in') === total + 1, 'same rota once the server has answered');
+ok(p2.errs.length === 0, 'no page errors on the second visit: ' + p2.errs.join('; '));
+ctx.delay = 0;
+
+// 14. clear and undo
+await p2.click('[data-act="edit"]'); await p2.waitForSelector('table.ov.typing');
+await p2.click('details.more summary'); await p2.click('[data-act="clear"]');
+ok(await count(p2, 'td[data-edit].in') === 0, 'cleared');
+await p2.click('[data-act="undo"]'); ok(await count(p2, 'td[data-edit].in') > 10 && !/Unsaved/.test(await tools(p2)), 'and back');
+await p2.click('[data-act="done"]');
+
+// 15. on a phone the editor is the week grid
+const pc = await context(true), p3 = await page(pc);
+await p3.goto('http://localhost:8123/index.html' + HASH); await p3.waitForSelector('#rota-tools [data-act="edit"]:not([disabled])');
+await p3.click('[data-act="edit"]'); await p3.waitForSelector('table.ov.typing');
+ok(await count(p3, 'table.ov thead th') === 9, 'phone: one week at a time');
+const free = p3.locator('td[data-edit]:not(.in)').first(), freeKey = await free.getAttribute('data-edit');
+await free.tap(); await p3.waitForSelector('.cell-edit'); await p3.locator('.cell-edit input').fill('9-1'); await p3.keyboard.press('Enter'); await p3.keyboard.press('Escape');
+ok(/09:00.13:00/.test(await p3.locator(`td[data-edit="${freeKey}"]`).innerText()), 'phone: typed a shift');
+ok(await p3.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), 'phone: nothing wider than the screen');
+ok(p3.errs.length === 0, 'no page errors on the phone: ' + p3.errs.join('; '));
+
+console.log(pass + ' passed, ' + fail + ' failed'); await b.close(); if (fail) process.exit(1);

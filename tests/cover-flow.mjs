@@ -29,14 +29,14 @@ const row = pg.locator('table.ov tbody tr', { hasText: 'Cover · based at Brick 
 ok(await pg.locator('tr.also ~ tr', { hasText: 'Mia' }).count() === 1, 'Mia is under the divider');
 ok(await pg.locator('td[data-cover]').count() === 1, 'her shift can be tapped');
 await pg.screenshot({ path: '/tmp/shots-k/cover-nh.jpg', type: 'jpeg', quality: 60, fullPage: true });
-// 2. saving from the rota editor keeps it (the editor only lists the shop's own people)
-const kept = await pg.evaluate(async (mia) => {
-  const s0 = window.Y2K.rotaHost.context();
-  const own = s0.shifts.filter(x => x.employee_id !== mia).map(x => ({ employee_id: x.employee_id, shift_date: x.shift_date, start_time: String(x.start_time).slice(0,5), end_time: String(x.end_time).slice(0,5), break_minutes: x.break_minutes, note: x.note }));
-  const r = await window.Y2K.rotaHost.save({ start_date: s0.period.start_date, end_date: s0.period.end_date, shifts: own });
-  return { saved: r.saved, own: own.length, had: s0.shifts.length };
-}, T.ids.Mia);
-ok(kept.saved === kept.own + 1 && kept.had === kept.own + 1, 'editor save keeps the cover shift: ' + JSON.stringify(kept));
+// 2. editing the rota keeps it: the cover shows in the editor under the divider, and a save of something else leaves it be
+await pg.click('[data-act="edit"]'); await pg.waitForSelector('table.ov.typing');
+ok(await pg.locator('tr.also ~ tr td[data-edit].in').count() === 1, 'the cover shift is in the editor, under the divider');
+const own = pg.locator('table.ov tbody tr').first().locator('td[data-edit].in').first(), was = await own.getAttribute('title');
+await own.click(); await pg.keyboard.type('10-4'); await pg.keyboard.press('Enter'); await pg.keyboard.press('Escape');
+await pg.click('[data-act="save"]'); await pg.waitForFunction(() => /Saved/.test(document.querySelector('#rota-tools [data-act="save"]').textContent));
+await pg.click('[data-act="done"]'); await pg.waitForSelector('table.ov:not(.typing)'); await pg.waitForTimeout(600);
+ok(await pg.locator('td[data-cover]').count() === 1 && await pg.locator('tr.also').count() === 1, 'an editor save keeps the cover shift (was ' + was + ')');
 ok(pg.errs.length === 0, 'no page errors (NH): ' + pg.errs.join(';'));
 // 3. her own shop's rota says Cover for NH with the hours
 let p2 = await open('passcode', '#rota?group=' + BLW);

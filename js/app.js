@@ -83,7 +83,61 @@
     try { if (viewAs) sessionStorage.setItem(KEY('staff.viewas'), JSON.stringify(viewAs)); else sessionStorage.removeItem(KEY('staff.viewas')); } catch (e) { /* private mode */ }
   }
 
+  /* ---------- the last copy, kept on this device ----------
+   * What the server last sent for a screen (the start-up call, a rota) is kept in this browser so the screen can
+   * show at once and refresh behind. Only for the person signed in on this device: kept under their sign-in, read
+   * for at most 12 hours, a dozen entries and about 2 MB at most, and wiped on sign-out or when the sign-in is no longer good.
+   * Never used in demo mode (its "server" is already in the tab). */
+  var CACHE = 'staff.cache.', CACHE_MS = 12 * 3600e3;
+  function cacheName(action, data) { return action + ':' + JSON.stringify(data || {}); }
+  function cacheKey(name) { var t = token(); return t ? CACHE + t.slice(-10) + (viewAs ? '.' + viewAs.id + '.' + (viewAs.level || '') : '') + '.' + name : ''; }
+  function cacheIndex() { try { return JSON.parse(localStorage.getItem(CACHE + 'index') || '[]'); } catch (e) { return []; } }
+  function cacheGet(name) {
+    if (DEMO) return null;
+    try {
+      var k = cacheKey(name), x = k && JSON.parse(localStorage.getItem(k) || 'null');
+      return x && Date.now() - x.t < CACHE_MS ? x.v : null;
+    } catch (e) { return null; }
+  }
+  function cacheSet(name, v) {
+    if (DEMO) return;
+    try {
+      var k = cacheKey(name); if (!k) return;
+      var idx = cacheIndex().filter(function (e) { return e[0] !== k; }), now = Date.now(), text = JSON.stringify({ t: now, v: v });
+      if (text.length > 600000) { localStorage.removeItem(k); localStorage.setItem(CACHE + 'index', JSON.stringify(idx)); return; }
+      idx.push([k, now, text.length]);
+      // out with anything too old to be read, then the oldest until it's a dozen and about 2 MB at most
+      var size = function () { return idx.reduce(function (n, e) { return n + (e[2] || 0); }, 0); };
+      while (idx.length > 1 && (idx.length > 12 || size() > 2e6 || now - idx[0][1] > CACHE_MS)) localStorage.removeItem(idx.shift()[0]);
+      localStorage.setItem(k, text);
+      localStorage.setItem(CACHE + 'index', JSON.stringify(idx));
+    } catch (e) { cacheClear(); }   // storage full or switched off: carry on without
+  }
+  function cacheClear() {
+    try {
+      Object.keys(localStorage).forEach(function (k) { if (k.indexOf(CACHE) === 0) localStorage.removeItem(k); });
+    } catch (e) { /* private mode */ }
+  }
+  // Show the kept copy at once (fresh = false), then the server's (fresh = true; same = it's what was shown).
+  function swr(action, data, onData, onError) {
+    var name = cacheName(action, data), kept = cacheGet(name), was = kept == null ? null : JSON.stringify(kept);
+    if (kept != null) onData(kept, false, false);
+    return api(action, data).then(function (r) {
+      cacheSet(name, r);
+      onData(r, true, was != null && was === JSON.stringify(r));
+    }, function (e) { if (onError) onError(e, kept != null); });
+  }
+  // A call sent ahead of the screen that will ask for it (the rota named in the address, while the app starts)
+  var ahead = {};
+  function prefetch(action, data) {
+    var k = cacheName(action, data), pr = ahead[k] = api(action, data);
+    pr.catch(function () {});
+    setTimeout(function () { if (ahead[k] === pr) delete ahead[k]; }, 10000);
+  }
+
   function api(action, data) {
+    var early = ahead[cacheName(action, data)];
+    if (early) { delete ahead[cacheName(action, data)]; return early; }
     var body = Object.assign({ action: action }, data || {});
     if (viewAs && OPEN.indexOf(action) < 0 && action !== 'lock') { body.view_as = viewAs.id; if (viewAs.level) body.view_level = viewAs.level; }
     var headers = { 'Content-Type': 'application/json' };
@@ -222,6 +276,7 @@
 
   function lockNow(silent) {
     var had = token();
+    cacheClear();
     setToken(''); setViewAs(null);
     state = blank(state.loaded);
     $('view').innerHTML = ''; closePanel(true);
@@ -1043,6 +1098,7 @@
     var was = lastLoad;
     lastLoad = Date.now();
     api('bootstrap').then(function (r) {
+      cacheSet('bootstrap', r);
       // photo links last an hour, so redraw at least that often
       if (signature(r) === sig && Date.now() - was < 45 * 60000) { setUnread(r.unread || 0); state.pending = r.pending_count || 0; return; }
       if (busy()) { lastLoad = was; return; }
@@ -1055,19 +1111,35 @@
 
   function start() {
     $('gate').hidden = true; $('app').hidden = false;
-    $('view').innerHTML = '<div class="loading">Loading…</div>';
     paintDemoBar();
+    // The last copy kept on this device paints the app at once; the server's follows, and the screen is drawn
+    // again only if something in it changed (or the kept copy is old enough for its photo links to have run out).
+    var kept = cacheGet('bootstrap'), keptAt = 0, started = false;
+    function show(r) {
+      load(r); paintChrome(); lastRoute = ''; route();
+      if (!started && window.Y2K.afterStart) window.Y2K.afterStart();
+      started = true;
+    }
+    if (kept) {
+      try { keptAt = JSON.parse(localStorage.getItem(cacheKey('bootstrap'))).t; } catch (e) { keptAt = 0; }
+      show(kept); lastLoad = 0;
+    } else {
+      $('view').innerHTML = '<div class="loading">Loading…</div>';
+      // a rota named in the address is asked for alongside, not after
+      var q = /^#rota\?group=([0-9a-f-]{36})&month=(\d{4}-\d{2})/.exec(location.hash);
+      if (q && !DEMO) prefetch('rota_get', { group_id: q[1], month: q[2] });
+    }
     api('bootstrap').then(function (r) {
       // picking yourself in "View as" gives you your own admin view back, so drop the preview
       if (viewAs && r.me && r.me.via === 'passcode') { setViewAs(null); toast('That’s you: full admin view'); }
-      load(r);
-      paintChrome();
-      lastRoute = '';
-      route();
-      if (window.Y2K.afterStart) window.Y2K.afterStart();
+      cacheSet('bootstrap', r);
+      if (!kept) { show(r); return; }
+      if (signature(r) === sig && Date.now() - keptAt < 45 * 60000) { load(r); return; }
+      if (busy()) return;   // in the middle of something: the next quiet refresh brings it in
+      show(r);
     }).catch(function (err) {
       if (err.status === 404 && viewAs) { setViewAs(null); start(); return; }   // the person they looked as has gone
-      if (err.status !== 401) $('view').innerHTML = '<p class="err">' + esc(err.message) + '</p>';
+      if (err.status !== 401 && !kept) $('view').innerHTML = '<p class="err">' + esc(err.message) + '</p>';
     });
   }
 
@@ -1249,7 +1321,8 @@
     setWorkOne: setWorkOne, setPending: setPending, mineOnly: mineOnly, coveredOver: coveredOver, bumpPending: bumpPending,
     rank: rank, me: function () { return state.me || {}; }, viewing: function () { return !!viewAs; }, mySections: mySections,
     hhmm: hhmm, shiftTime: shiftTime, shiftKind: shiftKind, KIND_NAME: KIND_NAME, shortPlace: shortPlace, placeColour: placeColour, groupColour: groupColour, swatch: swatch,
-    since: since, setUnread: setUnread, icon: icon, API: API, token: token, fixTime: fixTime, clockFine: clockFine, far: far
+    since: since, setUnread: setUnread, icon: icon, API: API, token: token, fixTime: fixTime, clockFine: clockFine, far: far,
+    swr: swr, cacheName: cacheName, cache: { get: cacheGet, set: cacheSet }
   };
 
   var firstInvite = /^#invite=([A-Za-z0-9_-]+)/.exec(location.hash);

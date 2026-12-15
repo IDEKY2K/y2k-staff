@@ -1,6 +1,6 @@
 /* Rota tab. Every shop and every head-office team has a rota you can open:
- *  - shops: shift times, built each month in Sameer's Rota Builder or Rota Planner (in a frame, fed from here),
- *    then published;
+ *  - shops: shift times. Edit rota turns the grid itself into the editor (type a day's times, drag to move,
+ *    Build fills it from the shop's setup), then it is published;
  *  - office teams: everyone works set hours, so each week fills itself in; a day that's different is changed
  *    on the rota (saved straight away), with bank holidays, time off and sickness on top.
  * Overviews (Everyone, All shops, Head office) show the whole company by week or month, with rota statuses
@@ -13,8 +13,9 @@
   var DOW = ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'];
   var MONTHS = Y.MONTHS;
   var OVERVIEWS = [['all', 'Everyone'], ['shops', 'All shops'], ['office', 'Head office']];
-  var s = { groupId: '', month: '', week: '', mode: 'view', data: null, dirty: false, saving: false, phone: 'day', day: '' };
-  var view, frame, setupTimer = null;
+  var s = { groupId: '', month: '', week: '', mode: 'view', data: null, dirty: false, saving: false, phone: 'day', day: '',
+    draft: null, undo: [], fresh: false, checks: null, built: false, building: false, stale: false };
+  var view, engine = null, setupTimer = null, checkTimer = null, pop = null, drag = null, seq = 0, awaySeq = -1;
 
   /* ---------- dates ---------- */
   var pad = Y.pad, d0 = Y.d0, addDays = Y.addDays;
@@ -66,60 +67,266 @@
     return clip(d.holidays, 'holiday').concat(clip(d.sickness, 'sick'));
   }
 
-  /* ---------- the frame's host (Builder / Planner) ---------- */
+  /* ---------- editing a shop's rota ----------
+   * Edit rota keeps the same grid and gives it a working copy of the shifts (the draft): click a day and type
+   * its times, drag a shift to move or swap it, Build fills the grid from the shop's setup. Nothing reaches the
+   * server until Save. The builder (rota/builder.html, in a frame) is the engine behind Build and the Setup
+   * panel: it is fetched the first time either is used and stays off screen otherwise. */
   Y.rotaHost = {
     context: function () {
       var g = group(), d = s.data, mem = membersOf(g);
-      return { group: g, period: d.period, members: mem, setup: d.setup, readonly: s.mode !== 'edit', shifts: d.shifts, timeOff: timeOff(mem) };
+      return { group: g, period: d.period, members: mem, setup: d.setup, readonly: false, panel: true, shifts: shiftsNow(), timeOff: timeOff(mem) };
     },
-    save: function (payload) { return saveRota(Object.assign({}, payload, { shifts: payload.shifts.concat(visiting(payload)) })); },
     saveSetup: function (cfg) {
       if (s.data) s.data.setup = cfg;
       clearTimeout(setupTimer);
       var gid = s.groupId;
-      setupTimer = setTimeout(function () { putSetup(gid, cfg); }, 1200);
+      setupTimer = setTimeout(function () { setupTimer = null; putSetup(gid, cfg); }, 1200);
     },
     showPerson: function (id) { Y.showPerson(id); },
     toast: function (msg) { Y.toast(msg); },
-    dirty: function (v) { s.dirty = v; tools(); },
-    resize: function () { fit(); }
+    dirty: function () { /* the draft here is what counts */ },
+    resize: function () { /* the panel scrolls by itself */ }
   };
-  // Cover and other shifts here for people who aren't this rota's own: the Builder and Planner don't list them,
-  // and saving replaces the whole rota, so they are carried over as they are.
-  function visiting(payload) {
-    var own = {}, have = {}; membersOf(group()).forEach(function (m) { own[m.id] = 1; });
-    (payload.shifts || []).forEach(function (x) { have[x.employee_id + '|' + x.shift_date] = 1; });
-    return ((s.data && s.data.shifts) || []).filter(function (x) {
-      return !own[x.employee_id] && !have[x.employee_id + '|' + x.shift_date] && x.shift_date >= payload.start_date && x.shift_date <= payload.end_date;
-    }).map(plain);
-  }
+  function editing() { return s.mode === 'edit' && !!s.draft; }
+  // The shifts on screen: the draft while editing, otherwise what's saved
+  function shiftsNow() { return editing() ? s.draft : (s.data && s.data.shifts) || []; }
   function plain(x) { return { employee_id: x.employee_id, shift_date: x.shift_date, start_time: hm5(x.start_time), end_time: hm5(x.end_time), break_minutes: x.break_minutes == null ? null : x.break_minutes, note: x.note || null }; }
-  function saveRota(payload) {
-    return Y.api('rota_save', Object.assign({ group_id: s.groupId }, payload)).then(function (r) {
-      s.data.period = r.period; s.data.shifts = payload.shifts;
-      if (payload.setup !== undefined) { clearTimeout(setupTimer); s.data.setup = payload.setup; }
-      s.dirty = false; s.saving = false; tools(); return r;
-    }, function (e) {
-      s.saving = false; tools(); throw e;
+  function ownIds() { var o = {}; membersOf(group()).forEach(function (m) { o[m.id] = 1; }); return o; }
+  function sorted(list) { return list.map(plain).map(function (x) { return JSON.stringify(x); }).sort().join(); }
+  function startDraft() { s.draft = (s.data.shifts || []).map(plain); s.undo = []; s.checks = null; s.built = false; s.dirty = false; }
+  function pushUndo() { s.undo.push(JSON.stringify(s.draft)); if (s.undo.length > 60) s.undo.shift(); }
+  // After any change to the draft: paint it, and put the cursor back (optionally straight into typing)
+  function changed(focusKey, open) {
+    s.dirty = sorted(s.draft) !== sorted(s.data.shifts || []);
+    tools(); gridPaint(); queueCheck();
+    var td = focusKey && cellEl(focusKey);
+    if (td) { if (open) openEditor(td); else td.focus({ preventScroll: true }); }
+  }
+  function undo() {
+    if (!editing() || !s.undo.length) return;
+    closeEditor(); s.draft = JSON.parse(s.undo.pop()); changed();
+  }
+  function cellEl(k) { return view.querySelector('#rota-body td[data-edit="' + k + '"]'); }
+  function at(pid, dt) { return s.draft.filter(function (x) { return x.employee_id === pid && x.shift_date === dt; }).sort(function (a, b) { return a.start_time < b.start_time ? -1 : 1; }); }
+  // Unpaid break for a shift typed by hand: the shop's own rule from its setup (30 minutes once 6 paid hours are left)
+  function breakFor(a, b) {
+    var tm = (s.data.setup && s.data.setup.timing) || {}, brk = tm.brk != null ? +tm.brk : 30, th = tm.thresh != null ? +tm.thresh : 6;
+    return brk && (mins(b) - mins(a) - brk) / 60 >= th ? brk : null;
+  }
+  // A day's shifts for one person, replaced by what was typed ([] clears the day). False when nothing changed.
+  function setCell(pid, dt, list) {
+    var old = at(pid, dt);
+    var next = list.map(function (t) {
+      var o = old.filter(function (x) { return x.start_time === t.start && x.end_time === t.end; })[0];
+      return { employee_id: pid, shift_date: dt, start_time: t.start, end_time: t.end, break_minutes: t.brk != null ? t.brk : o ? o.break_minutes : breakFor(t.start, t.end), note: o ? o.note : old.length === 1 && list.length === 1 ? old[0].note : null };
     });
+    if (JSON.stringify(old) === JSON.stringify(next)) return false;
+    pushUndo();
+    s.draft = s.draft.filter(function (x) { return !(x.employee_id === pid && x.shift_date === dt); }).concat(next);
+    return true;
+  }
+  // "9-5", "09:30-17:30", "10am-6pm", two shifts as "9-13, 15-19"; empty or "off" clears. Null when it can't be read.
+  function parseCell(str) {
+    var t = String(str || '').trim();
+    if (!t || /^(off|x|-|–)$/i.test(t)) return [];
+    var out = t.split(/\s*[,;+&]\s*/).filter(Boolean).map(parseShift);
+    return out.some(function (x) { return !x; }) ? null : out.sort(function (a, b) { return a.start < b.start ? -1 : 1; });
+  }
+  // The times used most on this rota, for one-click filling
+  function usualShifts(n) {
+    var seen = {}; s.draft.forEach(function (x) { var k = x.start_time + '-' + x.end_time; seen[k] = (seen[k] || 0) + 1; });
+    var top = Object.keys(seen).sort(function (a, b) { return seen[b] - seen[a] || (a < b ? -1 : 1); }).slice(0, n);
+    return top.length ? top.sort() : ['10:00-18:30', '11:00-19:30'];
+  }
+  function closeEditor() { if (pop) { pop.remove(); pop = null; } }
+  function openEditor(td, seed) {
+    closeEditor();
+    var key = td.getAttribute('data-edit'), kk = key.split('|'), pid = kk[0], dt = kk[1], pp = person(pid), cur = at(pid, dt), esc = Y.esc;
+    var val = cur.map(function (x) { return x.start_time + '-' + x.end_time; }).join(', ');
+    pop = document.createElement('div'); pop.className = 'cell-edit';
+    pop.innerHTML = '<label><span>' + esc((pp ? Y.first(pp) : '') + ' · ' + niceDate(dt)) + '</span>' +
+      '<input type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="9-5" aria-label="Shift times" value="' + esc(seed != null ? seed : val) + '"></label>' +
+      '<div class="ce-quick">' + usualShifts(3).map(function (q) { var x = q.split('-'); return '<button type="button" data-q="' + q + '">' + esc(Y.shiftTime(x[0], x[1], true)) + '</button>'; }).join('') +
+      (cur.length ? '<button type="button" class="ce-clear" data-q="">Day off</button>' : '') + '</div>' +
+      '<p class="err" role="alert"></p><small class="muted">Enter saves and moves down, Tab moves along</small>';
+    document.body.appendChild(pop);
+    var r = td.getBoundingClientRect(), w = pop.offsetWidth, h = pop.offsetHeight, vw = document.documentElement.clientWidth;
+    var top = r.bottom + 4 + h > window.innerHeight && r.top - h - 4 > 0 ? r.top - h - 4 : r.bottom + 4;
+    pop.style.left = Math.max(8, Math.min(r.left, vw - w - 8)) + window.scrollX + 'px';
+    pop.style.top = top + window.scrollY + 'px';
+    td.classList.add('sel');
+    var inp = pop.querySelector('input'), err = pop.querySelector('.err'), touched = seed != null;
+    inp.focus({ preventScroll: true }); if (seed == null) inp.select(); else inp.setSelectionRange(inp.value.length, inp.value.length);
+    function commit(move, goTo) {
+      var list = parseCell(inp.value);
+      if (!list) { err.textContent = 'Type the times like 9-5 or 09:30-17:30. Leave it empty for a day off.'; inp.select(); return false; }
+      for (var i = 1; i < list.length; i++) if (list[i].start < list[i - 1].end) { err.textContent = 'Those two shifts overlap.'; return false; }
+      var next = goTo || (move ? neighbour(td, move) : null), did = setCell(pid, dt, list);
+      closeEditor();
+      // no block, but say so: cover at another shop at the same time is what shows (and counts) that day
+      var aw = did && list.length && pp ? ((s.data.elsewhere || s.data._away || []).filter(function (x) { return x.employee_id === pid && x.shift_date === dt; })) : [];
+      if (aw.length && pp.location === Y.storeName(group().store_id) && Y.coveredOver(at(pid, dt), aw).length) Y.toast(Y.first(pp) + ' is at ' + awayLabel(aw[0], pp).replace(/^(At|Cover for) /, '') + ' ' + Y.shiftTime(aw[0].start_time, aw[0].end_time) + ' that day, so that shows instead');
+      if (did) changed(next || key, !!next);
+      else { var el = cellEl(next || key); if (el) { el.classList.remove('sel'); if (next) openEditor(el); else el.focus({ preventScroll: true }); } }
+      return true;
+    }
+    pop._commit = commit;
+    inp.addEventListener('input', function () { touched = true; err.textContent = ''; });
+    inp.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape') { e.preventDefault(); closeEditor(); td.classList.remove('sel'); td.focus({ preventScroll: true }); }
+      else if (e.key === 'Enter') { e.preventDefault(); commit(e.shiftKey ? 'up' : 'down'); }
+      else if (e.key === 'Tab') { e.preventDefault(); commit(e.shiftKey ? 'left' : 'right'); }
+      else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); commit(e.key === 'ArrowDown' ? 'down' : 'up'); }
+      else if ((e.key === 'Delete' || e.key === 'Backspace') && !touched && val) { e.preventDefault(); inp.value = ''; commit(); }
+    });
+    pop.addEventListener('click', function (e) {
+      var q = e.target.closest('[data-q]'); if (!q) return;
+      inp.value = q.getAttribute('data-q'); commit();
+    });
+  }
+  // The editable day next to this one (same person for left and right, same day for up and down)
+  function neighbour(td, move) {
+    var tr = td.parentNode, i = Array.prototype.indexOf.call(tr.children, td), el = null;
+    if (move === 'right' || move === 'left') {
+      for (el = td; (el = move === 'right' ? el.nextElementSibling : el.previousElementSibling);) if (el.hasAttribute('data-edit')) break;
+    } else {
+      for (var row = tr; (row = move === 'down' ? row.nextElementSibling : row.previousElementSibling);) { el = row.children[i]; if (el && el.hasAttribute && el.hasAttribute('data-edit')) break; el = null; }
+    }
+    return el ? el.getAttribute('data-edit') : null;
+  }
+  // Drag a shift onto another day or person: it moves there, or the two swap
+  function moveShift(from, to) {
+    if (from === to) return;
+    var a = from.split('|'), b = to.split('|'), A = at(a[0], a[1]), B = at(b[0], b[1]);
+    if (!A.length) return;
+    pushUndo();
+    A.forEach(function (x) { x.employee_id = b[0]; x.shift_date = b[1]; });
+    B.forEach(function (x) { x.employee_id = a[0]; x.shift_date = a[1]; });
+    changed(to);
+  }
+  // Keys on a day in the grid (not while typing in it)
+  function onGridKey(e) {
+    var td = e.target.closest && e.target.closest('td[data-edit]'); if (!td || !editing()) return false;
+    var kk = td.getAttribute('data-edit').split('|'), go = { ArrowRight: 'right', ArrowLeft: 'left', ArrowDown: 'down', ArrowUp: 'up' }[e.key];
+    if (go) { var n = neighbour(td, go), el = n && cellEl(n); if (el) { e.preventDefault(); el.focus(); } return true; }
+    if (e.key === 'Enter' || e.key === 'F2' || e.key === ' ') { e.preventDefault(); openEditor(td); return true; }
+    if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); if (setCell(kk[0], kk[1], [])) changed(td.getAttribute('data-edit')); return true; }
+    if (/^[0-9]$/.test(e.key) && !e.ctrlKey && !e.metaKey && !e.altKey) { e.preventDefault(); openEditor(td, e.key); return true; }
+    return false;
+  }
+  // A click away from the typing box keeps what was typed (if it reads as times); a click on another day goes straight to it
+  document.addEventListener('mousedown', function (e) {
+    if (!pop || pop.contains(e.target)) return;
+    var td = e.target.closest && e.target.closest('td[data-edit]');
+    if (!pop._commit(null, td && td.getAttribute('data-edit'))) { closeEditor(); var sel = view && view.querySelector('td.sel'); if (sel) sel.classList.remove('sel'); }
+  }, true);
+  window.addEventListener('hashchange', closeEditor);
+  // closing the tab or reloading with a rota half typed: the browser asks first
+  window.addEventListener('beforeunload', function (e) { if (editing() && s.dirty && view && view.querySelector('#rota-body .ov')) { e.preventDefault(); e.returnValue = ''; } });
+  document.addEventListener('keydown', function (e) {
+    if (!editing() || !view || !document.body.contains(view)) return;
+    if ((e.ctrlKey || e.metaKey) && String(e.key).toLowerCase() === 'z' && !/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName || '') && !document.querySelector('dialog[open]')) { e.preventDefault(); undo(); }
+  });
+
+  function saveRota() {
+    var d = s.data, p = d.period, list = s.draft.map(plain);
+    closeEditor(); s.saving = true; tools();
+    return Y.api('rota_save', { group_id: s.groupId, start_date: p.start_date, end_date: p.end_date, shifts: list }).then(function (r) {
+      s.saving = false;
+      if (s.data !== d) return r;
+      d.period = r.period; d.shifts = list;
+      if (s.draft) s.dirty = sorted(s.draft) !== sorted(list);
+      tools(); return r;
+    }, function (e) { s.saving = false; tools(); throw e; });
   }
   function putSetup(gid, cfg) {
     if (!canEdit()) return Promise.resolve();
     return Y.api('setup_save', { group_id: gid, setup: cfg }).catch(function (e) { Y.toast('Setup not saved: ' + e.message); });
   }
-  // Builder or Planner: saved with the rota's setup, so everyone sees the same one.
-  function tool() { var st = s.data && s.data.setup; return st && st.tool === 'planner' ? 'planner' : 'builder'; }
-  function setTool(t) {
-    if (t === tool() || !leave()) return;
-    clearTimeout(setupTimer);
-    s.data.setup = Object.assign({}, s.data.setup || {}, { tool: t });
-    putSetup(s.groupId, s.data.setup);
-    mount();
+
+  /* ---------- the builder: Build and the Setup panel ---------- */
+  function panelEl() { return view && view.querySelector('#rota-panel'); }
+  // Resolves with the builder's own API (window.Y2KB in its frame), loading it the first time
+  function getEngine() {
+    if (engine) return engine;
+    var box = panelEl().querySelector('.rp-frame'), mine = seq;
+    var pr = engine = new Promise(function (res, rej) {
+      var f = document.createElement('iframe'); f.title = 'Rota setup'; f.src = '/rota/builder.html';
+      f.addEventListener('load', function () { var B = f.contentWindow && f.contentWindow.Y2KB; if (B && B.build && mine === seq) res(B); else rej(new Error('The builder didn’t load. Try again.')); });
+      box.innerHTML = ''; box.appendChild(f);
+    });
+    pr.catch(function () { if (engine === pr) engine = null; });
+    return pr;
   }
-  function fit() {
-    if (!frame || !frame.contentDocument || !frame.contentDocument.body) return;
-    frame.style.height = Math.max(300, frame.contentDocument.documentElement.scrollHeight) + 'px';
+  function dropEngine() {
+    engine = null; clearTimeout(checkTimer);
+    var p = panelEl(); if (p) { p.querySelector('.rp-frame').innerHTML = ''; p.classList.remove('open'); p.setAttribute('aria-hidden', 'true'); }
   }
+  function openPanel() {
+    var p = panelEl(); closeEditor();
+    p.classList.add('open'); p.setAttribute('aria-hidden', 'false');
+    getEngine().catch(function (e) { Y.toast(e.message); closePanel(); });
+    p.querySelector('[data-act="panel-close"]').focus();
+  }
+  function closePanel() {
+    var p = panelEl(); if (!p || !p.classList.contains('open')) return;
+    p.classList.remove('open'); p.setAttribute('aria-hidden', 'true');
+    // the setup is saved as the panel closes, not a moment later
+    if (setupTimer && s.data) { clearTimeout(setupTimer); setupTimer = null; putSetup(s.groupId, s.data.setup); }
+    queueCheck();
+  }
+  function build(again) {
+    if (s.building || !editing()) return;
+    s.building = true; tools();
+    getEngine().then(function (B) {
+      s.building = false;
+      var r = B.build(again);
+      if (r.error) { tools(); Y.toast(r.error); return; }
+      var mine = ownIds();
+      pushUndo();
+      s.draft = s.draft.filter(function (x) { return !mine[x.employee_id]; }).concat(r.shifts);
+      s.checks = r.checks; s.built = true;
+      closePanel(); changed();
+      Y.toast(r.shifts.length + ' shifts built' + (r.open ? ', ' + r.open + ' couldn’t be filled' : '') + '. Undo brings back what was there.');
+    }).catch(function (e) { s.building = false; tools(); Y.toast(e.message || 'Couldn’t build'); });
+  }
+  // The builder's checks (hours against contract, weekends off, days it couldn't fill) follow the draft once it's loaded
+  function queueCheck() {
+    clearTimeout(checkTimer);
+    if (!engine || !editing()) return;
+    checkTimer = setTimeout(function () {
+      var pr = engine; if (!pr || !editing()) return;
+      pr.then(function (B) { if (engine !== pr || !editing()) return; s.checks = B.check(teamShifts()); checksPaint(); }).catch(function () {});
+    }, 500);
+  }
+  function teamShifts() { var mine = ownIds(); return s.draft.filter(function (x) { return mine[x.employee_id]; }); }
+  function exportAs(kind) {
+    getEngine().then(function (B) { B.exportAs(kind, editing() ? teamShifts() : (s.data.shifts || []).map(plain)); }).catch(function (e) { Y.toast(e.message); });
+  }
+  function checksHtml() {
+    var list = editing() ? s.checks : null; if (!list || !list.length) return '';
+    var rank = { bad: 0, warn: 1, info: 2 }, who = {}, order = [], daysOut = [];
+    list.forEach(function (c) {
+      if (!c.id) { daysOut.push(c); return; }
+      if (!who[c.id]) { who[c.id] = { name: c.who, lvl: 2, by: {}, titles: [] }; order.push(c.id); }
+      var w = who[c.id]; w.lvl = Math.min(w.lvl, rank[c.level] == null ? 2 : rank[c.level]);
+      if (!w.by[c.title]) { w.by[c.title] = []; w.titles.push(c.title); }
+      w.by[c.title].push(c.when ? c.when + ' (' + c.text + ')' : c.text);
+    });
+    order.sort(function (a, b) { return who[a].lvl - who[b].lvl; });
+    var esc = Y.esc, n = order.length + (daysOut.length ? 1 : 0);
+    var html = '<details class="card issues checks"' + (n <= 6 ? ' open' : '') + '><summary><h2>Hours and rules <span class="chip ' + (list.some(function (c) { return c.level === 'bad'; }) ? 'bad' : 'warn') + '">' +
+      (order.length ? order.length + (order.length === 1 ? ' person' : ' people') : '') + (order.length && daysOut.length ? ', ' : '') + (daysOut.length ? daysOut.length + (daysOut.length === 1 ? ' day short' : ' days short') : '') + '</span></h2></summary><ul>';
+    if (daysOut.length) html += '<li><b>Couldn’t fill</b> ' + esc(daysOut.map(function (c) { return c.when + ' (' + c.text.replace(/^Couldn't fill: /, '') + ')'; }).join(', ')) + '</li>';
+    order.forEach(function (id) {
+      var w = who[id];
+      html += '<li class="lv' + w.lvl + '"><button class="link" type="button" data-person="' + esc(id) + '">' + esc(w.name) + '</button> ' +
+        w.titles.map(function (t) { return '<span>' + esc(t + ': ' + w.by[t].join(', ')) + '</span>'; }).join(' ') + '</li>';
+    });
+    return html + '</ul><p class="muted small">From the shop’s setup. Change a contract or a rule under Setup.</p></details>';
+  }
+  function checksPaint() { var el = view && view.querySelector('#rota-checks'); if (el) el.innerHTML = checksHtml(); }
 
   /* ---------- page ---------- */
   function render(el) {
@@ -144,13 +351,16 @@
       optgroup('Shops', gs.filter(function (g) { return g.kind === 'shop'; }).map(function (g) { return opt(g.id, g.name, hint(g)); }).join('')) +
       optgroup('Head office teams', gs.filter(function (g) { return g.kind === 'team'; }).map(function (g) { return opt(g.id, g.name, hint(g)); }).join('')) + '</select>' +
       '<div class="monthnav" id="r-nav"><button class="btn small ghost" id="r-prev" type="button" aria-label="Previous month">‹</button><b id="r-month"></b><button class="btn small ghost" id="r-next" type="button" aria-label="Next month">›</button></div>' +
-      '</div><div id="rota-tools" class="actions rota-tools"></div><div id="rota-reqs"></div><div id="rota-body"></div>';
+      '</div><div id="rota-tools" class="actions rota-tools"></div><div id="rota-reqs"></div><div id="rota-body"></div><div id="rota-checks"></div>' +
+      '<aside id="rota-panel" class="rota-panel" aria-hidden="true" aria-label="Rota setup"><header><div><h2>Setup</h2><small class="muted">The team, what each day needs and opening hours. Saved as you go.</small></div>' +
+      '<button class="btn small" type="button" data-act="panel-close">Close</button></header><div class="rp-frame"></div>' +
+      '<footer><span class="muted small">Build fills the rota from this setup.</span><span class="grow"></span><button class="btn primary" type="button" data-act="build">Build rota</button></footer></aside>';
     view.querySelector('#r-group').onchange = function (e) { if (leave()) { s.groupId = e.target.value; s.mode = 'view'; load(); } else e.target.value = s.groupId; };
     view.querySelector('#r-prev').onclick = function () { if (leave()) { s.month = shiftMonth(s.month, -1); s.mode = 'view'; load(); } };
     view.querySelector('#r-next').onclick = function () { if (leave()) { s.month = shiftMonth(s.month, 1); s.mode = 'view'; load(); } };
     view.querySelector('#rota-tools').onclick = onTool;
+    view.querySelector('#rota-panel').onclick = onTool;
     Y.onDecide(view.querySelector('#rota-reqs'), decided);
-    Y.leaving = function () { return !s.dirty || leave(); };
     load();
   }
   function optgroup(label, inner) { return inner ? '<optgroup label="' + label + '">' + inner + '</optgroup>' : ''; }
@@ -167,13 +377,14 @@
   }
 
   function load() {
-    s.data = null; s.dirty = false;
+    s.data = null; s.dirty = false; s.draft = null; s.undo = []; s.fresh = false; s.stale = false; s.checks = null; s.built = false; s.building = false;
+    seq++; closeEditor(); dropEngine();
     setHash();
-    view.querySelector('#rota-reqs').innerHTML = '';
+    view.querySelector('#rota-reqs').innerHTML = ''; view.querySelector('#rota-checks').innerHTML = '';
     var body = view.querySelector('#rota-body');
     if (isOverview(s.groupId)) {
       view.querySelector('#r-nav').hidden = true;
-      view.querySelector('#rota-tools').innerHTML = '';
+      view.querySelector('#rota-tools').innerHTML = ''; view.querySelector('#rota-tools').classList.remove('editing');
       body.innerHTML = '<div class="loading">Loading…</div>';
       body.onclick = null;
       var want = s.groupId;
@@ -191,35 +402,56 @@
     view.querySelector('#r-month').textContent = monthLabel(s.month);
     tools();
     body.innerHTML = '<div class="loading">Loading…</div>';
-    var want2 = s.groupId + s.month;
-    Y.api('rota_get', { group_id: s.groupId, month: s.month }).then(function (r) {
-      if (want2 !== s.groupId + s.month) return;
+    // the last copy kept on this device shows at once (to read, not to edit); the server's follows and replaces it if it differs
+    var mine = seq, wasEdit = s.mode === 'edit';
+    Y.swr('rota_get', { group_id: s.groupId, month: s.month }, function (r, fresh, same) {
+      if (mine !== seq || !view.querySelector('#rota-body')) return;
+      if (!fresh) { if (wasEdit) return; r._away = Y.cache.get(awayKey()) || undefined; s.data = r; mount(); return; }
+      s.fresh = true; s.stale = false;
+      if (same && s.data) { tools(); return; }
+      if (s.data && s.data._away && r.elsewhere === undefined) r._away = s.data._away;
       s.data = r; mount();
-    }).catch(function (e) { body.innerHTML = '<p class="err">' + Y.esc(e.message) + '</p>'; });
+    }, function (e, shown) {
+      if (mine !== seq) return;
+      if (shown && s.data) { s.stale = true; tools(); } else body.innerHTML = '<p class="err">' + Y.esc(e.message) + '</p>';
+    });
   }
+  // The same rota again from the server, without leaving the screen: after a save (the shifts get their ids) or a
+  // change to time off. A draft with unsaved changes stays as it is.
+  function refetch() {
+    var mine = seq, was = s.data;
+    return Y.api('rota_get', { group_id: s.groupId, month: s.month }).then(function (r) {
+      if (mine !== seq || s.data !== was || !view.querySelector('#rota-body')) return;
+      if (was && was._away && r.elsewhere === undefined) r._away = was._away;
+      Y.cache.set(Y.cacheName('rota_get', { group_id: s.groupId, month: s.month }), r);
+      s.data = r;
+      if (s.mode === 'edit' && !s.dirty) { var u = s.undo, c = s.checks, b = s.built; startDraft(); s.undo = u; s.checks = c; s.built = b; }
+      if (s.draft) s.dirty = sorted(s.draft) !== sorted(r.shifts || []);
+      if (pop) { tools(); reqPaint(); } else mount();
+    }).catch(function () { /* what's on screen is still right */ });
+  }
+  function awayKey() { return 'away:' + s.groupId + '|' + s.month; }
 
   function mount() {
-    s.dirty = false; s.saving = false; frame = null;
-    tools(); reqPaint();
-    var body = view.querySelector('#rota-body');
-    if (s.data.hidden) {
+    s.saving = false;
+    var body = view.querySelector('#rota-body'), d = s.data;
+    if (s.mode === 'edit' && (d.hidden || office() || !canEdit() || !s.fresh)) s.mode = 'view';
+    if (s.mode !== 'edit') { s.draft = null; s.dirty = false; closeEditor(); } else if (!s.draft) startDraft();
+    tools(); reqPaint(); checksPaint();
+    if (d.hidden) {
       body.onclick = null;
       body.innerHTML = '<div class="empty-note">The ' + Y.esc(monthLabel(s.month)) + ' rota isn’t out yet. It shows here as soon as your manager publishes it.</div>';
       return;
     }
-    body.onkeydown = null;
-    view.querySelector('#r-nav').hidden = s.mode !== 'edit' && (office() || !isPhone() || s.phone === 'full');
-    if (s.mode !== 'edit') {
-      if (!office() && isPhone() && s.phone !== 'full') phonePaint(); else Y.need('/js/overview.js').then(gridPaint);
-      return;
+    body.onkeydown = null; body.ondragstart = body.ondragover = body.ondragleave = body.ondrop = body.ondragend = null;
+    var list = s.mode !== 'edit' && !office() && isPhone() && s.phone !== 'full';
+    view.querySelector('#r-nav').hidden = !list;
+    if (list) phonePaint(); else Y.need('/js/overview.js').then(function () { if (s.data === d) gridPaint(); });
+    // a shop that builds its rota from a setup gets the builder's checks without asking: fetched once the grid is up
+    if (editing() && !engine && d.setup && d.setup.settings) {
+      var mine = seq;
+      setTimeout(function () { if (mine === seq && editing() && !engine) getEngine().then(queueCheck).catch(function () {}); }, 600);
     }
-    body.onclick = null;
-    body.innerHTML = '<iframe class="builder" title="Rota" src="/rota/' + tool() + '.html"></iframe>';
-    frame = body.querySelector('iframe');
-    frame.addEventListener('load', function () {
-      fit();
-      try { new ResizeObserver(fit).observe(frame.contentDocument.body); } catch (e) { /* older browsers: fit() runs on each render */ }
-    });
   }
 
   /* ---------- a shop rota on a phone: one day at a time, or your week; the full grid is one tap away ----------
@@ -304,11 +536,14 @@
   function setMode(m) {
     if (m === s.mode) return;
     if (m === 'view' && !leave()) return;
+    if (m === 'view') { closePanel(); s.draft = null; s.dirty = false; }
     s.mode = m; mount();
   }
 
   function tools() {
     var el = view && view.querySelector('#rota-tools'); if (!el) return;
+    // while a rota is being edited the app doesn't redraw under it, and asks before leaving unsaved changes
+    Y.leaving = s.mode === 'edit' && s.draft ? function () { return !s.dirty || leave(); } : null;
     var d = s.data;
     if (!d) { el.innerHTML = ''; return; }
     var p = d.period, when = '<span class="muted small">' + Y.esc(niceDate(p.start_date) + ' to ' + niceDate(p.end_date)) + '</span>';
@@ -320,42 +555,55 @@
         (canBook() ? '<button class="btn small" type="button" data-act="sick">Add sick day</button><button class="btn small primary" type="button" data-act="hol">Add time off</button>' : '');
       return;
     }
-    var pub = p.status === 'published', edit = s.mode === 'edit' && canEdit();
+    var pub = p.status === 'published', edit = editing() && canEdit();
     var chip = !p.id ? '<span class="chip">Not started</span>'
-      : pub ? '<span class="chip ok" title="Everyone on this rota can see it">Published</span>'
+      : pub ? '<span class="chip ok" title="Everyone on this rota can see it' + (edit ? '. A change shows for them as soon as it’s saved' : '') + '">Published</span>'
       : '<span class="chip warn" title="Only managers can see this rota until it’s published">Draft</span>';
     if (s.dirty) chip = '<span class="chip warn">Unsaved changes</span>';
-    var html = chip + when + '<span class="grow"></span>';
+    if (s.stale) chip += '<span class="chip" title="This is the copy kept on this device. It refreshes when the connection is back.">Offline copy</span>';
+    var html = chip + when + '<span class="grow"></span>', wait = s.fresh ? '' : ' disabled';
+    el.classList.toggle('editing', edit);
+    // the bar sticks just under the app's own header, whatever sits above that (demo or view-as strip)
+    var head = edit && document.querySelector('.top'); el.style.top = head ? Math.round(head.getBoundingClientRect().bottom) + 'px' : '';
     if (!edit) {
       if (canBook()) html += '<button class="btn small ghost" type="button" data-act="hol">Add time off</button>';
       if (canEdit()) {
-        if (p.id) html += '<button class="btn small" type="button" data-act="cover" title="Put someone from another shop on this rota for a day. It shows on their own shop’s rota too.">Add cover</button>';
-        if (p.id) html += '<button class="btn small" type="button" data-act="publish">' + (pub ? 'Unpublish' : 'Publish') + '</button>';
-        html += '<button class="btn small primary" type="button" data-act="edit">Edit rota</button>';
+        if (p.id) html += '<button class="btn small" type="button" data-act="cover"' + wait + ' title="Put someone from another shop on this rota for a day. It shows on their own shop’s rota too.">Add cover</button>';
+        if (p.id) html += '<button class="btn small" type="button" data-act="publish"' + wait + '>' + (pub ? 'Unpublish' : 'Publish') + '</button>';
+        html += '<button class="btn small primary" type="button" data-act="edit"' + wait + '>Edit rota</button>';
       }
     } else {
-      {
-        var t = tool();
-        html += '<div class="seg tool" role="group" aria-label="How to build it">' +
-          '<button type="button" data-tool="builder" aria-pressed="' + (t === 'builder') + '" title="Builds the rota for you from the team and what each day needs">Builder</button>' +
-          '<button type="button" data-tool="planner" aria-pressed="' + (t === 'planner') + '" title="A free-form grid: type each shift yourself">Planner</button></div>';
-      }
-      html += '<button class="btn small" type="button" data-act="upload">Upload</button>' +
-        '<button class="btn small' + (s.dirty ? ' primary' : '') + '" type="button" data-act="save"' + (s.dirty && !s.saving ? '' : ' disabled') + '>' + (s.saving ? 'Saving…' : s.dirty ? 'Save' : 'Saved') + '</button>' +
+      var item = function (act, label, hint) { return '<button type="button" data-act="' + act + '"' + (hint ? ' title="' + Y.esc(hint) + '"' : '') + '>' + label + '</button>'; };
+      html += '<button class="btn small" type="button" data-act="setup" title="The team, what each day needs and opening hours: what Build works from">Setup</button>' +
+        '<button class="btn small" type="button" data-act="build"' + (s.building ? ' disabled' : '') + ' title="Fills the rota from the setup. Undo brings back what was there.">' + (s.building ? 'Building…' : 'Build') + '</button>' +
+        '<button class="btn small" type="button" data-act="undo"' + (s.undo.length ? '' : ' disabled') + ' title="Undo the last change (Ctrl+Z)">Undo</button>' +
+        '<button class="btn small' + (s.dirty ? ' primary' : '') + '" type="button" data-act="save"' + (s.dirty && !s.saving ? '' : ' disabled') + (pub ? ' title="Everyone on the rota sees the change as soon as it’s saved"' : '') + '>' + (s.saving ? 'Saving…' : s.dirty ? 'Save' : 'Saved') + '</button>' +
+        (pub ? '' : '<button class="btn small" type="button" data-act="publish"' + ((p.id || s.dirty) && !s.saving ? '' : ' disabled') + ' title="' + (s.dirty ? 'Saves it, then everyone on the rota can see it' : 'Everyone on the rota can see it') + '">Publish</button>') +
+        '<details class="more"><summary class="btn small">More</summary><div class="more-menu">' +
+        (s.built ? item('again', 'Try another build', 'A different way to fill the same rota') : '') +
+        item('cover', 'Add cover from another shop') + item('upload', 'Upload a file') + item('clear', 'Clear the rota', 'Takes every shift off this rota. Undo brings them back.') +
+        '<hr>' + item('xlsx', 'Download Excel') + item('csv', 'Download CSV') + item('print', 'Print') +
+        (pub ? '<hr>' + item('publish', 'Unpublish', 'Back to a draft only managers can see') : '') + '</div></details>' +
         '<button class="btn small' + (s.dirty ? '' : ' primary') + '" type="button" data-act="done">Done</button>';
     }
     el.innerHTML = html;
   }
 
   function onTool(e) {
-    var tb = e.target.closest('[data-tool]'); if (tb) { setTool(tb.getAttribute('data-tool')); return; }
-    var b = e.target.closest('[data-act]'); if (!b) return;
-    var act = b.getAttribute('data-act');
-    if (act === 'edit') { if (canEdit()) setMode('edit'); }
+    var b = e.target.closest('[data-act]'); if (!b || b.disabled) return;
+    var act = b.getAttribute('data-act'), menu = b.closest('details.more'); if (menu) menu.open = false;
+    if (act === 'edit') { if (canEdit() && s.fresh) setMode('edit'); }
     if (act === 'done') setMode('view');
+    if (act === 'setup') openPanel();
+    if (act === 'panel-close') closePanel();
+    if (act === 'build') build(false);
+    if (act === 'again') build(true);
+    if (act === 'undo') undo();
+    if (act === 'clear') { if (editing() && s.draft.length) { closeEditor(); pushUndo(); s.draft = []; changed(); Y.toast('Cleared. Undo brings it back.'); } }
+    if (act === 'xlsx' || act === 'csv' || act === 'print') exportAs(act);
     if (act === 'upload') pickFile();
-    if (act === 'cover') { if (canEdit()) coverForm(null); }
-    if (act === 'hol') { if (leave()) Y.form('holiday', {}, reloadAfter); }
+    if (act === 'cover') { if (canEdit() && s.fresh) coverForm(null); }
+    if (act === 'hol') Y.form('holiday', {}, reloadAfter);
     if (act === 'sick') Y.form('sick', {}, reloadAfter);
     if (act === 'fill') {
       b.disabled = true;
@@ -363,17 +611,24 @@
         .catch(function (x) { b.disabled = false; Y.toast(x.message); });
     }
     if (act === 'save') {
-      var W = frame && frame.contentWindow, T = W && (W.Y2KB || W.Y2KP);
-      if (T && T.save && T.save()) { s.saving = true; tools(); }
+      if (!editing() || !s.dirty || s.saving) return;
+      var n = s.draft.length;
+      saveRota().then(function () { Y.toast(n + (n === 1 ? ' shift saved' : ' shifts saved')); refetch(); }).catch(function (x) { Y.toast(x.message || 'Couldn’t save'); });
     }
     if (act === 'publish') {
-      var p = s.data.period; b.disabled = true;
-      Y.api('rota_publish', { period_id: p.id, publish: p.status !== 'published' }).then(function (r) {
-        s.data.period = r.period; tools(); Y.toast(r.period.status === 'published' ? 'Published. Everyone on it can see it.' : 'Back to draft. Only managers can see it.');
-      }).catch(function (x) { b.disabled = false; Y.toast(x.message); });
+      var d = s.data, to = d.period.status !== 'published';
+      b.disabled = true;
+      (editing() && s.dirty ? saveRota() : Promise.resolve()).then(function () {
+        return Y.api('rota_publish', { period_id: d.period.id, publish: to });
+      }).then(function (r) {
+        if (s.data !== d) return;
+        d.period = r.period; tools(); Y.toast(r.period.status === 'published' ? 'Published. Everyone on it can see it.' : 'Back to draft. Only managers can see it.');
+        refetch();
+      }).catch(function (x) { tools(); Y.toast(x.message); });
     }
   }
-  function reloadAfter() { s.dirty = false; load(); }
+  // Time off changed from here: the rota comes back from the server with it, and a draft being edited stays
+  function reloadAfter() { if (engine) dropEngine(); if (s.mode === 'edit') refetch(); else load(); }
 
   /* ---------- requests waiting on this rota ----------
    * Shown above the rota while reading or building it, so a manager can see the cover before deciding. */
@@ -392,11 +647,8 @@
     var d = s.data; if (!d) return;
     d.requests = (d.requests || []).filter(function (r) { return r.id !== h.id; });
     if (ok) d.holidays = (d.holidays || []).concat([h]);
-    reqPaint();
-    if (s.mode !== 'edit') { mount(); return; }
-    if (!ok) return;
-    if (!s.dirty) mount();
-    else Y.toast('Approved. Save the rota and it will show on it.');
+    if (ok && engine) dropEngine();   // the builder reads time off when it loads
+    mount();
   }
 
   /* ---------- office teams: set hours, changes on the rota ----------
@@ -420,21 +672,22 @@
   // managers' screens fetch them once from the company calendar and paint again.
   function awayMap(repaint) {
     var d = s.data, g = group(), p = d.period, away = {};
-    if (d.elsewhere === undefined) {
-      d.elsewhere = [];
-      if (Y.rank() >= 1) Y.api('calendar_get', { from: p.start_date, to: p.end_date }).then(function (r) {
-        if (s.data !== d) return;
-        d.elsewhere = (r.shifts || []).filter(function (x) { return x.group_id && x.group_id !== g.id && !x.change && !x.office; });
-        if (d.elsewhere.length && s.mode !== 'edit' && view.querySelector('#rota-body .ov, #rota-body .rp-nav')) repaint();
+    if (d.elsewhere === undefined && awaySeq !== seq && Y.rank() >= 1) {
+      var mine = awaySeq = seq;
+      Y.api('calendar_get', { from: p.start_date, to: p.end_date }).then(function (r) {
+        if (mine !== seq || !s.data) return;
+        var next = (r.shifts || []).filter(function (x) { return x.group_id && x.group_id !== g.id && !x.change && !x.office; }), was = JSON.stringify(s.data._away || []);
+        s.data._away = next; Y.cache.set(awayKey(), next);
+        if (JSON.stringify(next) !== was && !pop && view.querySelector('#rota-body .ov, #rota-body .rp-nav')) repaint();
       }).catch(function () { /* the rota still shows without them */ });
     }
-    d.elsewhere.forEach(function (x) { (away[x.employee_id + '|' + x.shift_date] = away[x.employee_id + '|' + x.shift_date] || []).push(x); });
+    (d.elsewhere || d._away || []).forEach(function (x) { (away[x.employee_id + '|' + x.shift_date] = away[x.employee_id + '|' + x.shift_date] || []).push(x); });
     return away;
   }
   // This rota's shifts that stand: without the ones its own people have at the same time as cover elsewhere
   function standing(away) {
     var g = group(), here = g ? Y.storeName(g.store_id) : '';
-    return (s.data.shifts || []).filter(function (sh) {
+    return shiftsNow().filter(function (sh) {
       var pp = person(sh.employee_id), aw = away[sh.employee_id + '|' + sh.shift_date];
       return !(aw && pp && pp.location === here && Y.coveredOver([sh], aw).length);
     });
@@ -446,13 +699,14 @@
     return (regular ? 'At ' : 'Cover for ') + (place ? Y.shortPlace(place) : 'another shop');
   }
   function gridPaint() {
-    var d = s.data, p = d.period, g = group(), mem = membersOf(g), t = Y.today(), edit = canEdit(), isOff = office(), month = gridMonth();
-    var body = view.querySelector('#rota-body'), O = Y.overview;
+    var d = s.data, p = d.period, g = group(), mem = membersOf(g), t = Y.today(), edit = canEdit(), isOff = office();
+    var ed = editing() && edit && !isOff, month = gridMonth() && !(ed && isPhone()), now0 = shiftsNow();
+    var body = view.querySelector('#rota-body'), O = Y.overview, keepLeft = ed && body.querySelector('.ov-wrap') ? body.querySelector('.ov-wrap').scrollLeft : null;
     // a shop's own people first, then (under a divider) people based somewhere else who also work here:
     // this shop is one of their extra places, or they just have a shift on this rota
     if (!isOff && g) {
       var hereName = Y.storeName(g.store_id), inMem = {}; mem.forEach(function (m) { inMem[m.id] = 1; });
-      (d.shifts || []).forEach(function (sh) {
+      now0.forEach(function (sh) {
         var pp = person(sh.employee_id);
         if (pp && !inMem[pp.id]) { inMem[pp.id] = 1; mem.push({ id: pp.id, first: Y.first(pp), name: Y.first(pp), manager: false }); }
       });
@@ -469,7 +723,7 @@
     var dates = month ? all : all.slice(wi * 7, wi * 7 + 7);
     var off = {}; timeOff(mem).forEach(function (x) { days(x.start_date, x.end_date).forEach(function (dt) { var k = x.employee_id + '|' + dt; if (!off[k] || x.kind === 'sick') off[k] = x; }); });
     var asked = {}; (d.requests || []).forEach(function (r) { days(r.start_date, r.end_date).forEach(function (dt) { asked[r.employee_id + '|' + dt] = r; }); });
-    var plan = {}; (d.shifts || []).forEach(function (sh) { (plan[sh.employee_id + '|' + sh.shift_date] = plan[sh.employee_id + '|' + sh.shift_date] || []).push(sh); });
+    var plan = {}; now0.forEach(function (sh) { (plan[sh.employee_id + '|' + sh.shift_date] = plan[sh.employee_id + '|' + sh.shift_date] || []).push(sh); });
     var chg = {}; (d.changes || []).forEach(function (c) { chg[c.employee_id + '|' + c.day] = c; });
     var given = {}; Object.keys(chg).forEach(function (k) { given[k.split('|')[0]] = 1; });
     // each day's shifts at this shop, for opens / middle / closes
@@ -506,12 +760,13 @@
         if (list.length || o || cell.ask || cell.offday || cell.away.length) any = true;
         // what a tap does: change an office day, or open the time off it shows
         if (o && canBook(m.id)) cell.attrs = ' data-tap="' + Y.esc(k) + '"' + (o.kind !== 'sick' ? ' data-hol="' + Y.esc(o.id) + '"' : ' data-sick="' + Y.esc(o.id) + '"') + ' tabindex="0"';
+        else if (ed && !o) cell.attrs = ' data-edit="' + Y.esc(k) + '" tabindex="0"' + (list.length ? ' draggable="true"' : '') + ' aria-label="' + Y.esc(m.name + ' ' + niceDate(dt) + (list.length ? ', ' + list.map(function (x) { return Y.shiftTime(x.start_time, x.end_time); }).join(' and ') : ', off')) + '"';
         else if (!isOff && m.extra && list.length && edit && list[0].id) cell.attrs = ' data-cover="' + Y.esc(list[0].id) + '" tabindex="0" aria-label="' + Y.esc(m.name + ' ' + niceDate(dt)) + ', change or remove"';
         else if (!o && edit && isOff) cell.attrs = ' data-day="' + Y.esc(k) + '" tabindex="0" aria-label="' + Y.esc(m.name + ' ' + niceDate(dt)) + ', change this day"';
         return cell;
       });
       var row = { m: m, h: h, cells: cells, total: total, elsewhere: elsewhereMin };
-      if (!isOff && !any) quiet.push(row);
+      if (!isOff && !any && !ed) quiet.push(row);
       return row;
     });
     var shown = rows.filter(function (r) { return quiet.indexOf(r) < 0; });
@@ -525,12 +780,12 @@
       return { inn: inn, out: out, flags: f };
     });
     var label = month ? Y.esc(monthLabel(s.month)) : '<span class="wk-of">Week of </span>' + Y.esc(Y.niceDay(all[wi * 7]));
-    var html = '<div class="ov-bar"><div class="seg" role="group" aria-label="Show"><button type="button" data-gm="week" aria-pressed="' + !month + '">Week</button><button type="button" data-gm="month" aria-pressed="' + month + '">Month</button></div>' +
+    var html = '<div class="ov-bar">' + (ed && isPhone() ? '' : '<div class="seg" role="group" aria-label="Show"><button type="button" data-gm="week" aria-pressed="' + !month + '">Week</button><button type="button" data-gm="month" aria-pressed="' + month + '">Month</button></div>') +
       '<div class="monthnav"><button class="btn small ghost" type="button" data-gnav="-1" aria-label="Back">‹</button><b>' + label + '</b><button class="btn small ghost" type="button" data-gnav="1" aria-label="Forward">›</button></div>' +
       '<button class="btn small" type="button" data-gnav="0">Today</button><span class="grow"></span><span class="muted small">' +
-      (edit && isOff ? 'Tap a day to change just that day. It saves straight away.' : isOff ? 'Set hours each week. A day that’s different is marked.' : 'Click a name for their profile') + '</span></div>';
+      (ed ? 'Click a day and type its times, like 9-5. Drag a shift to move or swap it.' : edit && isOff ? 'Tap a day to change just that day. It saves straight away.' : isOff ? 'Set hours each week. A day that’s different is marked.' : 'Click a name for their profile') + '</span></div>';
     if (!mem.length) { body.innerHTML = html + '<p class="muted">Nobody is on this ' + (isOff ? 'team' : 'rota') + ' yet. Add people in Admin, Teams and rotas.</p>'; body.onclick = onGrid; return; }
-    html += '<div class="ov-wrap' + (month ? ' month' : ' week') + '"><table class="ov one' + (edit && isOff ? ' editing' : '') + '"><thead>' + O.head(dates, !month, t, g ? g.name : '', '<th class="tot">Hours</th>') + '</thead><tbody>';
+    html += '<div class="ov-wrap' + (month ? ' month' : ' week') + '"><table class="ov one' + (edit && isOff ? ' editing' : '') + (ed ? ' typing' : '') + '"><thead>' + O.head(dates, !month, t, g ? g.name : '', '<th class="tot">Hours</th>') + '</thead><tbody>';
     var cut = false;
     shown.forEach(function (r) {
       var sub = '';
@@ -553,33 +808,51 @@
       html += '<p class="muted small quiet">Nothing ' + (month ? 'on this rota' : 'this week') + ': ' + [q1.length ? ql(q1) : '', q2.length ? 'from other shops, ' + ql(q2) : ''].filter(Boolean).join(' · ') + '</p>';
     }
     html += O.legend() + O.issues(issues.sort(function (a, b) { return a.d < b.d ? -1 : a.d > b.d ? 1 : 0; }));
-    body.innerHTML = (isPhone() && !isOff ? phoneSeg() : '') + html;
-    var now = body.querySelector('.ov thead th.now');
-    if (now && month) { var w = body.querySelector('.ov-wrap'); w.scrollLeft = Math.max(0, now.offsetLeft - 200); }
+    if (ed && !now0.length && mem.length) html = '<p class="muted small start-note">Nothing on this rota yet. Type the first shift into any day, press <b>Build</b> to have it filled from the setup, or use Upload under More.</p>' + html;
+    body.innerHTML = (isPhone() && !isOff && !ed ? phoneSeg() : '') + html;
+    var now = body.querySelector('.ov thead th.now'), w = body.querySelector('.ov-wrap');
+    if (w && keepLeft != null) w.scrollLeft = keepLeft;
+    else if (now && month) w.scrollLeft = Math.max(0, now.offsetLeft - 200);
     body.onclick = function (e) {
       if (e.target.closest('[data-rp]')) { onPhone(e); return; }
       onGrid(e, plan, chg, asked);
     };
-    body.onkeydown = function (e) { if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('td[tabindex]')) { e.preventDefault(); onGrid({ target: e.target }, plan, chg, asked); } };
+    body.onkeydown = function (e) {
+      if (ed && onGridKey(e)) return;
+      if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('td[tabindex]')) { e.preventDefault(); onGrid({ target: e.target }, plan, chg, asked); }
+    };
+    body.ondragstart = body.ondragover = body.ondragleave = body.ondrop = body.ondragend = null;
+    if (ed) {
+      var lit = null, unlit = function () { if (lit) lit.classList.remove('drop'); lit = null; };
+      body.ondragstart = function (e) { var td = e.target.closest && e.target.closest('td[data-edit][draggable]'); if (!td) return; closeEditor(); drag = td.getAttribute('data-edit'); e.dataTransfer.effectAllowed = 'move'; try { e.dataTransfer.setData('text/plain', drag); } catch (x) { /* older browsers */ } };
+      body.ondragover = function (e) { var td = drag && e.target.closest && e.target.closest('td[data-edit]'); if (!td) { unlit(); return; } e.preventDefault(); e.dataTransfer.dropEffect = 'move'; if (lit !== td) { unlit(); lit = td; td.classList.add('drop'); } };
+      body.ondragleave = function (e) { if (lit && !lit.contains(e.relatedTarget)) unlit(); };
+      body.ondragend = function () { drag = null; unlit(); };
+      body.ondrop = function (e) { var td = drag && e.target.closest && e.target.closest('td[data-edit]'), from = drag; drag = null; unlit(); if (td) { e.preventDefault(); moveShift(from, td.getAttribute('data-edit')); } };
+    }
+    checksPaint();
   }
   function onGrid(e, plan, chg, asked) {
     var m = e.target.closest('[data-gm]');
-    if (m) { Y.overview.setPref(m.getAttribute('data-gm')); gridPaint(); return; }
+    if (m) { closeEditor(); Y.overview.setPref(m.getAttribute('data-gm')); gridPaint(); return; }
     var n = e.target.closest('[data-gnav]');
     if (n) {
       var k = +n.getAttribute('data-gnav'), p = s.data.period;
       if (!k) {
         // the rota that has today in it: a month's rota starts on its first Monday
         var t = Y.today(), mm = thisMonth(); if (t < monday(addDays(mm + '-01', 6))) mm = shiftMonth(mm, -1);
-        s.week = monday(t); if (mm !== s.month) { s.month = mm; load(); } else gridPaint();
+        if (mm !== s.month) { if (!leave()) return; s.week = monday(t); s.month = mm; load(); } else { s.week = monday(t); gridPaint(); }
         return;
       }
-      if (gridMonth()) { s.month = shiftMonth(s.month, k); s.week = ''; load(); return; }
+      // stepping past the end of this rota opens the next one: unsaved changes are asked about first
+      if (gridMonth() && !(editing() && isPhone())) { if (!leave()) return; s.month = shiftMonth(s.month, k); s.week = ''; load(); return; }
       var w = addDays(s.week, 7 * k);
-      if (w < p.start_date || w > p.end_date) { s.month = shiftMonth(s.month, k); s.week = w; load(); } else { s.week = w; gridPaint(); }
+      if (w < p.start_date || w > p.end_date) { if (!leave()) return; s.month = shiftMonth(s.month, k); s.week = w; load(); } else { closeEditor(); s.week = w; gridPaint(); }
       return;
     }
     if (!plan) return;
+    var ce = e.target.closest('td[data-edit]');
+    if (ce && editing()) { openEditor(ce); return; }
     var hb = e.target.closest('[data-hours]');
     if (hb) { hoursFor(hb.getAttribute('data-hours')); return; }
     var tap = e.target.closest('[data-tap]');
@@ -644,7 +917,7 @@
     var people = Y.state().employees.filter(function (e) { return e.active !== false && e.full_name && e.location !== here; });
     var places = {}; people.forEach(function (e) { (places[e.location || 'Other'] = places[e.location || 'Other'] || []).push(e); });
     // the usual shift here: the times used most on this rota
-    var seen = {}, best = null; (d.shifts || []).forEach(function (x) { var k = hm5(x.start_time) + '|' + hm5(x.end_time) + '|' + (x.break_minutes || 0); seen[k] = (seen[k] || 0) + 1; if (!best || seen[k] > seen[best]) best = k; });
+    var seen = {}, best = null; shiftsNow().forEach(function (x) { var k = hm5(x.start_time) + '|' + hm5(x.end_time) + '|' + (x.break_minutes || 0); seen[k] = (seen[k] || 0) + 1; if (!best || seen[k] > seen[best]) best = k; });
     var usual = (best || '11:00|19:00|30').split('|');
     var day = sh ? sh.shift_date : (t >= p.start_date && t <= p.end_date ? t : s.week && s.week >= p.start_date && s.week <= p.end_date ? s.week : p.start_date);
     var who = sh ? person(sh.employee_id) : null;
@@ -661,11 +934,13 @@
       '<button class="btn" value="close" formnovalidate>Close</button><button class="btn primary" type="submit">' + (sh ? 'Save' : 'Add cover') + '</button></div></form>', function (dl) {
       var f = dl.querySelector('form'), err = f.querySelector('.err');
       function send(list, done) {
+        // while editing, cover goes into the draft like any other change and is saved with it
+        if (editing()) { pushUndo(); s.draft = list; dl.close(); changed(); Y.toast(done + '. Save to keep it.'); return; }
         Array.prototype.forEach.call(f.querySelectorAll('button'), function (x) { x.disabled = true; });
         Y.api('rota_save', { group_id: s.groupId, start_date: p.start_date, end_date: p.end_date, shifts: list }).then(function () { dl.close(); Y.toast(done); load(); })
           .catch(function (x) { Array.prototype.forEach.call(f.querySelectorAll('button'), function (z) { z.disabled = false; }); err.textContent = x.message; });
       }
-      var rest = function (id, dt) { return (d.shifts || []).filter(function (x) { return !(sh && x.id === sh.id) && !(x.employee_id === id && x.shift_date === dt); }).map(plain); };
+      var rest = function (id, dt) { return shiftsNow().filter(function (x) { return !(sh && x.id === sh.id) && !(x.employee_id === id && x.shift_date === dt); }).map(plain); };
       var rm = f.querySelector('[data-x="remove"]');
       if (rm) rm.onclick = function () { send(rest(sh.employee_id, sh.shift_date), 'Removed'); };
       f.addEventListener('submit', function (e) {
@@ -675,7 +950,7 @@
         if (!id) { err.textContent = 'Pick who is covering.'; return; }
         if (!dt || dt < p.start_date || dt > p.end_date) { err.textContent = 'Pick a day on this rota (' + niceDate(p.start_date) + ' to ' + niceDate(p.end_date) + ').'; return; }
         if (f.b.value <= f.a.value) { err.textContent = 'It must finish after it starts.'; return; }
-        if (!sh && (d.shifts || []).some(function (x) { return x.employee_id === id && x.shift_date === dt; }) && !window.confirm(Y.first(person(id)) + ' is already on this rota that day. Replace that shift?')) return;
+        if (!sh && shiftsNow().some(function (x) { return x.employee_id === id && x.shift_date === dt; }) && !window.confirm(Y.first(person(id)) + ' is already on this rota that day. Replace that shift?')) return;
         send(rest(id, dt).concat([{ employee_id: id, shift_date: dt, start_time: f.a.value, end_time: f.b.value, break_minutes: f.brk.value === '' ? null : Number(f.brk.value), note: sh ? sh.note || null : null }]), sh ? 'Saved' : 'Cover added');
       });
     });
@@ -925,7 +1200,7 @@
       return '<option value="">Skip</option>' + mem.map(o).join('');
     };
     var notes = [];
-    if (info.hol) notes.push(info.hol + ' holiday day' + (info.hol === 1 ? '' : 's') + ' (H) go in as holidays.');
+    if (info.hol) notes.push(info.hol + ' holiday day' + (info.hol === 1 ? '' : 's') + ' (H) in the file ' + (info.hol === 1 ? 'isn’t' : 'aren’t') + ' booked from here: use Add time off.');
     if (info.away) notes.push(info.away + ' day' + (info.away === 1 ? '' : 's') + ' marked with another store’s name and no times were skipped.');
     if (info.bad.length) notes.push(info.bad.length + ' cell' + (info.bad.length === 1 ? '' : 's') + ' couldn’t be read: ' + info.bad.slice(0, 4).map(function (x) { return '“' + x.slice(0, 30) + '”'; }).join(', ') + (info.bad.length > 4 ? '…' : '') + '.');
     if (span > 42) notes.push('The file covers more than six weeks, so only ' + niceDate(start) + ' to ' + niceDate(end) + ' is used.');
@@ -936,7 +1211,7 @@
         return '<tr' + (isMem[L.pid] ? '' : ' class="off"') + '><td>' + Y.esc(n) + '</td><td>' + cnt + ' shift' + (cnt === 1 ? '' : 's') + '</td><td><select data-i="' + i + '" aria-label="Who is ' + Y.esc(n) + '?">' + opts(L) + '</select></td></tr>';
       }).join('') + '</tbody></table></div>' +
       (notes.length ? '<ul class="small muted">' + notes.map(function (x) { return '<li>' + Y.esc(x) + '</li>'; }).join('') + '</ul>' : '') +
-      '<p class="sum"></p><p class="muted small">The shifts open in the rota below. Nothing is saved until you press Save.</p>' +
+      '<p class="sum"></p><p class="muted small">The shifts go onto the rota for you to check. Nothing is saved until you press Save.</p>' +
       '<div class="actions"><button class="btn" value="cancel" formnovalidate>Cancel</button><button class="btn primary" type="submit">Put on the rota</button></div></form>', function (d) {
       var f = d.querySelector('form'), sum = d.querySelector('.sum');
       function plan() {
@@ -955,8 +1230,16 @@
         if (e.submitter && e.submitter.value === 'cancel') return;
         e.preventDefault();
         var pl = plan(); d.close();
-        var W = frame && frame.contentWindow, B = W && (W.Y2KB || W.Y2KP);
-        if (B) B.importShifts({ start: start, weeks: weeks, shifts: pl.shifts, holidays: pl.holidays });
+        if (!editing()) return;
+        // onto the draft: the file replaces what the team had on the days it covers; anything outside this rota's dates is left out
+        var per = s.data.period, a = start < per.start_date ? per.start_date : start, z = end > per.end_date ? per.end_date : end;
+        var fits = pl.shifts.filter(function (x) { return x.shift_date >= per.start_date && x.shift_date <= per.end_date; }), left = pl.shifts.length - fits.length;
+        if (!fits.length) { Y.toast('None of those shifts are in this rota’s dates (' + niceDate(per.start_date) + ' to ' + niceDate(per.end_date) + ')'); return; }
+        pushUndo();
+        s.draft = s.draft.filter(function (x) { return !(isMem[x.employee_id] && x.shift_date >= a && x.shift_date <= z); })
+          .concat(fits.map(function (x) { return plain(Object.assign({}, x, { break_minutes: x.break_minutes != null ? x.break_minutes : breakFor(x.start_time, x.end_time) })); }));
+        changed();
+        Y.toast(fits.length + ' shifts put on the rota' + (left ? ', ' + left + ' outside its dates left out' : '') + '. Check them, then Save.');
       });
     });
   }

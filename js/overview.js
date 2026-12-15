@@ -44,15 +44,17 @@
     o.onState({ month: o.mode === 'week' ? monthOf(addDays(o.start, 3)) : o.mon, week: o.mode === 'week' ? o.start : '' });
     var want = r.from + r.to;
     el.querySelector('#ov-grid').classList.add('dim');
-    Y.api('calendar_get', r).then(function (res) {
-      if (want !== range().from + range().to) return;
+    // the last copy kept on this device shows at once; the server's replaces it if anything changed
+    var box = el;
+    Y.swr('calendar_get', r, function (res, fresh, same) {
+      if (box !== el || !el.querySelector('#ov-grid') || want !== range().from + range().to || (fresh && same)) return;
       data = res; paint();
-    }).catch(function (e) { el.querySelector('#ov-grid').innerHTML = '<p class="err">' + esc(e.message) + '</p>'; });
+    }, function (e, shown) { if (!shown && box === el && el.querySelector('#ov-grid')) el.querySelector('#ov-grid').innerHTML = '<p class="err">' + esc(e.message) + '</p>'; });
   }
   // Next month's rotas: the deadlines and where each one is.
   function loadBoard() {
     var next = shiftMonth(monthOf(Y.today()), 1);
-    Y.api('rota_board', { month: next }).then(function (r) { board = r; paintTop(); }).catch(function () { board = null; });
+    Y.swr('rota_board', { month: next }, function (r, fresh, same) { if (fresh && same) return; board = r; paintTop(); }, function (e, shown) { if (!shown) board = null; });
   }
 
   function onClick(e) {
