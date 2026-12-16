@@ -26,6 +26,7 @@ let timing={preOpen:15,postClose:15,brk:30,thresh:6};  // clock buffers & unpaid
 let coverShifts=[];                 // one-off cover: {who,date,hours,wholeDay}
 // From the rota page, never saved in the setup:
 let rotaCover=[];                   // shifts already on this rota for people based at another shop: {who,date,hours,tm:[start,end]}
+let rotaClosed=[];                  // days the shop is marked closed on the rota page: nobody is needed
 let rotaAway=[];                    // this team's shifts at another shop (published there): {who,date,hours,label,tm}
 let covSeasonTab="normal";
 let lastRota=null;
@@ -237,6 +238,7 @@ function buildModel(){
     (pins[o]=pins[o]||[]).push({who:c.who,hours:+c.hours||0,internal,tm:c.tm||null});
     if(c.wholeDay)standDown.add(o);
   });
+  rotaClosed.forEach(d=>{const o=offsetOf(d);if(o>=0&&o<N)standDown.add(o);});
   // a day at another shop: not free here, and its hours count toward the person's week
   const away={};
   staff.forEach(s=>{away[s.name]=new Map();});
@@ -971,8 +973,18 @@ $("csvBtn").onclick=()=>{
   staff.forEach(p=>{const d=holidayDaysPaid(p.name,M);if(d){anyHol=true;rows.push([p.name,d,holPeriodHrs(p,M),holidayRanges(p.name,M).join(", ")]);}});
   if(!anyHol)rows.push(["None booked","","",""]);
   const csv=rows.map(r=>r.map(c=>`"${String(c).replace(/"/g,'""')}"`).join(",")).join("\n");
-  const b=new Blob([csv],{type:"text/csv"});const a=document.createElement("a");a.href=URL.createObjectURL(b);a.download="rota.csv";a.click();
+  // the mark at the front is what makes Excel read accented names properly
+  giveFile(new Blob(["\ufeff"+csv],{type:"text/csv;charset=utf-8"}),`${s.store.replace(/[^a-z0-9]+/gi,"-")}-rota-${iso(s.start)}.csv`);
 };
+// A finished file goes to whoever asked for it: the rota page (which starts the download itself, from the click),
+// or straight to the browser when this page is used on its own
+let fileSink=null;
+function giveFile(blob,name){
+  if(fileSink){fileSink({blob,name});return;}
+  const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download=name;a.style.display="none";document.body.appendChild(a);a.click();
+  setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove();},60000);
+  toast(name+" downloaded");
+}
 
 /* ---------------- Excel (.xlsx) export — self-contained, no libraries ---------------- */
 const CRC=(()=>{let t=[];for(let n=0;n<256;n++){let c=n;for(let k=0;k<8;k++)c=c&1?0xEDB88320^(c>>>1):c>>>1;t[n]=c>>>0;}return t;})();
@@ -1141,8 +1153,6 @@ function buildXlsx(){
     {name:"xl/worksheets/sheet3.xml",data:U(sheetXml(K,chkCols,false))},
   ];
   const blob=zipStore(files);
-  const a=document.createElement("a");a.href=URL.createObjectURL(blob);
-  a.download=`${s.store.replace(/[^a-z0-9]+/gi,"-")}-rota-${iso(s.start)}.xlsx`;a.click();
-  toast("Excel workbook downloaded");
+  giveFile(blob,`${s.store.replace(/[^a-z0-9]+/gi,"-")}-rota-${iso(s.start)}.xlsx`);
 }
 $("xlsxBtn").onclick=buildXlsx;

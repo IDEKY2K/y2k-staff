@@ -123,12 +123,67 @@
       sl.tm = [hm(a), hm(b)];
       if (sh.note) sl.note = sh.note;
     });
+    openSlots(M, ST);
     var W = buildWarnings(M, ST, forced);
     lastRota = { M: M, ST: ST, forced: forced, W: W };
     undoStack = []; updateUndoBtn(); delModeOn = false; $('delMode').classList.remove('on');
     renderResults(M, ST, forced, W);
     showButtons(true);
     return skipped;
+  }
+
+  // What the floor needs and nobody is down for, for shifts typed or moved by hand (Build works these out as it goes):
+  // each shift on a day takes the needed shift closest to it in length, and what's left over is open.
+  function openSlots(M, ST) {
+    var need = {};
+    M.slots.forEach(function (sl) { (need[sl.o] = need[sl.o] || []).push(sl); });
+    ST.unfilled = [];
+    Object.keys(need).forEach(function (o) {
+      var left = need[o].slice(), on = [];
+      staff.forEach(function (p) { var sl = ST.assign[p.name].get(+o); if (sl && !sl.pinned) on.push(sl.len); });
+      on.sort(function (a, b) { return b - a; }).forEach(function (len) {
+        var best = -1, gap = 1e9;
+        left.forEach(function (sl, i) { var g = Math.abs(sl.len - len); if (g < gap) { gap = g; best = i; } });
+        if (best >= 0) left.splice(best, 1);
+      });
+      left.forEach(function (sl) { ST.unfilled.push(sl); });
+    });
+    ST.unfilled.sort(function (a, b) { return a.o - b.o || b.len - a.len; });
+  }
+
+  // Everything the old results page showed under the grid, as plain data for the rota page: what to fix (with the
+  // dated shifts that need someone), every warning, the staff summary and the budget by week
+  function reportOut() {
+    var L = lastRota, M = L.M, ST = L.ST, s = M.settings, r1 = function (x) { return Math.round(x * 10) / 10; };
+    var recs = buildRecommendations(M, ST, L.forced, L.W).map(function (r) {
+      return { sev: r.sev, title: String(r.title).replace(/ — /g, ': '),
+        detail: String(r.detail || '').replace(" Type who's covering each one below — they drop straight onto the rota.", '').replace('Use Cover shifts for one-off help', 'Use Add cover for one-off help').replace(/ — /g, ', ').replace('Tick “Guarantee everyone a weekend off” and rebuild', 'Tick “Guarantee everyone a weekend off” in Setup and build again').replace(/ Use the ★ star to protect who's filled first\./, ' Tick Priority by a name in Setup to fill them first.').replace(/, or ★-star anyone you want protected first\./, ', or tick Priority in Setup for anyone you want filled first.'),
+        fills: (r.fills || []).map(function (f) { return { date: iso(addDays(s.start, f.o)), len: f.len }; }) };
+    });
+    var people = staff.map(function (p) {
+      var tot = 0, totDays = 0, underMin = false, underDays = false;
+      for (var w = 0; w < s.weeks; w++) {
+        var wk = ST.wkHours[p.name][w] || 0, dw = ST.wkDays[p.name][w] || 0; tot += wk; totDays += dw;
+        if (isContracted(p) && wk + holWeekHrs(p, w, M) < p.min - 0.1) underMin = true;
+        if (isContracted(p) && dw < (p.minDays || 0) && holsInWeek(p.name, w, M.holiday) === 0) underDays = true;
+      }
+      var hol = holPeriodHrs(p, M), run = longestRun(p.name, ST, s.N);
+      return { id: p.id, name: p.name, role: p.role, type: p.type, min: p.min, max: p.max, minDays: p.minDays, maxDays: p.maxDays, worked: r1(tot), holiday: hol, paid: r1(tot + hol),
+        days: r1(totDays / s.weeks), weekend: ST.weekend[p.name], weekendOff: fullWeekendOff(p, ST, M), run: run, underMin: underMin, underDays: underDays, runOver: run > s.maxConsec };
+    });
+    var budget = [];
+    for (var w = 0; w < s.weeks; w++) {
+      var req = 0, sched = 0, cov = 0;
+      for (var di = 0; di < 7; di++) {
+        var o = w * 7 + di, c = cover[s.season][DAYFULL[di]] || {};
+        if (!M.standDown.has(o)) req += LENGTHS.reduce(function (a, len) { return a + len * (c[len] || 0); }, 0);
+        (M.pins[o] || []).forEach(function (pn) { if (!pn.internal) cov += pn.hours; });
+      }
+      staff.forEach(function (p) { sched += ST.wkHours[p.name][w] || 0; });
+      Object.keys(M.away || {}).forEach(function (nm) { M.away[nm].forEach(function (a, o2) { if (Math.floor(o2 / 7) === w) sched -= a.hours; }); });
+      budget.push({ week: w + 1, from: iso(addDays(s.start, w * 7)), required: r1(req), scheduled: r1(sched), cover: r1(cov), budget: s.budget || 0, over: !!s.budget && sched + cov > s.budget });
+    }
+    return { checks: checksOut(L.W), recs: recs, people: people, budget: budget, open: ST.unfilled.length, weeks: s.weeks, maxRun: s.maxConsec };
   }
 
   // Shifts to save, with the times shown on the grid.
@@ -196,6 +251,7 @@
 
   function setExtra(extra) {
     var nameOf = {}; staff.forEach(function (p) { nameOf[p.id] = p.name; });
+    rotaClosed = (extra && extra.closed) || [];
     rotaCover = ((extra && extra.cover) || []).map(function (c) { return { who: c.who, date: c.date, hours: c.hours, wholeDay: false, tm: c.tm }; });
     rotaAway = ((extra && extra.away) || []).map(function (a) { return { who: nameOf[a.employee_id], date: a.date, hours: a.hours, label: a.label, tm: a.tm }; }).filter(function (a) { return a.who; });
   }
@@ -216,14 +272,20 @@
       lastRota = { M: M, ST: ST, forced: forced, W: W };
       undoStack = []; updateUndoBtn();
       renderResults(M, ST, forced, W);
-      return { shifts: collect().shifts, checks: checksOut(W), open: ST.unfilled.length };
+      return { shifts: collect().shifts, checks: checksOut(W), open: ST.unfilled.length, report: reportOut() };
     },
     // The checks for shifts as they stand now (typed or moved by hand on the rota page)
     check: function (shifts, extra) { setExtra(extra); loadShifts(shifts); return checksOut(lastRota.W); },
+    report: function (shifts, extra) { setExtra(extra); loadShifts(shifts); return reportOut(); },
     exportAs: function (kind, shifts, extra) {
       setExtra(extra); loadShifts(shifts);
-      if (kind === 'xlsx') $('xlsxBtn').onclick();
-      else if (kind === 'csv') $('csvBtn').onclick();
+      // Excel and CSV come back as a file for the rota page to hand over: a download started from inside this
+      // hidden frame, a moment after the click, is one some browsers (Safari, iPhone, iPad) quietly refuse
+      if (kind === 'xlsx' || kind === 'csv') {
+        var got = null; fileSink = function (f) { got = f; };
+        try { $(kind + 'Btn').onclick(); } finally { fileSink = null; }
+        return got;
+      }
       else { document.body.classList.add('printing'); window.print(); setTimeout(function () { document.body.classList.remove('printing'); }, 500); }
     }
   };
@@ -233,6 +295,15 @@
     ctx = host.context();
     seed();
     if (ctx.setup) applyConfig(JSON.parse(JSON.stringify(ctx.setup)));
+    // The day's times come from the shop's opening hours in the directory until someone sets their own here. A setup
+    // that still holds the builder's starting 09:00 to 17:30 on every day was never set, so it counts as not set
+    // (that is how rotas for a shop that opens at 11 were being built from 08:45).
+    var so = ctx.setup && ctx.setup.ops;
+    var untouched = !so || DAYFULL.every(function (d) { return so[d] && so[d].open === '09:00' && so[d].close === '17:30'; });
+    if (ctx.opening && untouched) {
+      var KEYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
+      DAYFULL.forEach(function (d, i) { var m = /^(\d{2}:\d{2})-(\d{2}:\d{2})$/.exec(ctx.opening[KEYS[i]] || ''); if (m) { ops[d] = Object.assign({ closers: 1, early: '', earlyWho: 'None' }, ops[d], { open: m[1], close: m[2] }); } });
+    }
     staff = mergeStaff(ctx.setup && ctx.setup.staff);
     requests = remapRequests(ctx.setup && ctx.setup.requests);
     addBooked();
