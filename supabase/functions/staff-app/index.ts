@@ -14,11 +14,18 @@
 import { createClient } from "jsr:@supabase/supabase-js@2";
 import * as L from "./logic.ts";
 
-const db = createClient(
-  Deno.env.get("SUPABASE_URL")!,
-  Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!,
-  { auth: { persistSession: false } },
-);
+// The staff app's own tables live in the `staff` schema. The tables it shares with the live /directory
+// (employees, employee_changes, directory_users) and the photo bucket stay in `public`. `db.from(table)`
+// picks the right schema by table name, so the rest of this file doesn't need to know.
+const opts = { auth: { persistSession: false } };
+const url = Deno.env.get("SUPABASE_URL")!, key = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
+const pub = createClient(url, key, opts);
+const own = createClient(url, key, { ...opts, db: { schema: "staff" } });
+export const PUBLIC_TABLES = new Set(["employees", "employee_changes", "directory_users"]);
+const db = {
+  from: (table: string) => (PUBLIC_TABLES.has(table) ? pub : own).from(table),
+  storage: pub.storage,
+};
 
 const ALLOWED_ORIGINS = [
   /^https:\/\/y2k-staff(-[a-z0-9-]+)?\.vercel\.app$/,

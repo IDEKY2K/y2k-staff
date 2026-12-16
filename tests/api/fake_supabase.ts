@@ -145,9 +145,16 @@ class Q {
 }
 
 export const storage: Record<string, string[]> = { "employee-photos": [] };
-export function createClient(..._a: unknown[]) {
+// Which schema each table lives in on the real database: everything is in `staff` except these.
+const PUBLIC = new Set(["employees", "employee_changes", "directory_users", "directory_sessions", "directory_login_attempts", "zite_employee_imports"]);
+export function createClient(_url?: unknown, _key?: unknown, o: any = {}) {
+  const schema = o?.db?.schema || "public";
   return {
-    from: (t: string) => new Q(t),
+    from: (t: string) => {
+      const home = PUBLIC.has(t) ? "public" : "staff";
+      if (home !== schema) throw new Error(`fake db: ${t} is in the ${home} schema, not ${schema}`);
+      return new Q(t);
+    },
     storage: {
       from: (b: string) => ({
         createSignedUrls: async (paths: string[]) => ({ data: paths.map((p) => ({ path: p, signedUrl: `https://example.invalid/${b}/${p}?signed` })), error: null }),

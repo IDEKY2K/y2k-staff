@@ -16,8 +16,10 @@ js/tabs/<tab>.js        loaded only when that tab is opened
    v
 Supabase Edge Function  staff-app (main) / staff-app-v2 (branch v2)   (own auth, verify_jwt off, service role)
    v
-Postgres: employees (shared with the directory) + staff_*, rota_*, holiday_*, sickness_records,
-clock_events, timesheet_weeks. RLS on, no policies, no grants to anon/authenticated.
+Postgres: public.employees, employee_changes, directory_users (shared with the live directory) +
+the app's own tables in the `staff` schema (staff_*, rota_*, holiday_*, sickness_records, clock_events,
+timesheet_weeks). RLS on, no policies, no grants to anon/authenticated. `staff` must be listed in
+Supabase > Project Settings > API > Exposed schemas.
 ```
 
 - No framework and no build step. A push to `main` deploys the live site; any other branch gets a Vercel preview link.
