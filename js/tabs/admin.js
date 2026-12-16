@@ -9,6 +9,8 @@
  *  Working patterns    days a week, usual days and office teams' set hours.
  *  Clock-in            when someone counts as late, missed clock-outs, the radius for new places.
  *  Profiles            skills, and what people can change about themselves.
+ *  Form updates        HR fields the Zite form disagreed on (held back, accept or keep), and new starters to check.
+ *                      HR see this section only.
  *  Logins and access   who can sign in, at what level, and which rotas each manager looks after.
  *  Passcode (the admin passcode only), and what's coming next. */
 (function () {
@@ -17,7 +19,7 @@
   var s = { sec: 'shops', groups: null };
   var view;
   var ALL_SECS = [['shops', 'Shops and offices'], ['teams', 'Teams and rotas'], ['roles', 'Job titles'], ['rules', 'Holiday rules'], ['leave', 'Kinds of time off'],
-    ['bank', 'Bank holidays'], ['work', 'Working patterns'], ['clock', 'Clock-in'], ['profile', 'Profiles'], ['access', 'Logins and access'], ['lock', 'Passcode'], ['next', 'Coming next']];
+    ['bank', 'Bank holidays'], ['work', 'Working patterns'], ['clock', 'Clock-in'], ['profile', 'Profiles'], ['forms', 'Form updates'], ['access', 'Logins and access'], ['lock', 'Passcode'], ['next', 'Coming next']];
   var SECS = ALL_SECS;
   // Shops build a rota each month; office teams work set hours (saved as "none", or "days" from before).
   var MODES = [['shifts', 'Shop rota', 'Shifts built each month in the Builder or Planner, then published. For shops.'], ['office', 'Set hours', 'Everyone works set hours each week, and a day that’s different is changed on the rota. For office teams.']];
@@ -29,9 +31,10 @@
     view = el; s.groups = null; dirty(false);
     view.oninput = view.onchange = function (e) { if (e.target.closest('#a-body form')) dirty(true); };
     var q = Y.hashQuery();
-    SECS = ALL_SECS.filter(function (x) { return x[0] !== 'lock' || passcode(); });
+    var hrOnly = Y.rank() < 3;
+    SECS = ALL_SECS.filter(function (x) { return hrOnly ? x[0] === 'forms' : (x[0] !== 'lock' || passcode()); });
     if (SECS.some(function (x) { return x[0] === q.sec; })) s.sec = q.sec;
-    if (!SECS.some(function (x) { return x[0] === s.sec; })) s.sec = 'shops';
+    if (!SECS.some(function (x) { return x[0] === s.sec; })) s.sec = SECS[0][0];
     view.innerHTML = '<div class="admin"><nav class="admin-nav" aria-label="Admin sections">' + SECS.map(function (x) {
       return '<button type="button" data-sec="' + x[0] + '"' + (x[0] === s.sec ? ' aria-current="page"' : '') + '>' + esc(x[1]) + '</button>';
     }).join('') + '</nav><div id="a-body" class="admin-body"></div></div>';
@@ -49,7 +52,7 @@
   function body() { return view.querySelector('#a-body'); }
   function paint() {
     body().onclick = null;
-    ({ shops: shops, teams: teams, roles: roles, rules: rules, leave: leaveKinds, bank: bank, work: work, clock: clock, profile: profile, access: access, lock: lock, next: next })[s.sec]();
+    ({ shops: shops, teams: teams, roles: roles, rules: rules, leave: leaveKinds, bank: bank, work: work, clock: clock, profile: profile, forms: forms, access: access, lock: lock, next: next })[s.sec]();
   }
 
   /* ---------- shared bits ---------- */
@@ -777,6 +780,66 @@
     }).join('') + '</ul></section>';
   }
 
+
+  /* ---------- form updates ----------
+   * The Zite form is what someone says about themselves; Admin is the truth. Their own details sync straight in,
+   * but on an existing profile a form answer that disagrees with an HR field (pattern, hours, title, shop, manager,
+   * start date...) is held back and waits here. A new starter gets everything from the form, so each one is listed
+   * once to check. */
+  var FORM_LABEL = { full_name: 'Full name', job_title: 'Job title', 'function': 'Department', sub_function: 'Team', seniority: 'Seniority',
+    location: 'Main shop or office', additional_locations: 'Other shops', line_manager_ids: 'Line manager', start_date: 'Start date',
+    employment_type: 'Contract', working_pattern: 'Full or part time', work_email: 'Work email', probation_end_date: 'Probation ends',
+    last_role_change_date: 'Last role change', role_status: 'Role status', active: 'Current' };
+  var STARTER_SHOW = ['working_pattern', 'employment_type', 'job_title', 'location', 'additional_locations', 'start_date', 'line_manager_ids'];
+  function formVal(field, v) {
+    if (v == null || v === '' || (Array.isArray(v) && !v.length)) return '–';
+    if (field === 'line_manager_ids') return v.map(function (id) { var p = Y.state().byId[id]; return p ? Y.name(p) : 'someone not in the directory'; }).join(', ');
+    if (/_date$/.test(field)) return Y.fmtDate(v);
+    if (field === 'active') return v ? 'Yes' : 'No (leaver)';
+    return Array.isArray(v) ? v.join(', ') : String(v);
+  }
+  function forms() {
+    var b = body();
+    b.innerHTML = '<section class="card"><h2>Form updates</h2><p class="muted">Loading…</p></section>';
+    Y.api('form_list').then(paintForms).catch(function (x) { b.innerHTML = '<section class="card"><h2>Form updates</h2><p class="err">' + esc(x.message) + '</p></section>'; });
+  }
+  function paintForms(r) {
+    var st = Y.state(), people = {};
+    (r.employees || []).forEach(function (p) { people[p.id] = p; });
+    var who = function (id) { var p = st.byId[id] || people[id]; return p ? Y.name(p) : 'Someone'; };
+    var diffs = r.items.filter(function (x) { return x.field !== 'new_starter'; }), starters = r.items.filter(function (x) { return x.field === 'new_starter'; });
+    Y.setFormCount(r.items.length);
+    var when = function (x) { return '<small class="muted">' + esc(Y.fmtDate(x.created_at.slice(0, 10))) + '</small>'; };
+    body().innerHTML = '<section class="card"><h2>Form updates</h2><p class="muted">The new-starter form is what someone says about themselves; the record here is the truth. ' +
+      'Their own details (phone, emails, emergency contact, pronouns, birthday, photo) still go straight in. ' +
+      'But once someone has a profile, the form can’t change ' + esc(r.fields.map(function (f) { return (FORM_LABEL[f] || f).toLowerCase(); }).join(', ')) + '. ' +
+      'Those answers wait here for you to accept or keep.</p>' +
+      (diffs.length ? '<div class="scroll"><table class="grid"><thead><tr><th>Person</th><th>Field</th><th>Record says</th><th>Form says</th><th></th></tr></thead><tbody>' + diffs.map(function (x) {
+        return '<tr data-id="' + esc(x.id) + '"><td><button class="link" type="button" data-person="' + esc(x.employee_id) + '">' + esc(who(x.employee_id)) + '</button><br>' + when(x) + '</td>' +
+          '<td>' + esc(FORM_LABEL[x.field] || x.field) + '</td><td><b>' + esc(formVal(x.field, x.record_value)) + '</b></td><td>' + esc(formVal(x.field, x.form_value)) + '</td>' +
+          '<td class="nowrap"><button class="btn small" type="button" data-c="keep">Keep record</button> <button class="btn small ghost" type="button" data-c="accept">Use form</button></td></tr>';
+      }).join('') + '</tbody></table></div>' : '<p class="muted">Nothing the form disagrees on.</p>') + '</section>' +
+      '<section class="card"><h2>New starters to check</h2><p class="muted">Added straight from the form. Check what they said, fix anything on their profile, then mark them checked.</p>' +
+      (starters.length ? '<ul class="alist">' + starters.map(function (x) {
+        var v = x.form_value || {}, p = st.byId[x.employee_id] || people[x.employee_id] || {};
+        return '<li data-id="' + esc(x.id) + '"><div><b><button class="link" type="button" data-person="' + esc(x.employee_id) + '">' + esc(who(x.employee_id)) + '</button></b> ' + when(x) +
+          '<div class="small">' + STARTER_SHOW.filter(function (f) { return f in v || formVal(f, p[f]) !== '–'; }).map(function (f) {
+            var now = p[f] !== undefined ? p[f] : v[f], changed = f in v && JSON.stringify(v[f]) !== JSON.stringify(now);
+            return '<span class="muted">' + esc(FORM_LABEL[f]) + ':</span> ' + esc(formVal(f, now)) + (changed ? ' <span class="muted">(form said ' + esc(formVal(f, v[f])) + ')</span>' : '');
+          }).join(' · ') + '</div></div><button class="btn small" type="button" data-c="checked">Checked</button></li>';
+      }).join('') + '</ul>' : '<p class="muted">No new starters waiting.</p>') + '</section>';
+    body().onclick = function (e) {
+      var pb = e.target.closest('[data-person]'); if (pb) { Y.showPerson(pb.getAttribute('data-person')); return; }
+      var btn = e.target.closest('[data-c]'); if (!btn) return;
+      var row = btn.closest('[data-id]'); Array.prototype.forEach.call(row.querySelectorAll('button'), function (x) { x.disabled = true; });
+      var c = btn.getAttribute('data-c');
+      Y.api('form_decide', { id: row.getAttribute('data-id'), choice: c }).then(function (out) {
+        Y.toast(c === 'accept' ? 'Record updated from the form' : c === 'keep' ? 'Record kept' : 'Marked checked');
+        if (c === 'accept' && Y.refresh) Y.refresh();
+        paintForms(out);
+      }).catch(function (x) { Array.prototype.forEach.call(row.querySelectorAll('button'), function (b2) { b2.disabled = false; }); Y.toast(x.message); });
+    };
+  }
 
   /* ---------- clock-in ---------- */
   var CLOCK_KEYS = ['grace_min', 'missed_out_hours', 'default_radius_m'];

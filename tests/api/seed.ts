@@ -61,6 +61,12 @@ export async function seed() {
   person("Max", "Hill", "Sales Assistant", "Leeds");
   tables.employees.push({ id: uid(), employee_id: "Y2K-090", full_name: null, job_title: "Store Manager", location: "Brighton", role_status: "Hiring", active: true, line_manager_ids: [P.Sameer], additional_locations: [] });
   tables.employees.push({ id: uid(), employee_id: "Y2K-091", full_name: "Hal Price", job_title: "Sales Assistant", location: "Leeds", role_status: "Filled", active: false, line_manager_ids: [P.Fern], additional_locations: [] });
+  // Form updates the Zite form wasn't allowed to make (Admin > Form updates)
+  tables.employee_form_suggestions.push(
+    { id: uid(), employee_id: P.Ivy, field: "working_pattern", form_value: "Full-time", record_value: "Part-time", source: "Zite form", status: "pending", created_at: nowIso },
+    { id: uid(), employee_id: P.Kit, field: "job_title", form_value: "Supervisor", record_value: "Sales Assistant", source: "Zite form", status: "pending", created_at: nowIso },
+    { id: uid(), employee_id: P.Mia, field: "new_starter", form_value: { working_pattern: "Full-time", job_title: "Sales Assistant", location: "Brick Lane Womens", start_date: "2025-03-03" }, record_value: null, source: "Zite form", status: "pending", created_at: nowIso },
+  );
   const lm = (who: string[], boss: string) => who.forEach((w) => { tables.employees.find((e) => e.id === P[w])!.line_manager_ids = [P[boss]]; });
   lm(["Bea", "Rory", "Cam", "Lou", "Theo", "Remi", "Eli", "Fern"], "Sameer");
   lm(["Mo"], "Bea"); lm(["Jules", "Sam", "Dev", "Nat"], "Rory"); lm(["Jo", "Dani", "Kit", "Ivy"], "Cam");

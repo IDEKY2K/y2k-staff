@@ -252,6 +252,39 @@ r = await call("access_save", { account_id: tables.staff_accounts.find((a) => a.
 ok(r.status === 200 && (await call("bootstrap", {}, SA1b)).status === 401, "turning a login off signs them out");
 ok((await call("signin", { email: "dani@example.com", password: "red-kite-55-hill" })).status === 403, "and they can't sign back in");
 
+/* ---------- 7b. form updates the Zite form wasn't allowed to make ---------- */
+{
+  // what the database trigger leaves behind: Dani's form said full time and a new shop; Jo is a new starter
+  const F1 = id(), F2 = id(), F3 = id();
+  tables.employee_form_suggestions.push(
+    { id: F1, employee_id: P.sa1, field: "working_pattern", form_value: "Full-time", record_value: "Part-time", status: "pending", created_at: new Date().toISOString() },
+    { id: F2, employee_id: P.sa1, field: "location", form_value: "Shop Two", record_value: "Shop One", status: "pending", created_at: new Date().toISOString() },
+    { id: F3, employee_id: P.sa3, field: "new_starter", form_value: { working_pattern: "Full-time" }, record_value: null, status: "pending", created_at: new Date().toISOString() },
+  );
+  r = await call("bootstrap", {}, HRT);
+  ok(r.body.form_count === 3, "HR see how many form updates wait");
+  ok((await call("bootstrap", {}, M1)).body.form_count === 0, "managers don't");
+  ok((await call("form_list", {}, M1)).status === 403, "and can't list them");
+  r = await call("form_list", {}, HRT);
+  ok(r.status === 200 && r.body.items.length === 3 && r.body.employees.some((e: any) => e.id === P.sa1) && r.body.fields.includes("working_pattern"), "HR list them with who they're about");
+  ok((await call("form_decide", { id: F1, choice: "checked" }, HRT)).status === 400, "a field is accepted or kept, not checked");
+  ok((await call("form_decide", { id: F3, choice: "accept" }, HRT)).status === 400, "a new starter is checked, not accepted");
+  r = await call("form_decide", { id: F1, choice: "keep" }, HRT);
+  const sa1 = () => tables.employees.find((e) => e.id === P.sa1)!;
+  ok(r.status === 200 && sa1().working_pattern === "Part-time" && r.body.items.length === 2, "keep leaves the record alone");
+  ok(tables.employee_form_suggestions.find((x) => x.id === F1)!.status === "kept", "and marks it kept");
+  ok((await call("form_decide", { id: F1, choice: "accept" }, HRT)).status === 409, "a decided one can't be decided again");
+  r = await call("form_decide", { id: F2, choice: "accept" }, HRT);
+  ok(r.status === 200 && sa1().location === "Shop Two" && sa1().updated_by !== "Zite form", "accept puts the form's answer on the record, as HR");
+  ok(tables.employee_changes.some((c) => c.employee_id === P.sa1 && c.fields.includes("location")), "and logs the change");
+  await call("emp_save", { id: P.sa1, employee: { location: "Shop One" } }, ADMIN);
+  ok((await call("form_decide", { id: F3, choice: "checked" }, HRT)).body.items.length === 0, "a new starter marked checked");
+  const F4 = id();
+  tables.employee_form_suggestions.push({ id: F4, employee_id: P.sa1, field: "photo_path", form_value: "x", record_value: null, status: "pending", created_at: new Date().toISOString() });
+  ok((await call("form_decide", { id: F4, choice: "accept" }, HRT)).status === 400, "only protected fields can be accepted");
+  tables.employee_form_suggestions.find((x) => x.id === F4)!.status = "kept";
+}
+
 /* ---------- 8. looking as someone else ---------- */
 r = await call("bootstrap", { view_as: P.sa3 }, ADMIN);
 ok(r.body.me.via === "view_as" && r.body.me.level === "staff" && r.body.me_id === P.sa3, "Sameer views as a sales assistant");
