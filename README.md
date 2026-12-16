@@ -62,7 +62,7 @@ clock_events, timesheet_weeks. RLS on, no policies, no grants to anon/authentica
   (from `line_manager_ids`, zoom and fit; on phones an indented list with each team folding open, and the filters
   fold behind one button). Profile panel with edit form, managers, photo and change history.
 - **Rota**: Everyone, All shops or Head office calendar (week with times, or month), who's in today, next month's
-  rota deadlines and warnings. Shops are shift rotas (Builder or Planner, saved then published). Head office teams
+  rota deadlines and warnings. Shops are shift rotas (edited in the Rota Builder, saved then published). Head office teams
   work set hours: each person's usual week fills their rota by itself, and a day that's different (other hours,
   or off) is changed on the rota with a note. People whose hours aren't set yet show faded until someone sets
   them or uses the team's hours.

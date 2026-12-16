@@ -15,7 +15,7 @@
   var OVERVIEWS = [['all', 'Everyone'], ['shops', 'All shops'], ['office', 'Head office']];
   var s = { groupId: '', month: '', week: '', mode: 'view', data: null, dirty: false, saving: false, phone: 'day', day: '',
     draft: null, undo: [], fresh: false, checks: null, report: null, built: false, building: false, stale: false, del: false, moving: null, allShort: false };
-  var view, engine = null, engineB = null, setupTimer = null, checkTimer = null, pop = null, drag = null, seq = 0, awaySeq = -1;
+  var view, engine = null, engineB = null, engineIn = '', frame = null, bsig = '', backCover = null, setupTimer = null, checkTimer = null, pop = null, drag = null, seq = 0, awaySeq = -1;
 
   /* ---------- dates ---------- */
   var pad = Y.pad, d0 = Y.d0, addDays = Y.addDays;
@@ -78,12 +78,54 @@
     context: function () {
       var g = group(), d = s.data, mem = homeOf(g);
       var st = g && Y.state().storesAll.filter(function (x) { return x.id === g.store_id; })[0];
-      return { group: g, period: d.period, members: mem, setup: d.setup, readonly: false, panel: true, shifts: s.draft ? teamShifts() : [], timeOff: timeOff(mem), opening: (st && st.opening_hours) || null };
+      return { group: g, period: d.period, members: mem, setup: d.setup, readonly: false, panel: engineIn !== 'body', shifts: s.draft ? builderShifts() : [], extra: s.draft ? extraFor() : null, timeOff: timeOff(mem), opening: (st && st.opening_hours) || null };
     },
+    // The Builder is the editing screen: whatever is built, dragged, typed or deleted there goes into the draft this
+    // page keeps (with the people from other shops), so there is one Save, one Publish and one Undo for all of it.
+    // cover = the Builder's own cover list as it was before the change, when the change touched it (for Undo)
+    changed: function (shifts, cover, from, to) {
+      if (!builderView() || !s.draft) return;
+      var mine = ownIds(), seen = {}, kept = [], old = {};
+      var k4 = function (x) { return x.employee_id + '|' + x.shift_date + '|' + hm5(x.start_time) + '|' + hm5(x.end_time); };
+      s.draft.filter(function (x) { return mine[x.employee_id]; }).sort(function (a, b) { return a.start_time < b.start_time ? -1 : 1; }).forEach(function (x) {
+        var k = x.employee_id + '|' + x.shift_date;
+        // what the Builder can't hold stays as it is: a second shift on the same day, or a day outside its weeks
+        if (seen[k] || (from && (x.shift_date < from || x.shift_date > to))) kept.push(x); else old[k4(x)] = x;
+        seen[k] = 1;
+      });
+      // a shift whose times the Builder didn't touch keeps its own break and note
+      var next = s.draft.filter(function (x) { return !mine[x.employee_id]; }).concat(kept, (shifts || []).map(function (x) { return plain(old[k4(x)] || x); }));
+      if (sorted(next) === sorted(s.draft) && !cover) return;
+      pushUndo(cover); s.draft = next; bsig = sigNow();
+      s.dirty = sorted(s.draft) !== sorted(s.data.shifts || []);
+      tools(); stripPaint(); rulesPaint();
+    },
+    undo: function () { undo(); },
+    canUndo: function () { return s.undo.length > 0; },
+    isDirty: function () { return !!s.dirty; },
+    whoFree: function (dt) { fillOpen(dt); },
+    repeatWeek: function (mon) { repeatWeek(mon); },
+    // someone from another shop, from their row in the Builder: put them on that day, or change or remove their shift
+    coverOpen: function (id, dt, del) {
+      if (!editing()) return;
+      var sh = s.draft.filter(function (x) { return x.employee_id === id && x.shift_date === dt; })[0], pp = person(id);
+      if (del) { if (sh) { pushUndo(); s.draft = s.draft.filter(function (x) { return x !== sh; }); changed(); Y.toast((pp ? Y.first(pp) : 'Cover') + ' taken off ' + niceDate(dt)); } return; }
+      coverForm(sh || null, dt, id);
+    },
+    // a name typed under "who's covering?" that isn't on this shop's team
+    coverByName: function (dt, name) {
+      if (!editing()) return;
+      var g = group(), here = g ? Y.storeName(g.store_id) : '', k = key(name);
+      var hits = Y.state().employees.filter(function (e) { return e.active !== false && e.full_name && e.location !== here && (key(Y.first(e)) === k || key(e.full_name) === k || key(Y.name(e)) === k); });
+      if (hits.length !== 1) Y.toast(hits.length ? 'More than one ' + name + ': pick which' : name + ' isn’t in the directory: pick who is covering');
+      coverForm(null, dt, hits.length === 1 ? hits[0].id : null);
+    },
+    timeOff: function (id, dt) { Y.form('holiday', { employee_id: id, start_date: dt, end_date: dt }, reloadAfter); },
     saveSetup: function (cfg) {
       // the rules ticked on the rota page are kept by this page, whatever copy the builder still holds
       var cur = s.data && s.data.setup; if (cur && cur !== cfg) { if (cur.planner) cfg.planner = cur.planner; if (cur.closed) cfg.closed = cur.closed; }
       if (s.data) s.data.setup = cfg;
+      if (engineIn === 'body') { stripPaint(); rulesPaint(); }   // what each day needs may have changed
       clearTimeout(setupTimer);
       var gid = s.groupId;
       setupTimer = setTimeout(function () { setupTimer = null; putSetup(gid, cfg); }, 1200);
@@ -91,7 +133,7 @@
     showPerson: function (id) { Y.showPerson(id); },
     toast: function (msg) { Y.toast(msg); },
     dirty: function () { /* the draft here is what counts */ },
-    resize: function () { /* the panel scrolls by itself */ }
+    resize: function () { fit(); }
   };
   function editing() { return s.mode === 'edit' && !!s.draft; }
   // The shifts on screen: the draft while editing, otherwise what's saved
@@ -108,19 +150,46 @@
   // the day's cover), and which days this shop's own people are at another shop (Build leaves those free)
   function extraFor() {
     var mine = ownIds(), names = {}, cover = [], away = [];
+    function nameOf(pp) {
+      if (!names[pp.id]) { var n = Y.first(pp) + ' (' + (pp.location ? Y.shortPlace(pp.location) : 'cover') + ')', k = 2, base = n; while (Object.keys(names).some(function (id) { return names[id] === n; })) n = base + ' ' + k++; names[pp.id] = n; }
+      return names[pp.id];
+    }
     s.draft.forEach(function (x) {
       var pp = person(x.employee_id); if (mine[x.employee_id] || !pp) return;
-      if (!names[pp.id]) { var n = Y.first(pp) + ' (' + (pp.location ? Y.shortPlace(pp.location) : 'cover') + ')', k = 2, base = n; while (Object.keys(names).some(function (id) { return names[id] === n; })) n = base + ' ' + k++; names[pp.id] = n; }
-      cover.push({ who: names[pp.id], date: x.shift_date, hours: paidHours(x), tm: [hm5(x.start_time), hm5(x.end_time)] });
+      cover.push({ who: nameOf(pp), id: pp.id, date: x.shift_date, hours: paidHours(x), tm: [hm5(x.start_time), hm5(x.end_time)] });
     });
     (s.data.elsewhere || s.data._away || []).forEach(function (x) {
       if (mine[x.employee_id]) away.push({ employee_id: x.employee_id, date: x.shift_date, hours: paidHours(x), label: awayLabel(x, person(x.employee_id)), tm: [hm5(x.start_time), hm5(x.end_time)] });
     });
-    return { cover: cover, away: away, closed: (setupNow().closed || []).slice() };
+    var out = { cover: cover, away: away, closed: (setupNow().closed || []).slice() };
+    // In the Builder: a row each for the people from other shops who work here too (this shop is one of their extra
+    // places, or they are already on this rota), with where they are on every other day: at another shop (drafts
+    // included), off, free, or not known because their own shop's rota isn't made yet
+    if (builderView()) {
+      var g = group(), here = Y.storeName(g.store_id), p = s.data.period, ids = [];
+      membersOf(g).forEach(function (m) { var pp = person(m.id); if (pp && pp.location && pp.location !== here) ids.push(m.id); });
+      s.draft.forEach(function (x) { if (!mine[x.employee_id] && person(x.employee_id) && ids.indexOf(x.employee_id) < 0) ids.push(x.employee_id); });
+      if (ids.length) {
+        var ar = around(), off = offMapOf(ids.map(function (id) { return { id: id }; })), all = days(p.start_date, p.end_date);
+        out.others = ids.map(function (id) {
+          var pp = person(id), dd = {};
+          all.forEach(function (dt) {
+            var k = id + '|' + dt, o = off[k], aw = ar.map[k] || [], made;
+            if (o) dd[dt] = { t: offLabel(o), k: 'off' };
+            else if (aw.length) dd[dt] = { t: awayLabel(aw[0], pp) + ' ' + Y.shiftTime(aw[0].start_time, aw[0].end_time), k: aw[0].draft ? 'at draft' : 'at', title: aw[0].draft ? 'That rota is still a draft' : '' };
+            else if ((made = ar.made(pp, dt))) dd[dt] = { t: 'Free', k: made === 'draft' ? 'free soft' : 'free', title: made === 'draft' ? 'Not down anywhere, but their own shop’s rota for that week is still a draft' : 'Not down anywhere that day' };
+            else dd[dt] = { t: '–', k: 'unk', title: ar.home(pp) ? ar.home(pp).name + '’s rota for this week isn’t made yet, so it can’t be told' : 'Not on a shop rota of their own, so it can’t be told' };
+          });
+          return { id: id, name: nameOf(pp), days: dd };
+        });
+      }
+    }
+    return out;
   }
   function sorted(list) { return list.map(plain).map(function (x) { return JSON.stringify(x); }).sort().join(); }
   function startDraft() { s.draft = (s.data.shifts || []).map(plain); s.undo = []; s.checks = null; s.report = null; s.built = false; s.dirty = false; }
-  function pushUndo() { s.undo.push(JSON.stringify(s.draft)); if (s.undo.length > 60) s.undo.shift(); }
+  // cover (optional): the Builder's cover list as it was, when the change being undone touched that too
+  function pushUndo(cover) { var d = JSON.stringify(s.draft); s.undo.push(cover ? { d: d, c: cover } : d); if (s.undo.length > 60) s.undo.shift(); }
   // After any change to the draft: paint it, and put the cursor back (optionally straight into typing)
   function changed(focusKey, open) {
     s.dirty = sorted(s.draft) !== sorted(s.data.shifts || []);
@@ -130,7 +199,10 @@
   }
   function undo() {
     if (!editing() || !s.undo.length) return;
-    closeEditor(); s.draft = JSON.parse(s.undo.pop()); changed();
+    var u = s.undo.pop();
+    closeEditor(); s.draft = JSON.parse(typeof u === 'string' ? u : u.d); backCover = typeof u === 'string' ? null : u.c;
+    changed();
+    if (builderView()) Y.toast('Change undone');
   }
   function cellEl(k) { return view.querySelector('#rota-body td[data-edit="' + k + '"]'); }
   function at(pid, dt) { return s.draft.filter(function (x) { return x.employee_id === pid && x.shift_date === dt; }).sort(function (a, b) { return a.start_time < b.start_time ? -1 : 1; }); }
@@ -307,6 +379,7 @@
       if (s.data !== d) return r;
       d.period = r.period; d.shifts = list;
       if (s.draft) s.dirty = sorted(s.draft) !== sorted(list);
+      if (engineB && engineB.saved && !s.dirty) engineB.saved();
       tools(); return r;
     }, function (e) { s.saving = false; tools(); throw e; });
   }
@@ -320,18 +393,27 @@
   // Resolves with the builder's own API (window.Y2KB in its frame), loading it the first time
   function getEngine() {
     if (engine) return engine;
-    var box = panelEl().querySelector('.rp-frame'), mine = seq;
+    var host = builderView() ? view.querySelector('#rota-body .builder-host') : null, box = host || panelEl().querySelector('.rp-frame'), mine = seq;
+    engineIn = host ? 'body' : 'panel';
     var pr = engine = new Promise(function (res, rej) {
-      var f = document.createElement('iframe'); f.title = 'Rota setup'; f.src = '/rota/builder.html';
-      f.addEventListener('load', function () { var B = f.contentWindow && f.contentWindow.Y2KB; if (B && B.build && mine === seq) { engineB = B; res(B); } else rej(new Error('The builder didn’t load. Try again.')); });
+      var f = document.createElement('iframe'); f.title = host ? 'Rota Builder' : 'Rota setup'; f.src = '/rota/builder.html'; if (host) f.className = 'builder';
+      f.addEventListener('load', function () {
+        var B = f.contentWindow && f.contentWindow.Y2KB;
+        if (B && B.build && mine === seq) {
+          engineB = B;
+          if (host) { frame = f; bsig = sigNow(); fit(); try { new ResizeObserver(fit).observe(f.contentDocument.body); } catch (e) { /* older browsers: fit() runs on each render */ } }
+          res(B);
+        } else rej(new Error('The builder didn’t load. Try again.'));
+      });
       box.innerHTML = ''; box.appendChild(f);
     });
     pr.catch(function () { if (engine === pr) { engine = null; engineB = null; } });
     return pr;
   }
   function dropEngine() {
-    engine = null; engineB = null; clearTimeout(checkTimer);
+    engine = null; engineB = null; engineIn = ''; frame = null; clearTimeout(checkTimer);
     var p = panelEl(); if (p) { p.querySelector('.rp-frame').innerHTML = ''; p.classList.remove('open'); p.setAttribute('aria-hidden', 'true'); }
+    var bh = view && view.querySelector('#rota-body .builder-host'); if (bh) bh.innerHTML = '';
   }
   function openPanel() {
     var p = panelEl(); closeEditor();
@@ -365,13 +447,15 @@
   // The builder's checks (hours against contract, weekends off, days it couldn't fill) follow the draft once it's loaded
   function queueCheck() {
     clearTimeout(checkTimer);
-    if (!engine || !editing()) return;
+    if (!engine || !editing() || builderView()) return;
     checkTimer = setTimeout(function () {
       var pr = engine; if (!pr || !editing()) return;
       pr.then(function (B) { if (engine !== pr || !editing()) return; s.report = B.report(teamShifts(), extraFor()); s.checks = s.report.checks; checksPaint(); }).catch(function () {});
     }, 500);
   }
   function teamShifts() { var mine = ownIds(); return s.draft.filter(function (x) { return mine[x.employee_id]; }); }
+  // for the Builder, which holds one shift a person a day: the earliest first, so that is the one it shows
+  function builderShifts() { return teamShifts().sort(function (a, b) { return a.start_time < b.start_time ? -1 : a.start_time > b.start_time ? 1 : 0; }); }
   // Excel, CSV and Print. The builder makes the file and this page hands it over, straight from the click when the
   // builder is already loaded (it is, moments after Edit rota). If it had to be fetched first, the file is offered
   // as a link to press, because a browser can refuse a download that starts by itself after a wait.
@@ -399,7 +483,7 @@
   // Under the grid while editing, as the old Builder had it: what to fix first, every warning by person, the staff
   // summary and the budget by week. All of it follows the draft as it changes.
   function checksHtml() {
-    if (!editing()) return '';
+    if (!editing() || builderView()) return '';   // the Builder shows its own, in place
     var esc = Y.esc, rep = s.report, list = s.checks || [], html = '';
     if (rep && rep.recs && rep.recs.length) {
       var fine = rep.recs.length === 1 && rep.recs[0].sev === 'ok';
@@ -484,6 +568,7 @@
     view.querySelector('#r-next').onclick = function () { if (leave()) { s.month = shiftMonth(s.month, 1); s.mode = 'view'; load(); } };
     view.querySelector('#rota-tools').onclick = onTool;
     view.querySelector('#rota-panel').onclick = onTool;
+    view.querySelector('#rota-checks').onchange = function (e) { if (builderView()) onRule(e); };
     view.querySelector('#rota-checks').onclick = function (e) {
       var f = e.target.closest('[data-fill]'); if (f) { fillOpen(f.getAttribute('data-fill')); return; }
       if (e.target.closest('[data-fills-all]')) { s.allFills = true; checksPaint(); }
@@ -579,7 +664,7 @@
     view.querySelector('#r-nav').hidden = !list;
     if (list) phonePaint(); else Y.need('/js/overview.js').then(function () { if (s.data === d) gridPaint(); });
     // the builder's own checks (hours against contracts, how to fix, the budget) follow the rota while it's edited: fetched once the grid is up
-    if (editing() && !engine) {
+    if (editing() && !engine && !builderView()) {
       var mine = seq;
       setTimeout(function () { if (mine === seq && editing() && !engine) getEngine().then(queueCheck).catch(function () {}); }, 400);
     }
@@ -710,19 +795,22 @@
       }
     } else {
       var item = function (act, label, hint) { return '<button type="button" data-act="' + act + '"' + (hint ? ' title="' + Y.esc(hint) + '"' : '') + '>' + label + '</button>'; };
-      html += '<button class="btn small" type="button" data-act="setup" title="The team, what each day needs and opening hours: what Build works from">Setup</button>' +
-        '<button class="btn small" type="button" data-act="build"' + (s.building ? ' disabled' : '') + ' title="Fills the rota from the setup. Undo brings back what was there.">' + (s.building ? 'Building…' : 'Build') + '</button>' +
+      var bv = builderView(), swap = isPhone() ? '' : item('editor', bv ? 'Type on a plain grid instead' : 'Back to the Rota Builder', bv ? 'The same rota as one plain grid you type into' : 'Setup, Build, drag and swap, the cover row and How to fix on one screen');
+      // in the Builder, Setup, Build, Try another, Delete shifts and the downloads are its own buttons, where they always were
+      html += (bv ? '' : '<button class="btn small" type="button" data-act="setup" title="The team, what each day needs and opening hours: what Build works from">Setup</button>' +
+        '<button class="btn small" type="button" data-act="build"' + (s.building ? ' disabled' : '') + ' title="Fills the rota from the setup. Undo brings back what was there.">' + (s.building ? 'Building…' : 'Build') + '</button>') +
         '<button class="btn small" type="button" data-act="undo"' + (s.undo.length ? '' : ' disabled') + ' title="Undo the last change (Ctrl+Z)">Undo</button>' +
         '<button class="btn small' + (s.dirty ? ' primary' : '') + '" type="button" data-act="save"' + (s.dirty && !s.saving ? '' : ' disabled') + (pub ? ' title="Everyone on the rota sees the change as soon as it’s saved"' : '') + '>' + (s.saving ? 'Saving…' : s.dirty ? 'Save' : 'Saved') + '</button>' +
         (pub ? '' : '<button class="btn small" type="button" data-act="publish"' + ((p.id || s.dirty) && !s.saving ? '' : ' disabled') + ' title="' + (s.dirty ? 'Saves it, then everyone on the rota can see it' : 'Everyone on the rota can see it') + '">Publish</button>') +
         '<details class="more"><summary class="btn small">More</summary><div class="more-menu">' +
-        (s.built ? item('again', 'Try another build', 'A different way to fill the same rota') : '') +
-        (viewKind() === 'week' ? item('repeat', 'Repeat this week in later weeks', 'Copies the week on screen into every later week of the rota') : '') +
-        item('del', s.del ? 'Stop deleting' : 'Delete shifts by clicking', 'Turn on, then click any shift to remove it') +
+        (s.built && !bv ? item('again', 'Try another build', 'A different way to fill the same rota') : '') +
+        (!bv && viewKind() === 'week' ? item('repeat', 'Repeat this week in later weeks', 'Copies the week on screen into every later week of the rota') : '') +
+        (bv ? '' : item('del', s.del ? 'Stop deleting' : 'Delete shifts by clicking', 'Turn on, then click any shift to remove it')) +
         item('cover', 'Add cover from another shop') + item('upload', 'Upload a file') + item('clear', 'Clear the rota', 'Takes every shift off this rota. Undo brings them back.') +
-        '<hr>' + item('xlsx', 'Download Excel') + item('csv', 'Download CSV') + item('print', 'Print') +
+        (bv ? '' : '<hr>' + item('xlsx', 'Download Excel') + item('csv', 'Download CSV') + item('print', 'Print')) +
+        (swap ? '<hr>' + swap : '') +
         (pub ? '<hr>' + item('publish', 'Unpublish', 'Back to a draft only managers can see') : '') + '</div></details>' +
-        (s.del ? '<button class="btn small danger-text" type="button" data-act="del" title="Clicking a shift removes it while this is on">Stop deleting</button>' : '') +
+        (s.del && !bv ? '<button class="btn small danger-text" type="button" data-act="del" title="Clicking a shift removes it while this is on">Stop deleting</button>' : '') +
         '<button class="btn small' + (s.dirty ? '' : ' primary') + '" type="button" data-act="done">Done</button>';
     }
     el.innerHTML = html;
@@ -738,6 +826,11 @@
     if (act === 'build') build(false);
     if (act === 'again') build(true);
     if (act === 'undo') undo();
+    if (act === 'editor') {
+      var to = s.ed = builderView() ? 'grid' : 'builder';
+      try { localStorage.setItem('staff.rota.editor', to); } catch (x) { /* private mode: it lasts until the page is left */ }
+      closeEditor(); closePanel(); s.del = false; s.moving = null; sel = null; dropEngine(); mount();
+    }
     if (act === 'del') { closeEditor(); s.del = !s.del; s.moving = null; tools(); gridPaint(); }
     if (act === 'repeat') repeatWeek(s.week);
     if (act === 'clear') { if (editing() && s.draft.length) { closeEditor(); pushUndo(); s.draft = []; changed(); Y.toast('Cleared. Undo brings it back.'); } }
@@ -820,7 +913,7 @@
         var next = (r.shifts || []).filter(function (x) { return x.group_id && x.group_id !== g.id && !x.change && !x.office; }), was = JSON.stringify(s.data._away || []);
         var pers = (r.periods || []).filter(function (q) { return q.group_id !== g.id; }), wasP = JSON.stringify(s.data._awayPeriods || []);
         s.data._away = next; s.data._awayPeriods = pers; Y.cache.set(awayKey(), next);
-        if ((JSON.stringify(next) !== was || JSON.stringify(pers) !== wasP) && !pop && view.querySelector('#rota-body .ov, #rota-body .rp-nav')) repaint();
+        if ((JSON.stringify(next) !== was || JSON.stringify(pers) !== wasP) && !pop && view.querySelector('#rota-body .ov, #rota-body .rp-nav, #rota-body .builder-host')) repaint();
       }).catch(function () { /* the rota still shows without them */ });
     }
     (d.elsewhere || d._away || []).forEach(function (x) { (away[x.employee_id + '|' + x.shift_date] = away[x.employee_id + '|' + x.shift_date] || []).push(x); });
@@ -1218,7 +1311,67 @@
     if (editing() && canEdit() && !office()) { var v = editPref(); return v === 'month' && isPhone() ? 'week' : v; }
     return gridMonth() ? 'month' : 'week';
   }
+  /* ---------- Edit rota: the Builder itself ----------
+   * The editing screen is the Rota Builder as it always was (setup cards, Build, the weeks one under another with
+   * shifts coloured by length, drag and swap, the cover row, How to fix, summary, budget, warnings, downloads).
+   * This page keeps the draft, the people from other shops, Save and Publish around it. The same rota can be typed
+   * on the plain grid instead (More), which is also what a phone gets. */
+  function edKind() { var v = s.ed || ''; if (!v) try { v = localStorage.getItem('staff.rota.editor') || ''; } catch (e) { /* private mode */ } return v === 'grid' || v === 'builder' ? v : isPhone() ? 'grid' : 'builder'; }
+  function builderView() { return editing() && canEdit() && !office() && edKind() === 'builder'; }
+  function sigNow() { return s.draft ? sorted(teamShifts()) + JSON.stringify(extraFor()) : ''; }
+  // The Planner's rules, under the Builder: tick what this rota keeps to, and who breaks one
+  function rulesPaint() {
+    var el = view && view.querySelector('#rota-checks'); if (!el || !builderView()) return;
+    var g = group(), mem = membersOf(g), inMem = {}; mem.forEach(function (m) { inMem[m.id] = 1; });
+    s.draft.forEach(function (sh) { var pp = person(sh.employee_id); if (pp && !inMem[pp.id]) { inMem[pp.id] = 1; mem.push({ id: pp.id, first: Y.first(pp), name: Y.first(pp), manager: false }); } });
+    var issues = ruleChecks(mem, offMapOf(mem)).issues.sort(function (a, b) { return a.d < b.d ? -1 : a.d > b.d ? 1 : 0; });
+    el.innerHTML = '<div class="builder-rules">' + rulesHtml() + (Y.overview ? Y.overview.issues(issues) : '') + '</div>';
+  }
+  function fit() {
+    if (!frame || !frame.contentDocument || !frame.contentDocument.body) return;
+    var h = Math.ceil(frame.contentDocument.body.getBoundingClientRect().height) + 24;
+    if (Math.abs(h - (parseFloat(frame.style.height) || 0)) > 1) frame.style.height = Math.max(400, h) + 'px';
+  }
+  // The days that need cover, for the whole rota, where they can't be missed (above the grid or the Builder)
+  function stripHtml() {
+    var d = s.data; if (!d || !canEdit() || office() || !group()) return '';
+    var cov = coverDays(), p = d.period, t = Y.today(), ed = editing(), started = shiftsNow().length > 0;
+    var shorts = started ? days(p.start_date, p.end_date).filter(function (dt) { return cov[dt] && cov[dt].short && (ed || dt >= t); }) : [];
+    if (!shorts.length) return '';
+    return '<div class="need-cover" role="status"><b>' + shorts.length + (shorts.length === 1 ? ' day needs cover' : ' days need cover') + '</b>' + shorts.slice(0, s.allShort ? 99 : 8).map(function (dt) {
+      return '<button type="button" class="nc" data-fill="' + dt + '" title="See who’s free and add them"><b>' + Y.esc(niceDate(dt)) + '</b> ' + Y.esc(shortText(cov[dt])) + '</button>';
+    }).join('') + (shorts.length > 8 && !s.allShort ? '<button type="button" class="link" data-short-all="1">and ' + (shorts.length - 8) + ' more</button>' : '') + '<span class="muted small">Click a day to see who’s free.</span></div>';
+  }
+  function stripPaint() { var el = view && view.querySelector('#bh-strip'); if (el) el.innerHTML = stripHtml(); }
+  // what this page changed (who's free, cover, an upload, undo) goes into the Builder; what the Builder changed is already there
+  function syncBuilder() {
+    var pr = engine; if (!pr || engineIn !== 'body') return;
+    pr.then(function (B) {
+      if (engine !== pr || !builderView()) return;
+      var sig = sigNow(), c = backCover; if (sig === bsig && c == null) return;
+      bsig = sig; backCover = null; B.load(builderShifts(), extraFor(), s.dirty, c ? JSON.parse(c) : null); fit();
+    }).catch(function () {});
+  }
+  function builderPaint() {
+    var body = view.querySelector('#rota-body'); closeEditor();
+    body.onkeydown = body.onchange = body.ondragstart = body.ondragover = body.ondragleave = body.ondrop = body.ondragend = body.onmousedown = body.onmouseover = body.ondblclick = null;
+    if (engineIn !== 'body' || !body.querySelector('.builder-host iframe')) {
+      dropEngine();
+      body.innerHTML = '<div id="bh-strip"></div><div class="builder-host"></div>';
+      getEngine().catch(function (e) { Y.toast(e.message); });
+    } else syncBuilder();
+    stripPaint(); rulesPaint();
+    awayMap(gridPaint);   // where this team and the people from other shops are down elsewhere (fetched once if the server didn't send it)
+    body.onclick = function (e) {
+      var f = e.target.closest('[data-fill]');
+      if (f) fillOpen(f.getAttribute('data-fill'));
+      else if (e.target.closest('[data-short-all]')) { s.allShort = true; stripPaint(); }
+    };
+  }
   function gridPaint() {
+    if (builderView()) { builderPaint(); return; }
+    if (engineIn === 'body') dropEngine();
+    backCover = null;
     var d = s.data, p = d.period, g = group(), mem = membersOf(g), t = Y.today(), edit = canEdit(), isOff = office();
     var ed = editing() && edit && !isOff, kind = viewKind(), month = kind === 'month', allw = kind === 'all', now0 = shiftsNow();
     var body = view.querySelector('#rota-body'), O = Y.overview, keepLeft = ed && body.querySelector('.ov-wrap') ? body.querySelector('.ov-wrap').scrollLeft : null;
@@ -1520,7 +1673,7 @@
   /* ---------- cover: someone from another shop on this rota for a day ----------
    * Saved as a real shift on this shop's rota, so it shows here under "From other shops", on their own shop's
    * rota as "Cover for ...", in their own week, and where they clock in. No swap or offer: the manager puts it in. */
-  function coverForm(sh, onDay) {
+  function coverForm(sh, onDay, whoId) {
     var d = s.data, p = d.period, g = group(), here = Y.storeName(g.store_id), esc = Y.esc, t = Y.today();
     var people = Y.state().employees.filter(function (e) { return e.active !== false && e.full_name && e.location !== here; });
     var places = {}; people.forEach(function (e) { (places[e.location || 'Other'] = places[e.location || 'Other'] || []).push(e); });
@@ -1532,7 +1685,7 @@
     Y.dialog('<form method="dialog" class="formgrid"><h2>' + (sh ? esc(Y.first(who) + ' at ' + g.name) : 'Add cover at ' + esc(g.name)) + '</h2>' +
       (sh ? '<p class="muted small">' + esc(Y.name(who)) + (who && who.location ? ', based at ' + esc(who.location) : '') + '</p>'
         : '<label>Who<select name="who" required><option value="">Pick someone from another shop</option>' + Object.keys(places).sort().map(function (pl) {
-          return '<optgroup label="' + esc(pl) + '">' + places[pl].sort(Y.byName).map(function (e) { return '<option value="' + esc(e.id) + '">' + esc(Y.name(e)) + (e.job_title ? ' · ' + esc(e.job_title) : '') + '</option>'; }).join('') + '</optgroup>';
+          return '<optgroup label="' + esc(pl) + '">' + places[pl].sort(Y.byName).map(function (e) { return '<option value="' + esc(e.id) + '"' + (e.id === whoId ? ' selected' : '') + '>' + esc(Y.name(e)) + (e.job_title ? ' · ' + esc(e.job_title) : '') + '</option>'; }).join('') + '</optgroup>';
         }).join('') + '</select></label>') +
       '<label>Day<input type="date" name="day" required min="' + esc(p.start_date) + '" max="' + esc(p.end_date) + '" value="' + esc(day) + '"></label>' +
       '<div class="three"><label>Starts<input type="time" name="a" required value="' + esc(sh ? hm5(sh.start_time) : usual[0]) + '"></label><label>Finishes<input type="time" name="b" required value="' + esc(sh ? hm5(sh.end_time) : usual[1]) + '"></label>' +
@@ -1548,7 +1701,9 @@
         Y.api('rota_save', { group_id: s.groupId, start_date: p.start_date, end_date: p.end_date, shifts: list }).then(function () { dl.close(); Y.toast(done); load(); })
           .catch(function (x) { Array.prototype.forEach.call(f.querySelectorAll('button'), function (z) { z.disabled = false; }); err.textContent = x.message; });
       }
-      var rest = function (id, dt) { return shiftsNow().filter(function (x) { return !(sh && x.id === sh.id) && !(x.employee_id === id && x.shift_date === dt); }).map(plain); };
+      // without the shift being changed (a saved one by its id, one still in the draft by who and when)
+      var isSh = function (x) { return !!sh && (sh.id ? x.id === sh.id : x.employee_id === sh.employee_id && x.shift_date === sh.shift_date); };
+      var rest = function (id, dt) { return shiftsNow().filter(function (x) { return !isSh(x) && !(x.employee_id === id && x.shift_date === dt); }).map(plain); };
       var rm = f.querySelector('[data-x="remove"]');
       if (rm) rm.onclick = function () { send(rest(sh.employee_id, sh.shift_date), 'Removed'); };
       f.addEventListener('submit', function (e) {
