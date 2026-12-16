@@ -26,12 +26,14 @@
   function render(el) {
     view = el;
     var q = Y.hashQuery(), gs = groups();
+    // Anyone with more than one rota lands on All timesheets; a rota and week in the address opens that one.
+    if (gs.length > 1 && !q.group) { renderAll(q); return; }
     if (q.group && gs.some(function (g) { return g.id === q.group; })) s.group = q.group;
     if (!gs.some(function (g) { return g.id === s.group; })) s.group = gs.length ? gs[0].id : '';
     if (/^\d{4}-\d{2}-\d{2}$/.test(q.week || '') && Y.dow(q.week) === 1) s.week = q.week;
     if (!s.week) s.week = Y.addDays(monday(Y.today()), -7);
     if (!s.group) { view.innerHTML = '<div class="empty-note">You don’t look after a rota with hours yet, so there are no timesheets to sign.</div>'; return; }
-    view.innerHTML = '<div class="bar rota-bar ts-bar"><select id="ts-group" aria-label="Rota">' + gs.map(function (g) {
+    view.innerHTML = '<div class="bar rota-bar ts-bar">' + (gs.length > 1 ? '<a class="btn small ghost" href="#timesheets" >‹ All timesheets</a>' : '') + '<select id="ts-group" aria-label="Rota">' + gs.map(function (g) {
       return '<option value="' + esc(g.id) + '"' + (g.id === s.group ? ' selected' : '') + '>' + esc(g.name) + '</option>';
     }).join('') + '</select><div class="monthnav"><button class="btn small ghost" type="button" data-nav="-1" aria-label="Week before">‹</button><b id="ts-week"></b>' +
       '<button class="btn small ghost" type="button" data-nav="1" aria-label="Week after">›</button></div><span class="grow"></span>' +
@@ -254,6 +256,209 @@
         }
       });
     });
+  }
+
+  /* ---------- All timesheets: every rota you run, several weeks at once ----------
+   * By rota: one row a rota, one column a week; each cell says where that week is (signed, things to check,
+   * ready to sign, still going) with its hours. By person: one row a person, their hours each week.
+   * Click a cell to open that timesheet. The server's ts_all does it in one call; an older server without it
+   * gets the same from one ts_get a rota and week, a few at a time. */
+  var A = { end: '', weeks: 6, by: 'rota', show: 'all', find: '', place: '', data: null, seq: 0 };
+  function renderAll(q) {
+    if (/^\d{4}-\d{2}-\d{2}$/.test(q.to || '') && Y.dow(q.to) === 1 && q.to <= monday(Y.today())) A.end = q.to;
+    if (!A.end) A.end = monday(Y.today());
+    A.weeks = window.innerWidth < 700 ? 3 : 6;     // a phone shows three weeks at a time
+    if (q.by === 'person' || q.by === 'rota') A.by = q.by;
+    if (['all', 'sign', 'check', 'signed'].indexOf(q.show) >= 0) A.show = q.show;
+    var seg = function (name, cur, opts) {
+      return '<div class="seg" role="group">' + opts.map(function (o) { return '<button type="button" aria-pressed="' + (o[0] === cur) + '" data-' + name + '="' + o[0] + '">' + esc(o[1]) + '</button>'; }).join('') + '</div>';
+    };
+    view.innerHTML = '<div class="ts-head"><div><h1>All timesheets</h1><p class="muted">Every rota you look after, week by week. Click a week to open it.</p></div></div>' +
+      '<div class="bar rota-bar ts-bar ts-all-bar"><div class="monthnav"><button class="btn small ghost" type="button" data-anav="-1" aria-label="Earlier weeks">‹</button><b id="tsa-range"></b>' +
+      '<button class="btn small ghost" type="button" data-anav="1" aria-label="Later weeks">›</button></div>' +
+      seg('by', A.by, [['rota', 'By rota'], ['person', 'By person']]) +
+      '<select id="tsa-show" aria-label="Show"><option value="all">Every week</option><option value="sign">Waiting to be signed</option><option value="check">Things to check</option><option value="signed">Signed off</option></select>' +
+      '<span class="grow"></span><button class="btn small" type="button" data-ax="xlsx">Download</button></div>' +
+      '<div id="tsa-body"><div class="loading">Loading…</div></div>';
+    view.querySelector('#tsa-show').value = A.show;
+    view.querySelector('#tsa-show').onchange = function (e) { A.show = e.target.value; allHash(); paintAll(); };
+    view.querySelector('.ts-all-bar').onclick = function (e) {
+      var n = e.target.closest('[data-anav]');
+      if (n) { var w = Y.addDays(A.end, 7 * A.weeks * +n.getAttribute('data-anav')); if (w > monday(Y.today())) w = monday(Y.today()); A.end = w; loadAll(); return; }
+      var b = e.target.closest('[data-by]');
+      if (b) { A.by = b.getAttribute('data-by'); view.querySelectorAll('[data-by]').forEach(function (x) { x.setAttribute('aria-pressed', String(x === b)); }); allHash(); paintAll(); return; }
+      if (e.target.closest('[data-ax="xlsx"]')) downloadAll();
+    };
+    var body = view.querySelector('#tsa-body');
+    body.onclick = function (e) {
+      var c = e.target.closest('[data-open]'); if (c) { var x = c.getAttribute('data-open').split('|'); location.hash = '#timesheets?group=' + x[0] + '&week=' + x[1]; return; }
+      var p = e.target.closest('[data-person]'); if (p) Y.showPerson(p.getAttribute('data-person'));
+    };
+    body.oninput = function (e) {
+      if (e.target.id === 'tsa-find') { A.find = e.target.value; paintAll(true); }
+    };
+    body.onchange = function (e) { if (e.target.id === 'tsa-place') { A.place = e.target.value; paintAll(); } };
+    loadAll();
+  }
+  function allHash() {
+    var h = '#timesheets?to=' + A.end + (A.by !== 'rota' ? '&by=' + A.by : '') + (A.show !== 'all' ? '&show=' + A.show : '');
+    if (location.hash !== h) history.replaceState(null, '', h);
+  }
+  function allWeeks() { var w = []; for (var i = A.weeks - 1; i >= 0; i--) w.push(Y.addDays(A.end, -7 * i)); return w; }
+  function loadAll() {
+    allHash();
+    var weeks = allWeeks(), seq = ++A.seq, body = view.querySelector('#tsa-body');
+    view.querySelector('#tsa-range').textContent = nice(weeks[0]) + ' to ' + nice(Y.addDays(weeks[weeks.length - 1], 6));
+    view.querySelector('[data-anav="1"]').disabled = A.end >= monday(Y.today());
+    A.data = null; body.innerHTML = '<div class="loading">Loading…</div>';
+    var done = function (r) { if (seq !== A.seq) return; A.data = r; paintAll(); };
+    Y.swr('ts_all', { week_end: A.end, weeks: A.weeks }, function (r) { done(r); }, function (e) {
+      if (seq !== A.seq) return;
+      if (/unknown action/i.test(e.message || '')) { allFallback(weeks, seq, done); return; }
+      if (!A.data) body.innerHTML = '<p class="err">' + esc(e.message) + '</p>';
+    });
+  }
+  // Older server: one ts_get a rota and week, four at a time, filling in as they come.
+  function allFallback(weeks, seq, done) {
+    var gs = groups(), jobs = [], cells = [], left;
+    gs.forEach(function (g) { weeks.forEach(function (w) { jobs.push([g, w]); }); });
+    left = jobs.length;
+    var r = { weeks: weeks, today: Y.today(), groups: gs.map(function (g) { return { id: g.id, name: g.name, kind: g.kind, store_id: g.store_id }; }), cells: cells, partial: true };
+    var next = 0, last = 0;
+    function one() {
+      if (seq !== A.seq || next >= jobs.length) return Promise.resolve();
+      var j = jobs[next++];
+      return Y.api('ts_get', { group_id: j[0].id, week_start: j[1] }).then(function (d) {
+        cells.push({ group_id: j[0].id, week_start: j[1], people: d.rows.map(function (x) {
+          return { employee_id: x.employee_id, rota_min: x.rota_min, worked_min: x.worked_min, late_days: x.late_days, status: x.status, manageable: x.manageable,
+            checks: x.days.reduce(function (a, z) { return a + z.flags.length; }, 0), off_days: x.days.filter(function (z) { return z.off; }).length };
+        }).filter(function (p) { return p.rota_min || p.worked_min || p.checks || p.off_days; }) });
+      }, function () { cells.push({ group_id: j[0].id, week_start: j[1], people: [], failed: true }); }).then(function () {
+        left--; r.partial = left > 0;
+        if (Date.now() - last > 400 || !left) { last = Date.now(); done(r); }
+        return one();
+      });
+    }
+    for (var i = 0; i < 4; i++) one();
+  }
+  // Where a rota's week is: none (nobody on it), going (not over), signed, check (things to check), ready.
+  function cellState(c, today) {
+    if (!c) return { k: 'wait' };
+    var ppl = c.people, mine = ppl.filter(function (p) { return p.manageable; });
+    var rota = 0, worked = 0, checks = 0, late = 0, signed = 0;
+    ppl.forEach(function (p) { rota += p.rota_min; worked += p.worked_min; checks += p.checks; late += p.late_days; if (p.status === 'signed_off') signed++; });
+    var x = { rota: rota, worked: worked, checks: checks, late: late, n: ppl.length };
+    if (c.failed) x.k = 'err';
+    else if (!ppl.length) x.k = 'none';
+    else if (Y.addDays(c.week_start, 6) >= today) x.k = 'going';
+    else if (mine.length && mine.every(function (p) { return p.status === 'signed_off'; })) x.k = 'signed';
+    else if (checks) x.k = 'check';
+    else x.k = 'ready';
+    return x;
+  }
+  function wants(k) {
+    return A.show === 'all' || (A.show === 'sign' && (k === 'check' || k === 'ready')) || (A.show === 'check' && k === 'check') || (A.show === 'signed' && k === 'signed');
+  }
+  function paintAll(keepFocus) {
+    var d = A.data, body = view.querySelector('#tsa-body'); if (!d) return;
+    var html = A.by === 'person' ? allByPerson(d) : allByRota(d);
+    if (d.partial) html = '<p class="muted small">Still loading some weeks…</p>' + html;
+    var f = keepFocus && document.activeElement && document.activeElement.id === 'tsa-find' ? document.activeElement.selectionStart : null;
+    body.innerHTML = html;
+    if (f != null) { var inp = body.querySelector('#tsa-find'); if (inp) { inp.focus(); inp.setSelectionRange(f, f); } }
+  }
+  function cellOf(d, gid, w) { for (var i = 0; i < d.cells.length; i++) if (d.cells[i].group_id === gid && d.cells[i].week_start === w) return d.cells[i]; return null; }
+  var LABEL = { signed: 'Signed off', check: 'to check', ready: 'Ready to sign', going: 'This week', none: '', wait: '…', err: 'Didn’t load' };
+  function allByRota(d) {
+    var t = d.today || Y.today(), weeks = d.weeks, tot = { rota: 0, worked: 0, sign: 0, check: 0 };
+    var colTot = weeks.map(function () { return 0; });
+    var rows = d.groups.map(function (g) {
+      var sts = weeks.map(function (w) { return cellState(cellOf(d, g.id, w), t); });
+      return { g: g, sts: sts };
+    }).filter(function (r) { return r.sts.some(function (x) { return x.k !== 'none' && x.k !== 'wait' ? wants(x.k) : A.show === 'all' && x.k === 'wait'; }); });
+    var body = rows.map(function (r) {
+      var sum = 0;
+      return '<tr><th class="nm" scope="row">' + Y.swatch(Y.groupColour(r.g)) + esc(r.g.name) + '</th>' + r.sts.map(function (x, i) {
+        var w = weeks[i];
+        if (x.k === 'wait' || x.k === 'none' || x.k === 'err') return '<td class="tsa s-' + x.k + '">' + esc(x.k === 'none' ? '–' : LABEL[x.k]) + '</td>';
+        sum += x.worked; colTot[i] += x.worked; tot.worked += x.worked; tot.rota += x.rota;
+        if (x.k === 'check' || x.k === 'ready') tot.sign++;
+        if (x.k === 'check') tot.check++;
+        var dim = wants(x.k) ? '' : ' dim';
+        return '<td class="tsa s-' + x.k + dim + '"><button type="button" data-open="' + esc(r.g.id) + '|' + w + '"><b>' + hrs(x.worked) + '<small> of ' + hrs(x.rota) + 'h</small></b>' +
+          '<span class="st">' + (x.k === 'check' ? x.checks + ' ' + LABEL.check : esc(LABEL[x.k])) + (x.late ? ' · ' + x.late + ' late' : '') + '</span></button></td>';
+      }).join('') + '<td class="r tot"><b>' + hrs(sum) + '</b></td></tr>';
+    }).join('');
+    var head = '<div class="tiles ts-tiles">' + tile(hrs(tot.worked), 'hours worked') + tile(tot.sign, tot.sign === 1 ? 'week to sign off' : 'weeks to sign off', tot.sign ? 'warn' : '') +
+      tile(tot.check, tot.check === 1 ? 'week with things to check' : 'weeks with things to check', tot.check ? 'warn' : '') + '</div>';
+    if (!rows.length) return head + '<div class="empty-note">' + (A.show === 'all' ? 'No rota had anyone on it in these weeks.' : 'Nothing like that in these weeks.') + '</div>';
+    return head + '<section class="card ts-table"><div class="scroll"><table class="grid ts tsa-grid"><thead><tr><th class="nm">Rota</th>' + weeks.map(function (w) {
+      return '<th>' + (w === monday(t) ? 'This week' : 'Week of') + '<small>' + esc(nice(w)) + '</small></th>';
+    }).join('') + '<th class="r">Hours</th></tr></thead><tbody>' + body + '</tbody><tfoot><tr><th class="nm">All rotas</th>' +
+      colTot.map(function (x) { return '<td class="r tot"><b>' + hrs(x) + '</b></td>'; }).join('') + '<td class="r tot"><b>' + hrs(tot.worked) + '</b></td></tr></tfoot></table></div>' +
+      '<p class="muted small legend-line"><span class="key tsa-k s-signed">✓</span> signed off <span class="key tsa-k s-check">!</span> things to check <span class="key tsa-k s-ready">•</span> ready to sign <span class="key tsa-k s-going">…</span> week not over yet · hours worked of hours on the rota</p></section>';
+  }
+  // One line a person: someone on two rotas in a week (cover) is counted once, under the rota they're based on.
+  function personWeeks(d) {
+    var t = d.today || Y.today(), by = {}, order = [];
+    var homeFirst = function (pid, gid) { var p = person(pid), g = d.groups.filter(function (x) { return x.id === gid; })[0]; return p && g && g.store_id && Y.storeName(g.store_id) === p.location; };
+    d.cells.forEach(function (c) {
+      var g = d.groups.filter(function (x) { return x.id === c.group_id; })[0];
+      c.people.forEach(function (p) {
+        var e = by[p.employee_id]; if (!e) { e = by[p.employee_id] = { id: p.employee_id, weeks: {}, groups: {} }; order.push(p.employee_id); }
+        var had = e.weeks[c.week_start];
+        if (!had || (!had.home && homeFirst(p.employee_id, c.group_id))) e.weeks[c.week_start] = Object.assign({ gid: c.group_id, home: homeFirst(p.employee_id, c.group_id), ended: Y.addDays(c.week_start, 6) < t }, p);
+        if (g) e.groups[g.id] = g;
+      });
+    });
+    return order.map(function (id) { return by[id]; });
+  }
+  function allByPerson(d) {
+    var weeks = d.weeks, list = personWeeks(d), q = A.find.trim().toLowerCase();
+    var places = d.groups.filter(function (g) { return list.some(function (p) { return p.groups[g.id]; }); });
+    if (A.place && !places.some(function (g) { return g.id === A.place; })) A.place = '';
+    var tools = '<div class="bar tsa-tools"><input id="tsa-find" type="search" placeholder="Find someone" value="' + esc(A.find) + '" aria-label="Find someone">' +
+      '<select id="tsa-place" aria-label="Rota"><option value="">Every rota</option>' + places.map(function (g) { return '<option value="' + esc(g.id) + '"' + (g.id === A.place ? ' selected' : '') + '>' + esc(g.name) + '</option>'; }).join('') + '</select></div>';
+    var stOf = function (x) { return x.status === 'signed_off' ? 'signed' : !x.ended ? 'going' : x.checks ? 'check' : 'ready'; };
+    var rows = list.filter(function (p) {
+      if (A.place && !p.groups[A.place]) return false;
+      if (q && pname(p.id).toLowerCase().indexOf(q) < 0) return false;
+      return A.show === 'all' || weeks.some(function (w) { return p.weeks[w] && wants(stOf(p.weeks[w])); });
+    }).sort(function (a, b) { return pname(a.id).localeCompare(pname(b.id), 'en-GB'); });
+    var colTot = weeks.map(function () { return 0; }), all = 0;
+    var body = rows.map(function (p) {
+      var sum = 0;
+      return '<tr><th class="nm" scope="row"><button class="link" type="button" data-person="' + esc(p.id) + '">' + esc(pname(p.id)) + '</button></th>' + weeks.map(function (w, i) {
+        var x = p.weeks[w]; if (!x) return '<td class="tsa s-none">–</td>';
+        var k = stOf(x); sum += x.worked_min; colTot[i] += x.worked_min; all += x.worked_min;
+        var bits = [];
+        if (k === 'signed') bits.push('✓'); if (x.checks) bits.push(x.checks + ' to check'); if (x.late_days) bits.push(x.late_days + ' late'); if (x.off_days) bits.push(x.off_days + ' off');
+        return '<td class="tsa s-' + k + (wants(k) ? '' : ' dim') + '"><button type="button" data-open="' + esc(x.gid) + '|' + w + '" title="' + esc((d.groups.filter(function (g) { return g.id === x.gid; })[0] || {}).name || '') + '"><b>' + hrs(x.worked_min) + '<small> of ' + hrs(x.rota_min) + '</small></b>' +
+          (bits.length ? '<span class="st">' + esc(bits.join(' · ')) + '</span>' : '') + '</button></td>';
+      }).join('') + '<td class="r tot"><b>' + hrs(sum) + '</b></td></tr>';
+    }).join('');
+    return tools + (rows.length ? '<section class="card ts-table"><div class="scroll"><table class="grid ts tsa-grid"><thead><tr><th class="nm">Name</th>' + weeks.map(function (w) {
+      return '<th>Week of<small>' + esc(nice(w)) + '</small></th>';
+    }).join('') + '<th class="r">Hours</th></tr></thead><tbody>' + body + '</tbody><tfoot><tr><th class="nm">' + rows.length + (rows.length === 1 ? ' person' : ' people') + '</th>' +
+      colTot.map(function (x) { return '<td class="r tot"><b>' + hrs(x) + '</b></td>'; }).join('') + '<td class="r tot"><b>' + hrs(all) + '</b></td></tr></tfoot></table></div>' +
+      '<p class="muted small legend-line">Hours worked of hours on the rota, each week. Someone on two rotas in a week shows once, under the rota they’re based at.</p></section>'
+      : '<div class="empty-note">Nobody matches.</div>');
+  }
+  function downloadAll() {
+    var d = A.data; if (!d) return;
+    Y.need('/vendor/xlsx.full.min.js').then(function () {
+      var X = window.XLSX, weeks = d.weeks, t = d.today || Y.today();
+      var head = ['Name', 'Based at'].concat(weeks.map(function (w) { return 'Week of ' + Y.niceDay(w); })).concat(['Worked hours', 'Rota hours', 'Late days', 'Weeks not signed']);
+      var rows = personWeeks(d).sort(function (a, b) { return pname(a.id).localeCompare(pname(b.id), 'en-GB'); }).map(function (p) {
+        var w = 0, r = 0, l = 0, open = 0;
+        var cells = weeks.map(function (x) { var c = p.weeks[x]; if (!c) return ''; w += c.worked_min; r += c.rota_min; l += c.late_days; if (c.status !== 'signed_off' && Y.addDays(x, 6) < t) open++; return hrs(c.worked_min); });
+        return [pname(p.id), (person(p.id) || {}).location || ''].concat(cells).concat([hrs(w), hrs(r), l || '', open || '']);
+      });
+      var ws = X.utils.aoa_to_sheet([['All timesheets, ' + Y.niceDay(weeks[0]) + ' to ' + Y.niceDay(Y.addDays(weeks[weeks.length - 1], 6))], [], head].concat(rows));
+      ws['!cols'] = head.map(function (h, i) { return { wch: i === 0 ? 24 : 14 }; });
+      var wb = X.utils.book_new(); X.utils.book_append_sheet(wb, ws, 'All timesheets');
+      X.writeFile(wb, 'All timesheets ' + weeks[0] + ' to ' + weeks[weeks.length - 1] + '.xlsx');
+    }).catch(function () { Y.toast('Couldn’t make the spreadsheet. Check your connection.'); });
   }
 
   /* ---------- Excel ---------- */
