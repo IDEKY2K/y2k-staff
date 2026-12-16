@@ -128,7 +128,7 @@ ok((await call("get", { id: P.gone }, SA1)).status === 404, "staff can't open a 
 ok((await call("me_get", { employee_id: P.sa2, year: 2026, from: today, to: today }, SA1)).status === 403, "staff can't open someone else's page");
 r = await call("me_get", { year: Number(today.slice(0, 4)), from: mon, to: L.addDays(mon, 27) }, SA1);
 ok(r.status === 200 && r.body.employee.id === P.sa1, "My page loads for yourself");
-for (const a of ["holidays_get", "calendar_get", "team_today", "payroll_get", "people_grid", "access_list", "ts_get"]) {
+for (const a of ["holidays_get", "calendar_get", "team_today", "payroll_get", "people_grid", "access_list", "ts_get", "ts_all"]) {
   ok((await call(a, { year: 2026, from: today, to: today, month, group_id: G1, week_start: mon }, SA1)).status === 403, `staff can't use ${a}`);
 }
 ok((await call("change_passcode", {}, SA1)).status === 403, "only the passcode changes the passcode");
@@ -251,6 +251,20 @@ const signedDani = tables.timesheet_weeks.find((w) => w.employee_id === P.sa1);
 ok(signedDani && signedDani.hours && today in signedDani.hours, "signed hours are kept per day");
 await call("ts_fix", { employee_id: P.sa1, date: today, kind: "in", time: "06:00", reason: "test reopen" }, M1);
 ok(tables.timesheet_weeks.find((w) => w.employee_id === P.sa1)!.status === "open", "changing a signed week opens it again");
+// All timesheets: the manager gets only their rota; HR gets every rota; the numbers match ts_get
+r = await call("ts_all", { week_end: mon, weeks: 3 }, M1);
+ok(r.status === 200 && r.body.weeks.length === 3 && r.body.weeks[2] === mon && r.body.groups.length === 1 && r.body.groups[0].id === G1, "All timesheets: a manager sees their own rota, three weeks");
+{
+  const one = (await call("ts_get", { group_id: G1, week_start: mon }, M1)).body;
+  const cell = r.body.cells.find((c: any) => c.group_id === G1 && c.week_start === mon);
+  const sum = (a: any[], k: string) => a.reduce((n, x) => n + x[k], 0);
+  ok(cell && sum(cell.people, "worked_min") === sum(one.rows, "worked_min") && sum(cell.people, "rota_min") === sum(one.rows, "rota_min"), "All timesheets: same hours as the week's timesheet");
+  ok(cell.people.some((x: any) => x.employee_id === P.sa1 && x.status === "open"), "All timesheets: a reopened week shows as open");
+  ok(cell.people.every((x: any) => x.dw.length === 7 && x.dw.reduce((a: number, b: number) => a + b, 0) === x.worked_min && x.dr.reduce((a: number, b: number) => a + b, 0) === x.rota_min), "All timesheets: day by day hours add up (for month views)");
+}
+ok((await call("ts_all", { week_end: L.addDays(mon, 1) }, M1)).status === 400, "All timesheets: weeks start on a Monday");
+r = await call("ts_all", { week_end: mon, weeks: 50 }, HRT);
+ok(r.status === 200 && r.body.weeks.length === 8 && r.body.groups.some((g: any) => g.id === G2), "All timesheets: HR sees every rota, at most 8 weeks");
 ok((await call("payroll_get", { month }, M1)).status === 403, "managers can't open payroll");
 r = await call("payroll_get", { month }, HRT);
 ok(r.status === 200 && r.body.rows.some((x: any) => x.employee_id === P.sa1) && r.body.ready.length === 4, "HR opens payroll; four rotas to sign");

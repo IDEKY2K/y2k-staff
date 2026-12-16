@@ -2148,6 +2148,37 @@ async function tsGet(c: Ctx, body: any) {
   };
 }
 
+// All timesheets: every rota you run, a run of weeks (up to 8, ending with week_end), each as a short summary
+// (hours, late days, things to check, who's signed) with one line a person. Same numbers as ts_get, one call.
+async function tsAll(c: Ctx, body: any) {
+  const last = weekStartOf(body.week_end);
+  const n = Math.max(1, Math.min(8, Math.floor(Number(body.weeks) || 6)));
+  const weeks: string[] = [];
+  for (let i = n - 1; i >= 0; i--) weeks.push(L.addDays(last, -7 * i));
+  const o = await org(c), sc = await scope(c);
+  const groups = o.groups.filter((g: any) => g.active !== false && (c.rank >= RANK.hr || sc.manage.has(g.id)));
+  const jobs: [any, string][] = [];
+  for (const g of groups) for (const w of weeks) jobs.push([g, w]);
+  const cells: any[] = new Array(jobs.length);
+  let next = 0;
+  const work = async () => {
+    while (next < jobs.length) {
+      const i = next++, [g, w] = jobs[i];
+      const rows = await weekRows(c, g, w);
+      const people = rows.map((r) => ({
+        employee_id: r.employee_id, rota_min: r.rota_min, worked_min: r.worked_min, late_days: r.late_days, status: r.status,
+        manageable: r.manageable, checks: r.days.reduce((a, d) => a + d.flags.length, 0),
+        off_days: r.days.filter((d) => d.off).length,
+        // each day Monday to Sunday, so a month view can count only its own days
+        dw: r.days.map((d) => d.worked_min), dr: r.days.map((d) => d.rota_min),
+      })).filter((p) => p.rota_min || p.worked_min || p.checks || p.off_days);
+      cells[i] = { group_id: g.id, week_start: w, people };
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(6, jobs.length) }, work));
+  return { weeks, today: todayIso(), groups: groups.map((g: any) => ({ id: g.id, name: g.name, kind: g.kind, store_id: g.store_id })), cells };
+}
+
 // Fix someone's hours: add a missing clock-in or out (a time on that day), or cross one out. Always with a reason.
 async function tsFix(c: Ctx, body: any) {
   const employee_id = String(body.employee_id || "");
@@ -2526,6 +2557,7 @@ const ACTIONS: Record<string, [number | "passcode", H]> = {
   team_today: [M, (c) => teamToday(c)],
   clock_check: [M, clockCheck],
   ts_get: [M, tsGet],
+  ts_all: [M, tsAll],
   ts_fix: [M, tsFix],
   ts_sign: [M, tsSign],
   ts_reopen: [M, tsReopen],
@@ -2553,7 +2585,7 @@ const ACTIONS: Record<string, [number | "passcode", H]> = {
 };
 // While the passcode is looking as someone else, only reading (and a preview request) is allowed.
 const VIEW_OK = new Set(["bootstrap", "get", "me_get", "rota_get", "person_rota", "calendar_get", "rota_board", "holidays_get",
-  "team_today", "ts_get", "clock_status", "notes_list", "payroll_get", "people_grid", "groups_all", "holiday_request", "lock"]);
+  "team_today", "ts_get", "ts_all", "clock_status", "notes_list", "payroll_get", "people_grid", "groups_all", "holiday_request", "lock"]);
 
 Deno.serve(async (req) => {
   const headers = { ...cors(req), "Content-Type": "application/json" };
