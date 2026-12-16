@@ -456,6 +456,18 @@ await bf.locator('tfoot td[data-whofree="' + dt0 + '"]').click(); await p9.waitF
 ok(/Nobody on/.test(await p9.locator('dialog[open] .fill-state').innerText()) && await count(p9, 'dialog[open] [data-add]') > 0, 'clicking it opens Who’s free for that day');
 await p9.locator('dialog[open] [data-add]').first().click(); await p9.waitForTimeout(400); await p9.locator('dialog[open] button[value="close"]').click(); await p9.waitForTimeout(300);
 ok(await bf.locator('.weekblock').first().locator('td.cell[data-person][data-o="0"][draggable="true"]').count() === 1, 'Add puts them on, and the Builder shows it');
+// a shift typed by hand counts too: the day stops asking for cover, and two people on 11 to 7 (7.5h paid each) fill two 8h needs
+const rows0 = await bf.locator('.fillrow').count(), open0 = await bf.locator('.result-head .meta').innerText();
+ok(await bf.locator('.weekblock').first().locator('tfoot td.short[data-whofree="' + dt0 + '"]').count() === 1, 'one on of the two needed: the day is still red');
+await bf.locator('.weekblock').first().locator('td.cell[data-person][data-o="0"]:not([draggable])').filter({ hasText: 'OFF' }).first().click();
+await bf.locator('.typein input').fill('11-7'); await bf.locator('.typein input').press('Enter'); await p9.waitForTimeout(400);
+const cell0 = bf.locator('.weekblock').first().locator('tfoot td[data-whofree="' + dt0 + '"]');
+ok(/full/.test(await cell0.getAttribute('class')) && !/short/.test(await cell0.getAttribute('class')) && /15\.5\/16/.test(await cell0.innerText()), 'a second person typed in (11 to 7) covers the day: ' + (await cell0.innerText()).trim() + ', ticked, not red');
+ok(await bf.locator('.fillrow').count() === rows0 - 1 && await bf.locator('.result-head .meta').innerText() !== open0 && await count(p9, '#bh-strip .nc[data-fill="' + dt0 + '"]') === 0, 'and the day drops off How to fix, the open-shift count and the red strip');
+// moving a shift off a covered day opens it again
+const mv = bf.locator('.weekblock').first().locator('td.cell[data-person][data-o="0"][draggable="true"]').first(), mvp = await mv.getAttribute('data-person');
+const tgt = bf.locator('.weekblock').first().locator('td.cell[data-person="' + mvp + '"]:not([draggable])').filter({ hasText: 'OFF' }).first();
+if (await tgt.count()) { await mv.dragTo(tgt); await p9.waitForTimeout(400); ok(/short/.test(await cell0.getAttribute('class')) && await bf.locator('.fillrow').count() >= rows0 - 1, 'dragging a shift off that day makes it red again'); await p9.click('#rota-tools [data-act="undo"]'); await p9.waitForTimeout(400); ok(/full/.test(await cell0.getAttribute('class')), 'and Undo covers it again'); }
 ok(await bf.locator('.fillrow .freebtn').count() > 0 || !(await bf.locator('.fillrow').count()), 'How to fix has a Who’s free button on each shift it couldn’t fill');
 // someone from another shop: click a day in their row
 await bf.locator('tr.othrow').first().locator('td.oth').nth(2).click(); await p9.waitForSelector('dialog[open] select[name="who"]');
@@ -491,6 +503,19 @@ await p9.click('#rota-tools details.more summary'); await p9.click('#rota-tools 
 await p9.click('#rota-tools [data-act="done"]'); await p9.waitForSelector('#rota-tools [data-act="edit"]');
 ok(await count(p9, 'iframe.builder') === 0 && await count(p9, 'table.ov') >= 1, 'Done goes back to the rota as everyone sees it');
 ok(p9.errs.length === 0, 'no page errors: ' + p9.errs.join('; '));
+// every shop is shut on Christmas Day and New Year's Day: nobody is needed, and Build leaves them empty
+const p10 = await page(c20);
+await p10.goto('http://localhost:8123/index.html#rota?group=' + NH + '&month=2026-12'); await p10.waitForSelector('#rota-tools [data-act="edit"]:not([disabled])');
+await p10.click('[data-act="edit"]'); await p10.waitForSelector('iframe.builder');
+const xf = p10.frameLocator('iframe.builder'); await xf.locator('.result-head').waitFor();
+ok(await xf.locator('tfoot td.closed[data-whofree="2026-12-25"]').count() === 1 && await xf.locator('tfoot td.closed[data-whofree="2027-01-01"]').count() === 1 && await xf.locator('tfoot td.closed').count() === 2, '25 Dec and 1 Jan show Closed in the cover row, and only those');
+await xf.locator('#generate').click(); await p10.waitForFunction(() => /Unsaved/.test(document.querySelector('#rota-tools').textContent));
+const xmas = await xf.locator('td.cell[data-person][data-o="18"][draggable="true"]').count(), nyd = await xf.locator('td.cell[data-person][data-o="25"][draggable="true"]').count();
+ok(xmas === 0 && nyd === 0 && await xf.locator('td.cell[data-person][data-o="17"][draggable="true"]').count() > 0, 'Build puts nobody on either day (and does fill the day before)');
+ok(!/25 Dec|1 Jan/.test(await p10.locator('#bh-strip').innerText()) && !/25 Dec|01 Jan/.test(await xf.locator('.fills').innerText().catch(() => '')), 'neither day is asked to be covered');
+await xf.locator('tfoot td[data-whofree="2026-12-25"]').click(); await p10.waitForSelector('dialog[open] .fill-body');
+ok(/closed on Christmas Day/.test(await p10.locator('dialog[open] .fill-state').innerText()) && await p10.locator('dialog[open] [data-x="closed"]').isHidden(), 'Who’s free says every shop is closed on Christmas Day');
+ok(p10.errs.length === 0, 'no page errors: ' + p10.errs.join('; '));
 })();
 
 console.log(pass + ' passed, ' + fail + ' failed'); await b.close(); if (fail) process.exit(1);

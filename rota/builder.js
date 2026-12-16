@@ -620,6 +620,7 @@ function renderResults(M,ST,forced,W){
   // H = this page is the editing screen inside the staff app's Rota tab (bridge.js): the extras below only show there
   const H=window.Y2KB&&Y2KB.hosted?Y2KB:null, others=H?H.others():[], otherNames=new Set(others.map(x=>x.name));
   const att=v=>xesc(v).replace(/"/g,"&quot;");
+  const shutO=new Set(rotaClosed.map(d=>Math.round((parseISO(d)-s.start)/86400000)));   // days the shop is closed
   h+=`<div class="result-head"><h2>${s.store} — ${s.season==="holiday"?"Holiday period":"Normal"} rota</h2><span class="meta">${fmt(s.start)} – ${fmt(addDays(s.start,s.N-1))} · ${ST.unfilled.length} open shift${ST.unfilled.length===1?"":"s"}</span></div>`;
   // legend
   h+=`<div class="legend">${LENGTHS.map(L=>`<span><i class="sw" style="background:${lenColor(L)};border-color:${lenColor(L)}"></i> ${L}h</span>`).join("")}<span><i class="sw cov"></i> cover</span><span><i class="sw hol"></i> H holiday</span><span><i class="sw una"></i> unavailable</span><span><i class="sw we"></i> weekend</span><span>OFF = rest day</span></div>`;
@@ -645,8 +646,8 @@ function renderResults(M,ST,forced,W){
         else if(M.holiday[p.name].has(o)&&holidayPaid(p.name,o,M))inner=`<span class="hol">H</span>`;
         else if(awayText(M,p.name,o))inner=`<span class="una">${awayText(M,p.name,o)}</span>`;
         else if(M.unavail[p.name].has(o))inner=`<span class="una">—</span>`;
-        else inner=`<span class="rest">OFF</span>`;
-        h+=`<td class="cell ${we?"we":""}" data-person="${p.name}" data-o="${o}" ${sl?'draggable="true"':''}>${inner}</td>`;
+        else inner=shutO.has(o)?`<span class="rest shut">Closed</span>`:`<span class="rest">OFF</span>`;
+        h+=`<td class="cell ${we?"we":""}${shutO.has(o)?" shutday":""}" data-person="${p.name}" data-o="${o}" ${sl?'draggable="true"':''}>${inner}</td>`;
       }
       h+=`<td class="wk">${(ST.wkHours[p.name][w]||0)}</td></tr>`;
     });
@@ -687,15 +688,18 @@ function renderResults(M,ST,forced,W){
       const o=w*7+di,we=di>=5,dayFull=DAYFULL[di];
       const pinsH=(M.pins[o]||[]).reduce((a,p)=>a+p.hours,0);
       const dtI=iso(addDays(s.start,o)), wf=H?` data-whofree="${dtI}"`:"";
-      if(rotaClosed.includes(dtI)){h+=`<td class="closed"${wf} title="Marked closed: nobody is needed">Closed</td>`;continue;}
+      if(rotaClosed.includes(dtI)){h+=`<td class="closed"${wf} title="The shop is closed: nobody is needed">Closed</td>`;continue;}
       if(M.standDown.has(o)){
         h+=`<td class="cov"${wf} title="covered — team stood down">${pinsH}h cover</td>`;continue;
       }
       const req=LENGTHS.reduce((a,L)=>a+L*((cover[s.season][dayFull]||{})[L]||0),0);
       let sched=0;staff.forEach(p=>{const sl=ST.assign[p.name].get(o);if(sl)sched+=sl.len;});
       const ext=(M.pins[o]||[]).filter(p=>!p.internal).reduce((a,p)=>a+p.hours,0);
-      const total=sched+ext, short=total<req;
-      h+=`<td class="${short?"short":(we?"we":"")}"${wf} title="required ${req}h${ext?", incl. "+ext+"h cover":""}${H?" · click to see who's free":""}">${total}/${req}</td>`;
+      // red when a needed shift has nobody on it (two people on 11 to 7 with a break cover two 8h needs: 15 of 16
+      // hours is not a gap), or when the hours are short by a whole shift
+      const total=sched+ext, minL=Math.min(...LENGTHS), short=window.Y2KB?(ST.unfilled.some(u=>u.o===o)||total<=req-minL):total<req;
+      const full=H&&!short&&req>0;
+      h+=`<td class="${short?"short":(we?"we":"")}${full?" full":""}"${wf} title="${full?"covered · ":""}required ${req}h${ext?", incl. "+ext+"h cover":""}${H?" · click to see who's free":""}">${total}/${req}${full?` <span class="tick">✓</span>`:""}</td>`;
     }
     h+=`<td></td></tr></tfoot></table></div></div>`;
   }
@@ -756,6 +760,7 @@ function placementError(person,o,M){
 }
 function refreshResults(){
   const {M,ST,forced}=lastRota;
+  if(window.Y2KB&&Y2KB.openSlots)Y2KB.openSlots(M,ST);   // after a change by hand, what's still open is worked out afresh
   const W=buildWarnings(M,ST,forced); lastRota.W=W;
   const y=window.scrollY; renderResults(M,ST,forced,W); window.scrollTo(0,y);
 }
