@@ -110,6 +110,7 @@
   function loadShifts(list) {
     readTiming();
     var M = buildModel(), forced = planWeekendOff(M), ST = newState(), skipped = 0;
+    seedAway(M, ST);
     var byId = {}; staff.forEach(function (p) { if (p.id) byId[p.id] = p; });
     (list || []).forEach(function (sh) {
       var p = byId[sh.employee_id]; if (!p) { skipped++; return; }
@@ -185,23 +186,45 @@
     inp.addEventListener('blur', function () { setTimeout(close, 150); });
   }
 
+  // The builder's warnings as plain rows for the rota page: who (or which day), what, and how much
+  function checksOut(W) {
+    return (W || []).map(function (w) {
+      var parts = String(w[2]).split(' — '), p = staff.filter(function (x) { return x.name === parts[0]; })[0];
+      return { level: w[0], title: w[1], who: p ? p.name : '', id: p ? p.id : null, when: p ? (parts[1] || '').replace(/^Wk of 0?/, 'week of ') : w[2], text: String(w[3]).replace(/(\d+) day\(s\)/g, function (m, n) { return n + (n === '1' ? ' day' : ' days'); }) };
+    });
+  }
+
+  function setExtra(extra) {
+    var nameOf = {}; staff.forEach(function (p) { nameOf[p.id] = p.name; });
+    rotaCover = ((extra && extra.cover) || []).map(function (c) { return { who: c.who, date: c.date, hours: c.hours, wholeDay: false, tm: c.tm }; });
+    rotaAway = ((extra && extra.away) || []).map(function (a) { return { who: nameOf[a.employee_id], date: a.date, hours: a.hours, label: a.label, tm: a.tm }; }).filter(function (a) { return a.who; });
+  }
+
   window.Y2KB = {
     rendered: function () { if (!loading) setDirty(true); if (host) host.resize(); },
     typeShift: typeShift,
     save: save,
     afterImport: function () { staff = mergeStaff(staff); requests = remapRequests(requests); },
-    // from an upload on the app page: dates, shifts with times, and H (holiday) days
-    importShifts: function (d) {
-      $('startDate').value = d.start; $('weeks').value = d.weeks;
-      (d.holidays || []).forEach(function (h) {
-        var p = staff.filter(function (x) { return x.id === h.employee_id; })[0];
-        if (p && !requests.some(function (r) { return r.who === p.name && r.type === 'Holiday' && r.date === h.date; }))
-          requests.push({ who: p.name, type: 'Holiday', date: h.date, end: '' });
-      });
-      renderReq();
-      var skipped = loadShifts(d.shifts);
-      setDirty(true); saveState();
-      toast(d.shifts.length - skipped + ' shifts loaded. Check them, then press Save');
+    /* For the rota page, which keeps the rota itself and uses this page as the engine behind it. */
+    // Build the rota from the setup (again = another way to fill it): the shifts with their times, and the checks
+    // extra = what the rota page knows and the setup doesn't: cover (people from other shops already on this rota,
+    // who count toward the day) and away (this team's days at another shop, which Build leaves free)
+    build: function (again, extra) {
+      if (!staff.length) return { error: 'Nobody is based at this shop yet, so there is no one to build for. People from other shops are put on by hand.' };
+      setExtra(extra); readTiming();
+      var M = buildModel(), forced = planWeekendOff(M), ST = again ? solveBest(M, forced, Date.now() >>> 0) : solve(M, forced), W = buildWarnings(M, ST, forced);
+      lastRota = { M: M, ST: ST, forced: forced, W: W };
+      undoStack = []; updateUndoBtn();
+      renderResults(M, ST, forced, W);
+      return { shifts: collect().shifts, checks: checksOut(W), open: ST.unfilled.length };
+    },
+    // The checks for shifts as they stand now (typed or moved by hand on the rota page)
+    check: function (shifts, extra) { setExtra(extra); loadShifts(shifts); return checksOut(lastRota.W); },
+    exportAs: function (kind, shifts, extra) {
+      setExtra(extra); loadShifts(shifts);
+      if (kind === 'xlsx') $('xlsxBtn').onclick();
+      else if (kind === 'csv') $('csvBtn').onclick();
+      else { document.body.classList.add('printing'); window.print(); setTimeout(function () { document.body.classList.remove('printing'); }, 500); }
     }
   };
 
@@ -218,6 +241,11 @@
     $('startDate').value = ctx.period.start_date;
     $('weeks').value = weeksOf(ctx.period);
     if (ctx.readonly) document.body.classList.add('readonly');
+    if (ctx.panel) {
+      document.body.classList.add('panel');
+      // the rota page sets the shop and the dates
+      ['store', 'startDate', 'weeks'].forEach(function (id) { var el = $(id).closest('.param'); if (el) el.classList.add('fixed'); });
+    }
     renderAll();
     $('addStaff').style.display = 'none';
     loadShifts(ctx.shifts);
@@ -227,7 +255,7 @@
         : 'Nothing saved for these weeks yet. Open “Set up and build”, check the team and what each day needs, then press Build rota. Or use Upload above.';
       $('results').prepend(n);
     }
-    $('setup').open = !ctx.readonly && !ctx.shifts.length && !(ctx.setup && ctx.setup.settings);
+    $('setup').open = !!ctx.panel || (!ctx.readonly && !ctx.shifts.length && !(ctx.setup && ctx.setup.settings));
     $('saveRota').onclick = save;
     $('results').addEventListener('click', function (e) {
       var a = e.target.closest && e.target.closest('a.plink');

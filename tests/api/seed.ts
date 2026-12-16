@@ -203,7 +203,7 @@ export async function seed() {
     tables.holiday_allowances.push({ employee_id: e.id, year, days: e.working_pattern === "Part-time" ? 17 : 28, hours: null, basis: "policy", updated_at: nowIso, updated_by: "Policy" });
   }
   tables.staff_work_settings.push({ employee_id: P.Dani, days_per_week: 3, usual_days: null, updated_at: nowIso, updated_by: "Seed" });
-  tables.staff_settings.push({ key: "holiday_policy", value: { office_bank_holidays: true, ft_days: 28, deadline_day: 10, blackout_from: "12-20", blackout_to: "01-07", max_off_store: 1, max_off_retail: 1, decide_within_days: 7 } });
+  tables.staff_settings.push({ key: "holiday_policy", value: { office_bank_holidays: true, ft_days: 28, deadline_day: 10, blackout_from: "12-20", blackout_to: "01-07", max_off_store: 1, max_off_retail: 0, decide_within_days: 7 } });
   for (const [d, name] of [[`${year}-12-25`, "Christmas Day"], [`${year}-12-28`, "Boxing Day (substitute day)"], [`${year + 1}-01-01`, "New Year’s Day"], [`${year + 1}-04-03`, "Good Friday"]]) tables.staff_bank_holidays.push({ date: d, name, region: "england-and-wales" });
 
   /* ---------- signed timesheets: every week up to the week before last (Brighton is a week further behind) ---------- */

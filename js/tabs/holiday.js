@@ -27,7 +27,7 @@
     if (!s.data[y]) body.innerHTML = '<div class="loading">Loading…</div>';
     Y.api('holidays_get', { year: y }).then(function (r) {
       s.data[y] = r;
-      if (y === +Y.today().slice(0, 4) || force) Y.setPending((r.pending || []).length);
+      if (y === +Y.today().slice(0, 4) || force) Y.setPending(Y.mineOnly(r.pending).length);
       if (year() === y) paint();
     }).catch(function (e) { body.innerHTML = '<p class="err">' + esc(e.message) + '</p>'; });
   }
@@ -162,9 +162,13 @@
       .sort(function (a, b) { return (a.requested_at || '') < (b.requested_at || '') ? -1 : 1; });
     var recent = (d.recent || []).filter(function (r) { return !s.filter || shown[r.employee_id]; });
     var html = '<div class="req-layout"><div>';
-    html += waiting.length ? '<section class="card reqs"><h2>Waiting for a decision <span class="chip warn">' + waiting.length + '</span><span class="grow"></span><span class="muted small">Oldest first: first come, first served</span></h2>' +
-      waiting.map(function (r) { return Y.requestHtml(r, secs); }).join('') + '</section>'
-      : '<div class="empty-note">Nothing waiting. New requests from My page show up here and above each rota.</div>';
+    // yours to decide (your direct reports), then the ones further down your line that their own manager decides
+    var own = Y.mineOnly(waiting), step = waiting.filter(function (r) { return r.mine === false; });
+    html += own.length ? '<section class="card reqs"><h2>Waiting for you <span class="chip warn">' + own.length + '</span><span class="grow"></span><span class="muted small">Oldest first: first come, first served</span></h2>' +
+      own.map(function (r) { return Y.requestHtml(r, secs); }).join('') + '</section>'
+      : '<div class="empty-note">Nothing waiting for you. Requests from the people who report to you show up here and above each rota.</div>';
+    if (step.length) html += '<details class="card reqs step"><summary><h2>With their own manager <span class="chip">' + step.length + '</span><span class="muted small">people further down your line: you can step in</span></h2></summary>' +
+      step.map(function (r) { return Y.requestHtml(r, secs); }).join('') + '</details>';
     if (recent.length) {
       html += '<section class="card decided"><h2>Decided in the last 45 days</h2><ul class="dec-list">' + recent.map(function (r) {
         var p = Y.state().byId[r.employee_id];

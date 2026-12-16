@@ -135,6 +135,26 @@ export type Day = {
 };
 // A person's day: hours on the rota, hours worked (clocked time minus the rota's break), lateness against
 // the earliest shift (beyond the grace minutes), and anything a manager should check.
+// Cover wins. Someone with a shift at their own shop and, at the same time that day, a shift at another shop is
+// covering there: the shift at their own shop doesn't stand (they can't be in both), so their week, clock-in,
+// timesheet and hours follow the cover with nothing re-entered. Shifts that don't overlap both stand.
+// Returns the ids of the shifts that don't stand.
+export function coveredOver(
+  shifts: { id: string; employee_id: string; group_id: string | null; shift_date: string; start_time: string; end_time: string }[],
+  homeGroup: (employee_id: string) => string | null | undefined,
+): Set<string> {
+  const by = new Map<string, typeof shifts>(), gone = new Set<string>();
+  for (const x of shifts) { const k = x.employee_id + "|" + x.shift_date; by.set(k, [...(by.get(k) || []), x]); }
+  const t = (v: string) => String(v).slice(0, 5);
+  for (const list of by.values()) {
+    if (list.length < 2) continue;
+    const home = homeGroup(list[0].employee_id); if (!home) continue;
+    const away = list.filter((x) => x.group_id && x.group_id !== home);
+    for (const h of list) if (h.group_id === home && away.some((c) => t(c.start_time) < t(h.end_time) && t(h.start_time) < t(c.end_time))) gone.add(h.id);
+  }
+  return gone;
+}
+
 export function dayOf(date: string, shifts: Shift[], pairs: Pair[], off: string | null, nowIso: string, grace = 5, maxOpenH = MAX_OPEN_H): Day {
   const sh = shifts.slice().sort((a, b) => a.start_time.localeCompare(b.start_time));
   const rota_min = sh.reduce((t, s) => t + shiftMinutes(s), 0);

@@ -158,6 +158,33 @@ ok(r.body.employees.find((e: any) => e.id === P.sa2).start_date !== undefined ||
 ok(r.body.employees.find((e: any) => e.id === P.sa3).working_pattern === undefined, "another shop's staff: public only");
 r = await call("holidays_get", { year: Number(start.slice(0, 4)) }, M1);
 ok(r.status === 200 && r.body.pending.length === 1 && r.body.pending[0].employee_id === P.sa1, "manager sees their team's request");
+// who sees a request: only the managers above the person; the direct manager is the one asked
+ok(r.body.pending[0].mine === true, "it is theirs to decide");
+r = await call("holidays_get", { year: Number(start.slice(0, 4)) }, STM);
+ok(r.status === 200 && r.body.pending.length === 0 && !r.body.holidays.some((h: any) => h.id === req1), "a manager outside their line doesn't see the request");
+ok((await call("holiday_decide", { id: req1, approve: true }, STM)).status === 403, "and can't decide it");
+r = await call("holidays_get", { year: Number(start.slice(0, 4)) }, HRT);
+ok(r.body.pending.length === 1 && r.body.pending[0].mine === false, "HR can step in, but it isn't waiting on them");
+ok((await call("bootstrap", {}, HRT)).body.pending_count === 0, "so it doesn't count as waiting for HR");
+{
+  // someone else's line: running the rota they're on isn't enough
+  const row = tables.employees.find((e) => e.id === P.sa1)!;
+  row.line_manager_ids = [P.m2];
+  ok((await call("holidays_get", { year: Number(start.slice(0, 4)) }, M1)).body.pending.length === 0, "the rota's manager doesn't see a request from someone they don't manage");
+  ok((await call("holiday_decide", { id: req1, approve: true }, M1)).status === 403, "and can't decide it");
+  ok((await call("bootstrap", {}, M1)).body.pending_count === 0, "nothing waiting for them");
+  row.line_manager_ids = [P.m1];
+}
+{
+  // a manager further up: can step in, isn't asked
+  const boss = tables.employees.find((e) => e.id === P.m1)!, was = boss.line_manager_ids;
+  boss.line_manager_ids = [P.stockm];
+  r = await call("holidays_get", { year: Number(start.slice(0, 4)) }, STM);
+  ok(r.body.pending.length === 1 && r.body.pending[0].mine === false, "a manager further up can open it to step in");
+  ok((await call("bootstrap", {}, STM)).body.pending_count === 0, "without it counting as waiting for them");
+  ok(!tables.staff_notifications.some((n) => n.employee_id === P.stockm && n.kind === "request"), "and they weren't notified");
+  boss.line_manager_ids = was;
+}
 ok(!r.body.sickness.some((s: any) => s.employee_id === P.sa3), "manager doesn't see another shop's sickness");
 r = await call("get", { id: P.sa2 }, M1);
 ok(r.body.access === "team" && r.body.employee.personal_mobile === "07700 900456", "manager sees their team's phone numbers");
@@ -467,6 +494,56 @@ globalThis.fetch = realFetch;
   r = await call("rota_get", { group_id: G4, month: nm }, ADMIN);
   ok(!r.body.shifts.length && r.body.work.find((w: any) => w.employee_id === P.hr).hours && !Object.keys(r.body.work.find((w: any) => w.employee_id === P.hr).hours).length, "no set hours: nothing planned");
   ok((await call("hours_save", { employee_id: P.admin, hours: null }, ADMIN)).status === 200 && tables.staff_work_settings.find((w) => w.employee_id === P.admin)!.hours === null, "hours can go back to not set");
+}
+
+/* ---------- 8c. cover at another shop ---------- */
+{
+  const w = L.addDays(mon, 70), x = L.addDays(w, 2), sh = (e: string, a: string, b: string) => ({ employee_id: P[e], shift_date: x, start_time: a, end_time: b, break_minutes: 30 });
+  // Shop One's own rota that week: Kit 10 to 6, Dani a morning
+  r = await call("rota_save", { group_id: G1, start_date: w, end_date: L.addDays(w, 6), shifts: [sh("sa2", "10:00", "18:00"), sh("sa1", "09:00", "13:00")] }, ADMIN);
+  ok(r.status === 200, "Shop One's rota saved");
+  const p1 = r.body.period.id;
+  await call("rota_publish", { period_id: p1, publish: true }, ADMIN);
+  // Shop Two puts Kit down as cover at the same time, and Dani for the afternoon
+  r = await call("rota_save", { group_id: G2, start_date: w, end_date: L.addDays(w, 6), shifts: [sh("sa2", "11:00", "19:30"), sh("sa1", "14:00", "18:00")] }, ADMIN);
+  ok(r.status === 200 && r.body.saved === 2, "a shop can put another shop's people on its rota");
+  const p2 = r.body.period.id;
+  const kit = async () => (await call("person_rota", { employee_id: P.sa2, from: x, to: x }, ADMIN)).body.shifts;
+  // whoever builds Shop Two's rota sees where the people from other shops already are
+  const two = async () => {
+    let q = await call("rota_get", { group_id: G2, month: w.slice(0, 7) }, ADMIN);
+    if (q.body.period.start_date !== w) q = await call("rota_get", { group_id: G2, month: L.addDays(w, 14).slice(0, 7) }, ADMIN);
+    return q.body;
+  };
+  let g2 = await two();
+  ok(g2.period.start_date === w && g2.around.some((q: any) => q.employee_id === P.sa2 && q.group_id === G1 && q.draft === false && String(q.start_time).slice(0, 5) === "10:00"),
+    "building a rota: someone from another shop shows where they are already down");
+  ok(g2.around.every((q: any) => q.group_id !== G2 && q.note === null) && g2.other_periods.some((q: any) => q.group_id === G1 && q.status === "published"), "with which other shops' rotas are out, and no notes");
+  await call("rota_publish", { period_id: p1, publish: false }, ADMIN);
+  g2 = await two();
+  ok(g2.around.some((q: any) => q.employee_id === P.sa2 && q.draft === true) && g2.other_periods.some((q: any) => q.group_id === G1 && q.status !== "published") && !g2.elsewhere.some((q: any) => q.employee_id === P.sa2),
+    "a draft at their own shop shows too, marked as a draft (and still isn't cover)");
+  await call("rota_publish", { period_id: p1, publish: true }, ADMIN);
+  {
+    const on = new Set<string>([...g2.shifts.map((q: any) => q.employee_id), ...tables.employees.filter((e: any) => e.location === "Shop Two" || (e.additional_locations || []).includes("Shop Two")).map((e: any) => e.id)]);
+    const all = tables.sickness_records.length + tables.holiday_bookings.length;
+    ok([...g2.holidays, ...g2.sickness].every((q: any) => on.has(q.employee_id)), `a rota carries time off only for the people on it (${g2.holidays.length + g2.sickness.length} of ${all} records)`);
+  }
+  ok((await kit()).length === 2, "a draft cover changes nothing yet");
+  await call("rota_publish", { period_id: p2, publish: true }, ADMIN);
+  let ks = await kit();
+  ok(ks.length === 1 && ks[0].group_id === G2 && String(ks[0].end_time).slice(0, 5) === "19:30", "once it's out, the cover takes the place of the shift at their own shop");
+  ks = (await call("person_rota", { employee_id: P.sa1, from: x, to: x }, ADMIN)).body.shifts;
+  ok(ks.length === 2, "a morning here and an afternoon there both stand");
+  r = await call("ts_get", { group_id: G1, week_start: w }, ADMIN);
+  const kd = r.body.rows.find((q: any) => q.employee_id === P.sa2).days.find((d: any) => d.date === x);
+  ok(kd.rota_min === 8 * 60, "the timesheet counts the cover's hours once (8h after the break)");
+  r = await call("ts_get", { group_id: G2, week_start: w }, ADMIN);
+  ok(r.body.rows.some((q: any) => q.employee_id === P.sa2), "and they are on the covered shop's timesheet that week");
+  r = await call("rota_get", { group_id: G1, month: w.slice(0, 7) }, ADMIN);
+  ok(Array.isArray(r.body.elsewhere), "the rota says where its people are working elsewhere");
+  await call("rota_save", { group_id: G2, start_date: w, end_date: L.addDays(w, 6), shifts: [] }, ADMIN);
+  ok((await kit()).length === 1 && (await kit())[0].group_id === G1, "cover removed: back on their own shop's rota");
 }
 
 /* ---------- 9. signing out, and limits ---------- */
