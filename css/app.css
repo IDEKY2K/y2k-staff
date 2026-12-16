@@ -1451,6 +1451,12 @@ table.sum tr:last-child td { border-bottom: 0; }
 @media (max-width: 700px) { .need-cover { padding: 8px 10px; } .rules-row { gap: 6px 12px; } .wk-label .btn { display: none; } }
 @media print { .need-cover, .rules-row, .card.fix, .card.sumcard { display: none !important; } }
 
+/* Edit rota: the Rota Builder is the editing screen, in the page (it grows to its own height, the page scrolls) */
+.builder-host { margin: 0 0 6px; }
+iframe.builder { display: block; width: 100%; min-height: 400px; border: 0; background: transparent; }
+.builder-rules { margin: 4px 0 18px; }
+@media print { .builder-rules { display: none !important; } }
+
 /* ---------- people: small tidy-ups (15 Dec) ---------- */
 .bday-row { gap: 8px; }
 .bd-card { display: inline-flex; align-items: center; gap: 9px; width: auto; padding: 5px 14px 5px 5px; border-radius: 999px; }

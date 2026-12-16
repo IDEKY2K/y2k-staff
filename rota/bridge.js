@@ -5,6 +5,9 @@
   'use strict';
   var host = window.parent && window.parent.Y2K && window.parent.Y2K.rotaHost;
   var ctx = null, loading = true, dirty = false;
+  // hosted = this page is the rota's editing screen inside the Rota tab: the tab keeps the draft (with the people from
+  // other shops), the one Save and Publish, and the undo; quiet = the tab is loading its draft in, nothing to send back
+  var hosted = false, quiet = false, preCover = null, others = [];
   // messages show in the app, not inside the frame
   if (host) window.toast = function (msg, err) { host.toast(msg, err); };
 
@@ -126,7 +129,8 @@
     openSlots(M, ST);
     var W = buildWarnings(M, ST, forced);
     lastRota = { M: M, ST: ST, forced: forced, W: W };
-    undoStack = []; updateUndoBtn(); delModeOn = false; $('delMode').classList.remove('on');
+    var del = hosted && delModeOn;
+    undoStack = []; updateUndoBtn(); delModeOn = del; $('delMode').classList.toggle('on', del);
     renderResults(M, ST, forced, W);
     showButtons(true);
     return skipped;
@@ -214,30 +218,57 @@
     return true;
   }
 
-  // Double-click an empty day: type "10-6", "9:30-17:30" or just hours ("8").
-  function typeShift(person, o) {
+  // Click (or double-click) an empty day: type "10-6", "9:30-17:30" or just hours ("8"). The same box changes the
+  // times of a shift that's already there (click the shift, then type or press Enter), fills the rest of that
+  // person's week in one go, and "h" opens Add time off for the day.
+  function typeShift(person, o, retime, seedText) {
     if (!lastRota || document.body.classList.contains('readonly')) return;
     var old = document.querySelector('.typein'); if (old) old.remove();
     var td = document.querySelector('#results td.cell[data-person="' + CSS.escape(person) + '"][data-o="' + o + '"]'); if (!td) return;
+    var cur = lastRota.ST.assign[person] && lastRota.ST.assign[person].get(o);
+    if (cur && !retime) return;
     var r = td.getBoundingClientRect(), box = document.createElement('div');
     box.className = 'typein';
-    box.innerHTML = '<div><input placeholder="10-6 or 8" aria-label="Shift for ' + person.replace(/"/g, '') + '"><small>Enter to add · Esc to close</small></div>';
-    box.style.left = Math.max(4, Math.min(window.scrollX + r.left, window.scrollX + document.documentElement.clientWidth - 170)) + 'px';
+    box.innerHTML = '<div><input placeholder="10-6 or 8" aria-label="Shift for ' + person.replace(/"/g, '') + '"><small>Enter to ' + (cur ? 'change' : 'add') + ' · Esc to close' + (hosted && !cur ? ' · h for time off' : '') + '</small>' +
+      (hosted && !cur ? '<span class="tf"><button type="button" data-days="5" title="Puts this shift on every weekday that week they are free">Same Mon to Fri</button><button type="button" data-days="7" title="Puts this shift on every day that week they are free">Whole week</button></span>' : '') + '</div>';
+    box.style.left = Math.max(4, Math.min(window.scrollX + r.left, window.scrollX + document.documentElement.clientWidth - 250)) + 'px';
     box.style.top = (window.scrollY + r.bottom + 4) + 'px';
     document.body.appendChild(box);
-    var inp = box.querySelector('input'); inp.focus();
+    var inp = box.querySelector('input');
+    if (seedText) inp.value = seedText;
+    else if (cur) { var t0 = cur.tm || dayTimes(DAYFULL[o % 7], workedOn(lastRota.M, lastRota.ST, o))[person]; if (t0 && t0[0]) inp.value = t0[0] + '-' + t0[1]; }
+    inp.focus(); if (cur && !seedText) inp.select();
     function close() { box.remove(); }
-    inp.addEventListener('keydown', function (e) {
-      if (e.key === 'Escape') return close();
-      if (e.key !== 'Enter') return;
+    function put(ST, who, at, v) {
+      if (v.len) addAssign(ST, who, at, q4(v.len));
+      else { addAssign(ST, who, at, paidFor(v.e - v.s)); ST.assign[who].get(at).tm = [hm(v.s), hm(v.e)]; }
+    }
+    function commit(span) {
+      var txt = inp.value.trim().toLowerCase(), M = lastRota.M, ST = lastRota.ST;
+      if (hosted && !cur && /^(h|hol|holiday|off)$/.test(txt)) {
+        var pp = staff.filter(function (x) { return x.name === person; })[0];
+        close(); if (pp && pp.id) host.timeOff(pp.id, iso(addDays(M.settings.start, o))); return;
+      }
       var v = parseShift(inp.value); if (!v) { toast('Type a shift like 10-6, 9:30-17:30 or 8', true); return; }
-      var M = lastRota.M, ST = lastRota.ST, err = placementError(person, o, M);
-      if (err) { toast(err, true); return; }
+      if (cur) {
+        snapshot(); removeAssign(ST, person, o); put(ST, person, o, v);
+        close(); refreshResults(); toast(person + ': shift changed'); return;
+      }
+      var list = [o];
+      if (span) { list = []; var w0 = Math.floor(o / 7) * 7; for (var i = 0; i < span; i++) list.push(w0 + i); }
+      var ok = list.filter(function (x) { return x < M.settings.N && !ST.assign[person].has(x) && !placementError(person, x, M); });
+      if (!ok.length) { toast(span ? person + ' has no free days left that week' : placementError(person, o, M) || 'Already has a shift that day', true); return; }
       snapshot();
-      if (v.len) addAssign(ST, person, o, q4(v.len));
-      else { addAssign(ST, person, o, paidFor(v.e - v.s)); ST.assign[person].get(o).tm = [hm(v.s), hm(v.e)]; }
-      close(); refreshResults(); toast(person + ': shift added');
+      ok.forEach(function (x) { put(ST, person, x, v); });
+      close(); refreshResults(); toast(person + ': ' + (ok.length === 1 ? 'shift added' : ok.length + ' shifts added'));
+    }
+    inp.addEventListener('keydown', function (e) {
+      e.stopPropagation();
+      if (e.key === 'Escape') return close();
+      if (e.key === 'Enter') commit(0);
     });
+    box.addEventListener('mousedown', function (e) { if (e.target.closest('button')) e.preventDefault(); });   // the box keeps the typing
+    box.addEventListener('click', function (e) { var b = e.target.closest('button[data-days]'); if (b) commit(+b.getAttribute('data-days')); });
     inp.addEventListener('blur', function () { setTimeout(close, 150); });
   }
 
@@ -252,14 +283,43 @@
   function setExtra(extra) {
     var nameOf = {}; staff.forEach(function (p) { nameOf[p.id] = p.name; });
     rotaClosed = (extra && extra.closed) || [];
-    rotaCover = ((extra && extra.cover) || []).map(function (c) { return { who: c.who, date: c.date, hours: c.hours, wholeDay: false, tm: c.tm }; });
+    others = (extra && extra.others) || [];
+    rotaCover = ((extra && extra.cover) || []).map(function (c) { return { who: c.who, date: c.date, hours: c.hours, wholeDay: false, tm: c.tm, id: c.id || null }; });
     rotaAway = ((extra && extra.away) || []).map(function (a) { return { who: nameOf[a.employee_id], date: a.date, hours: a.hours, label: a.label, tm: a.tm }; }).filter(function (a) { return a.who; });
   }
 
   window.Y2KB = {
-    rendered: function () { if (!loading) setDirty(true); if (host) host.resize(); },
+    rendered: function () {
+      if (hosted) {
+        // whatever was built, dragged, typed or deleted here goes into the rota page's draft
+        if (!loading && !quiet && lastRota) {
+          var c = collect(), was = preCover;
+          host.changed(c.shifts, was && was !== JSON.stringify(coverShifts) ? was : null, c.start, c.end);
+          setDirty(host.isDirty());
+        }
+        preCover = null; updateUndoBtn();
+      } else if (!loading) setDirty(true);
+      if (host) host.resize();
+    },
     typeShift: typeShift,
     save: save,
+    hosted: false,
+    // the people from other shops on this rota (their shifts here, and where else they are), for the rows under the team
+    others: function () { return others; },
+    // a name typed under "who's covering?" that isn't on this shop's team: the rota page puts them on as real cover
+    coverFor: function (o, who) { host.coverByName(iso(addDays(lastRota.M.settings.start, o)), who); },
+    // the rota page's draft changed from its side (who's free, cover, an upload, undo): show it here
+    load: function (shifts, extra, isDirty, coverList) {
+      quiet = true;
+      try {
+        if (coverList) { coverShifts = coverList; renderCoverShifts(); }
+        setExtra(extra); loadShifts(shifts);
+        var r = $('results'); if (r) r.classList.toggle('delmode', delModeOn);
+      } finally { quiet = false; }
+      if (coverList) window.saveState();
+      setDirty(!!isDirty); updateUndoBtn(); host.resize();
+    },
+    saved: function () { setDirty(false); },
     afterImport: function () { staff = mergeStaff(staff); requests = remapRequests(requests); },
     /* For the rota page, which keeps the rota itself and uses this page as the engine behind it. */
     // Build the rota from the setup (again = another way to fill it): the shifts with their times, and the checks
@@ -312,17 +372,18 @@
     $('startDate').value = ctx.period.start_date;
     $('weeks').value = weeksOf(ctx.period);
     if (ctx.readonly) document.body.classList.add('readonly');
-    if (ctx.panel) {
-      document.body.classList.add('panel');
-      // the rota page sets the shop and the dates
-      ['store', 'startDate', 'weeks'].forEach(function (id) { var el = $(id).closest('.param'); if (el) el.classList.add('fixed'); });
-    }
+    // the rota page sets the shop and the dates
+    ['store', 'startDate', 'weeks'].forEach(function (id) { var el = $(id).closest('.param'); if (el) el.classList.add('fixed'); });
+    if (ctx.panel) document.body.classList.add('panel');
+    else if (!ctx.readonly) { hosted = window.Y2KB.hosted = true; document.body.classList.add('hosted'); hostedInit(); }
     renderAll();
     $('addStaff').style.display = 'none';
+    if (ctx.extra) setExtra(ctx.extra);
     loadShifts(ctx.shifts);
     if (!ctx.shifts.length) {
       var n = document.createElement('div'); n.className = 'emptynote';
       n.textContent = ctx.readonly ? 'Nothing on this rota yet. Press Edit rota to build it.'
+        : hosted ? 'Nothing on this rota yet. Check the team and what each day needs in the setup above, then press Build rota. Or click any day below and type a shift, or use Upload a file under More.'
         : 'Nothing saved for these weeks yet. Open “Set up and build”, check the team and what each day needs, then press Build rota. Or use Upload above.';
       $('results').prepend(n);
     }
@@ -333,7 +394,37 @@
       if (a) { e.preventDefault(); host.showPerson(a.getAttribute('data-pid')); }
     });
     $('setup').addEventListener('toggle', function () { host.resize(); });
-    loading = false; setDirty(false); host.resize();
+    loading = false; setDirty(hosted ? host.isDirty() : false); updateUndoBtn(); host.resize();
+  }
+
+  /* What changes when this page is the editing screen of the Rota tab */
+  function hostedInit() {
+    // one undo, kept by the rota page, so it also reverses a build, a repeat, cover from another shop or an upload
+    window.updateUndoBtn = function () { var b = $('undoBtn'); if (b) b.disabled = !host.canUndo(); };
+    $('undoBtn').onclick = function () { host.undo(); };
+    var snap0 = window.snapshot;
+    window.snapshot = function () { preCover = JSON.stringify(coverShifts); snap0(); };
+    function unpick() { picked = null; Array.prototype.forEach.call(document.querySelectorAll('#results td.picked'), function (x) { x.classList.remove('picked'); }); }
+    document.addEventListener('keydown', function (e) {
+      var t = e.target, typing = t && /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName);
+      if ((e.ctrlKey || e.metaKey) && String(e.key).toLowerCase() === 'z') { if (typing) return; e.preventDefault(); e.stopPropagation(); host.undo(); return; }
+      if (typing || e.ctrlKey || e.metaKey || e.altKey || !picked || !lastRota) return;
+      // a shift that's been clicked: type its new times, or Delete takes it off
+      var p = picked;
+      if (e.key === 'Escape') { unpick(); return; }
+      if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); unpick(); deleteShift(p.person, p.o, false); return; }
+      if (e.key === 'Enter' || /^[0-9]$/.test(e.key)) { e.preventDefault(); unpick(); typeShift(p.person, p.o, true, e.key === 'Enter' ? '' : e.key); }
+    }, true);
+    $('results').addEventListener('click', function (e) {
+      var t = e.target.closest && e.target.closest('[data-whofree]');
+      if (t) { host.whoFree(t.getAttribute('data-whofree')); return; }
+      t = e.target.closest('[data-more-fills]');
+      if (t) { window.Y2KB.allFills = true; Array.prototype.forEach.call(document.querySelectorAll('#results .fillrow.hid'), function (x) { x.classList.remove('hid'); }); t.parentElement.remove(); host.resize(); return; }
+      t = e.target.closest('[data-repeat-week]');
+      if (t) { host.repeatWeek(t.getAttribute('data-repeat-week')); return; }
+      t = e.target.closest('td[data-other]');
+      if (t && !e.target.closest('a.plink')) host.coverOpen(t.getAttribute('data-other'), t.getAttribute('data-date'), delModeOn);
+    });
   }
   init();
 })();

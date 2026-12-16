@@ -2,7 +2,8 @@ import { createRequire } from 'module'; const require = createRequire(import.met
 const { chromium } = require('playwright'); import fs from 'fs';
 const T = JSON.parse(fs.readFileSync('/tmp/y2k-tokens.json', 'utf8'));
 const API = 'https://xotyvlaeuyujoqrtdxiy.supabase.co/functions/v1/staff-app-v2';
-// Editing a shop's rota on the grid itself, end to end, on the made-up company
+// Editing a shop's rota, end to end, on the made-up company: typed on the plain grid (sections 1 to 19, which pin
+// that editor), and in the Rota Builder, which is what Edit rota opens (section 20)
 // (tests/api/serve.ts on 8787, the app's files on 8123). Uses Notting Hill, February 2027, which starts empty.
 let pass = 0, fail = 0; const ok = (c, m) => { if (c) pass++; else { fail++; console.log('FAIL:', m); } };
 const b = await chromium.launch();
@@ -17,7 +18,7 @@ async function context(phone, delay) {
     if (ctx.delay) await new Promise(res => setTimeout(res, ctx.delay));
     const x = await r.fetch({ url: 'http://127.0.0.1:8787/' }); await r.fulfill({ response: x });
   });
-  await ctx.addInitScript(([t]) => { localStorage.setItem('staff.token', t); if (!localStorage.getItem('staff.rota.overview')) localStorage.setItem('staff.rota.overview', 'week'); if (!localStorage.getItem('staff.rota.edit')) localStorage.setItem('staff.rota.edit', 'week'); }, [T.Cam]);
+  await ctx.addInitScript(([t]) => { localStorage.setItem('staff.token', t); if (!localStorage.getItem('staff.rota.editor')) localStorage.setItem('staff.rota.editor', 'grid'); if (!localStorage.getItem('staff.rota.overview')) localStorage.setItem('staff.rota.overview', 'week'); if (!localStorage.getItem('staff.rota.edit')) localStorage.setItem('staff.rota.edit', 'week'); }, [T.Cam]);
   return ctx;
 }
 async function page(ctx) {
@@ -176,7 +177,7 @@ await mc.route(API, async r => {
   const j = await x.json(); j.employees.forEach(e => { if (e.id === T.ids.Mia) e.additional_locations = ['Notting Hill']; });   // Mia also works at Notting Hill
   await r.fulfill({ response: x, body: JSON.stringify(j) });
 });
-await mc.addInitScript(([t]) => { localStorage.setItem('staff.token', t); localStorage.setItem('staff.rota.overview', 'month'); localStorage.setItem('staff.rota.edit', 'month'); }, [T.Cam]);
+await mc.addInitScript(([t]) => { localStorage.setItem('staff.token', t); if (!localStorage.getItem('staff.rota.editor')) localStorage.setItem('staff.rota.editor', 'grid'); localStorage.setItem('staff.rota.overview', 'month'); localStorage.setItem('staff.rota.edit', 'month'); }, [T.Cam]);
 const p4 = await page(mc);
 await p4.goto('http://localhost:8123/index.html#rota?group=' + NH + '&month=2027-03'); await p4.waitForSelector('#rota-tools [data-act="edit"]:not([disabled])');
 await p4.click('[data-act="edit"]'); await p4.waitForSelector('table.ov.typing');
@@ -247,7 +248,7 @@ await c18.route(API, async r => {
   const j = await x.json(); delete j.around; delete j.other_periods; delete j.elsewhere;
   await r.fulfill({ response: x, body: JSON.stringify(j) });
 });
-await c18.addInitScript(([t]) => { localStorage.setItem('staff.token', t); localStorage.setItem('staff.rota.overview', 'week'); localStorage.setItem('staff.rota.edit', 'week'); }, [T.Cam]);
+await c18.addInitScript(([t]) => { localStorage.setItem('staff.token', t); if (!localStorage.getItem('staff.rota.editor')) localStorage.setItem('staff.rota.editor', 'grid'); localStorage.setItem('staff.rota.overview', 'week'); localStorage.setItem('staff.rota.edit', 'week'); }, [T.Cam]);
 const p6 = await page(c18);
 await p6.goto(APR); await p6.waitForSelector('#rota-tools [data-act="edit"]:not([disabled])');
 await p6.click('[data-act="edit"]'); await p6.waitForSelector('table.ov.typing');
@@ -260,7 +261,7 @@ ok(p6.errs.length === 0, 'no page errors on the older server: ' + p6.errs.join('
 //     who's free, several days at once, and the summary cards. Notting Hill, May 2027 (starts empty).
 const c19 = await b.newContext({ viewport: { width: 1360, height: 900 }, acceptDownloads: true });
 await c19.route(API, async r => { let body = {}; try { body = JSON.parse(r.request().postData()); } catch { /* not ours */ } calls.push(body); const x = await r.fetch({ url: 'http://127.0.0.1:8787/' }); await r.fulfill({ response: x }); });
-await c19.addInitScript(([t]) => { localStorage.setItem('staff.token', t); }, [T.Cam]);
+await c19.addInitScript(([t]) => { localStorage.setItem('staff.token', t); if (!localStorage.getItem('staff.rota.editor')) localStorage.setItem('staff.rota.editor', 'grid'); }, [T.Cam]);
 const p7 = await page(c19);
 const may = (await call('Sameer', { action: 'rota_get', group_id: NH, month: '2027-05' })).period;
 const D = (n) => { const d = new Date(may.start_date + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
@@ -382,5 +383,114 @@ const direct = await Promise.race([link.waitFor({ timeout: 8000 }).then(() => fa
 if (direct === false) { const [dl2] = await Promise.all([p8.waitForEvent('download', { timeout: 8000 }).catch(() => null), link.click()]); ok(!!dl2 && /\.xlsx$/.test(dl2.suggestedFilename()), 'the link in the box downloads the file'); }
 else ok(direct === true, 'the file downloaded');
 ok(p8.errs.length === 0, 'no page errors: ' + p8.errs.join('; '));
+
+
+// 20. Edit rota opens the Rota Builder as the one editing screen (the plain grid is under More). Everything it had is
+// there (setup, Build, Try another, drag and swap, double-click length, delete mode, the cover row, How to fix, the
+// summary, budget, warnings, downloads) and what's new is built into it. One Save, one Publish, one Undo.
+await (async () => {
+const c20 = await b.newContext({ viewport: { width: 1360, height: 900 }, acceptDownloads: true });
+await c20.route(API, async r => { let body = {}; try { body = JSON.parse(r.request().postData()); } catch { /* not ours */ } calls.push(body); const x = await r.fetch({ url: 'http://127.0.0.1:8787/' }); await r.fulfill({ response: x }); });
+await c20.addInitScript(([t]) => { localStorage.setItem('staff.token', t); }, [T.Cam]);
+const p9 = await page(c20);
+await p9.goto('http://localhost:8123/index.html#rota?group=' + NH + '&month=2027-06'); await p9.waitForSelector('#rota-tools [data-act="edit"]:not([disabled])');
+await p9.click('[data-act="edit"]'); await p9.waitForSelector('iframe.builder');
+const bf = p9.frameLocator('iframe.builder');
+await bf.locator('#generate').waitFor();
+const chip = async () => (await tools(p9)).split('\n')[0].trim();
+const shiftsIn = () => bf.locator('td.cell[data-person][draggable="true"]').count();
+ok(/Undo\s+Saved\s+Publish\s+More\s+Done/.test(await tools(p9)) && !/Setup|Build/.test(await tools(p9)), 'the page keeps one bar (Undo, Save, Publish, More, Done): ' + (await tools(p9)).replace(/\s+/g, ' '));
+ok(/Build rota/.test(await bf.locator('.actions').innerText()) && await bf.locator('#saveRota').isHidden() && await bf.locator('details#setup .card').count() >= 6, 'the Builder is in the page with its setup cards and Build rota, and no second Save');
+ok(await count(p9, '#rota-panel iframe') === 0 && await count(p9, 'table.ov.typing') === 0, 'one editor on screen: no grid, no side panel');
+ok(await bf.locator('tr.othrow').count() >= 2 && /Lou \(BL Womens\)/.test(await bf.locator('tr.othrow').first().innerText()), 'people from other shops have rows under the team, with where they are');
+// Build fills it, the page's draft follows, and one Undo takes the whole build back
+await bf.locator('#generate').click();
+await p9.waitForFunction(() => /Unsaved/.test(document.querySelector('#rota-tools').textContent));
+const built = await shiftsIn();
+ok(built > 20 && await bf.locator('.weekblock').count() >= 4 && await bf.locator('table.summary').count() === 2 && /How to fix/i.test(await bf.locator('#results').innerText()), 'Build rota: ' + built + ' shifts, the weeks one under another, How to fix, summary and budget');
+ok(await bf.locator('td.cell .sh[style*="background"]').count() === built, 'shifts are coloured by length');
+await bf.locator('#regenerate').click(); await p9.waitForTimeout(300);
+ok(await shiftsIn() > 20, 'Try another builds it a different way');
+// double-click changes the length; the Builder's own Undo button and the page's are the same undo
+const first = bf.locator('td.cell[data-person][draggable="true"]').first(), fp = await first.getAttribute('data-person'), fo = await first.getAttribute('data-o');
+const cellOf = (pn, o) => bf.locator('td.cell[data-person="' + pn + '"][data-o="' + o + '"]');
+const was20 = (await cellOf(fp, fo).innerText()).replace(/\s+/g, ' ');
+await first.dblclick(); await p9.waitForTimeout(400);
+ok((await cellOf(fp, fo).innerText()).replace(/\s+/g, ' ') !== was20, 'double-click changes a shift’s length');
+await bf.locator('#undoBtn').click(); await p9.waitForTimeout(400);
+ok((await cellOf(fp, fo).innerText()).replace(/\s+/g, ' ') === was20, 'Undo in the Builder puts it back');
+// drag onto a free day moves it
+const free = bf.locator('.weekblock').first().locator('td.cell[data-person]:not([draggable])').filter({ hasText: 'OFF' }).first(), tp = await free.getAttribute('data-person'), to = await free.getAttribute('data-o');
+const src = bf.locator('.weekblock').first().locator('td.cell[data-person][draggable="true"]').first(), sp = await src.getAttribute('data-person'), so = await src.getAttribute('data-o');
+await src.dragTo(free); await p9.waitForTimeout(400);
+ok(await cellOf(tp, to).getAttribute('draggable') === 'true' && await cellOf(sp, so).getAttribute('draggable') !== 'true', 'dragging a shift onto a free day moves it');
+await p9.click('#rota-tools [data-act="undo"]'); await p9.waitForTimeout(400);
+ok(await cellOf(sp, so).getAttribute('draggable') === 'true', 'the page’s Undo reverses a move made in the Builder');
+// delete mode
+const n0 = await shiftsIn();
+await bf.locator('#delMode').click(); await bf.locator('td.cell[data-person][draggable="true"]').nth(1).click(); await p9.waitForTimeout(300);
+ok(await shiftsIn() === n0 - 1, 'Delete shifts: a click removes one'); await bf.locator('#delMode').click();
+// new, in the Builder: click an empty day and type; fill the week in one go; click a shift and type its exact times
+const e1 = bf.locator('.weekblock').nth(1).locator('td.cell[data-person]:not([draggable])').filter({ hasText: 'OFF' }).first(), ep = await e1.getAttribute('data-person'), eo = await e1.getAttribute('data-o');
+await e1.click(); await bf.locator('.typein input').fill('10-6'); await bf.locator('.typein input').press('Enter'); await p9.waitForTimeout(300);
+ok(/10:00–18:00/.test(await cellOf(ep, eo).innerText()), 'click an empty day and type 10-6: the shift is on with those times');
+await cellOf(ep, eo).click(); await p9.waitForTimeout(400); await p9.keyboard.press('Enter');
+ok(await bf.locator('.typein input').inputValue() === '10:00-18:00', 'click a shift and press Enter: its times are there to change');
+await bf.locator('.typein input').fill('12-4'); await bf.locator('.typein input').press('Enter'); await p9.waitForTimeout(300);
+ok(/4h\s*12:00–16:00/.test(await cellOf(ep, eo).innerText()), 'typed 12-4 over it: now 4h, 12:00 to 16:00');
+const wkRow = (w, pn) => bf.locator('.weekblock').nth(w).locator('td.cell[data-person="' + pn + '"][draggable="true"]').count();
+const e2 = bf.locator('.weekblock').nth(2).locator('td.cell[data-person]:not([draggable])').filter({ hasText: 'OFF' }).first(), wp = await e2.getAttribute('data-person'), wb = await wkRow(2, wp);
+await e2.click(); await bf.locator('.typein input').fill('10-2'); await bf.locator('.typein [data-days="7"]').click(); await p9.waitForTimeout(300);
+ok(await wkRow(2, wp) > wb, 'Whole week puts the typed shift on every day that person is free that week: ' + wb + ' to ' + await wkRow(2, wp));
+const e3 = bf.locator('.weekblock').nth(3).locator('td.cell[data-person]:not([draggable])').filter({ hasText: 'OFF' }).first();
+await e3.click(); await bf.locator('.typein input').fill('h'); await bf.locator('.typein input').press('Enter');
+await p9.waitForSelector('dialog[open] [name="a"]'); ok(true, 'typing h opens Add time off'); await p9.keyboard.press('Escape'); await p9.waitForTimeout(200);
+// a day that's short: the cover row opens Who's free, and Add puts the person on in the Builder
+await bf.locator('td.cell[data-person][draggable="true"]').first().waitFor();
+const d0c = bf.locator('.weekblock').first().locator('tfoot td[data-whofree]').first(), dt0 = await d0c.getAttribute('data-whofree');
+await bf.locator('#delMode').click();
+for (const c of await bf.locator('.weekblock').first().locator('td.cell[data-person][data-o="0"][draggable="true"]').all()) { await bf.locator('.weekblock').first().locator('td.cell[data-person][data-o="0"][draggable="true"]').first().click(); await p9.waitForTimeout(150); }
+await bf.locator('#delMode').click(); await p9.waitForTimeout(300);
+ok(await bf.locator('.weekblock').first().locator('tfoot td.short[data-whofree="' + dt0 + '"]').count() === 1 && await count(p9, '#bh-strip .nc[data-fill="' + dt0 + '"]') === 1, 'a day with nobody on is red in the cover row and listed above the Builder');
+await bf.locator('tfoot td[data-whofree="' + dt0 + '"]').click(); await p9.waitForSelector('dialog[open] .fill-body');
+ok(/Nobody on/.test(await p9.locator('dialog[open] .fill-state').innerText()) && await count(p9, 'dialog[open] [data-add]') > 0, 'clicking it opens Who’s free for that day');
+await p9.locator('dialog[open] [data-add]').first().click(); await p9.waitForTimeout(400); await p9.locator('dialog[open] button[value="close"]').click(); await p9.waitForTimeout(300);
+ok(await bf.locator('.weekblock').first().locator('td.cell[data-person][data-o="0"][draggable="true"]').count() === 1, 'Add puts them on, and the Builder shows it');
+ok(await bf.locator('.fillrow .freebtn').count() > 0 || !(await bf.locator('.fillrow').count()), 'How to fix has a Who’s free button on each shift it couldn’t fill');
+// someone from another shop: click a day in their row
+await bf.locator('tr.othrow').first().locator('td.oth').nth(2).click(); await p9.waitForSelector('dialog[open] select[name="who"]');
+ok(await p9.locator('dialog[open] select[name="who"]').inputValue() === T.ids.Lou, 'a click in their row opens Add cover with them picked');
+await p9.locator('dialog[open] button[type="submit"]').click(); await p9.waitForTimeout(500);
+ok(await bf.locator('tr.othrow .cov').count() === 1, 'their cover shows in their row');
+await bf.locator('tr.othrow td.oth:has(.cov)').click(); await p9.waitForSelector('dialog[open] [data-x="remove"]');
+await p9.locator('dialog[open] [data-x="remove"]').click(); await p9.waitForTimeout(500);
+ok(await bf.locator('tr.othrow .cov').count() === 0 && await shiftsIn() > 20, 'Remove takes only that cover off');
+await p9.click('#rota-tools [data-act="undo"]'); await p9.waitForTimeout(500);
+ok(await bf.locator('tr.othrow .cov').count() === 1, 'and Undo brings it back');
+// repeat a week
+const wk1 = await bf.locator('.weekblock').first().locator('td.cell[data-person][draggable="true"]').count();
+await bf.locator('[data-repeat-week]').first().click(); await p9.waitForTimeout(600);
+ok(await bf.locator('.weekblock').nth(3).locator('td.cell[data-person][draggable="true"]').count() === wk1, 'Repeat in later weeks copies week 1 down the rota');
+// the Planner's rules sit under the Builder
+ok(await count(p9, '#rota-checks .rules-row [data-rule]') === 4, 'Rules to check are under the Builder');
+// downloads from the Builder's own buttons
+for (const kind of ['xlsx', 'csv']) {
+  const [dl] = await Promise.all([p9.waitForEvent('download', { timeout: 8000 }).catch(() => null), bf.locator('#' + kind + 'Btn').click()]);
+  ok(!!dl && new RegExp('\\.' + kind + '$').test(dl.suggestedFilename()), 'Download ' + kind + ' from the Builder: ' + (dl ? dl.suggestedFilename() : 'nothing'));
+}
+// one Save: what the Builder shows is what the server gets, cover included
+const total = await shiftsIn() + await bf.locator('tr.othrow .cov').count(), before20 = named('rota_save').length;
+await p9.click('#rota-tools [data-act="save"]'); await saved(p9);
+const sent = named('rota_save').slice(before20)[0];
+ok(!!sent && sent.shifts.length === total && sent.shifts.some(x => x.employee_id === T.ids.Lou), 'Save sends all ' + total + ' shifts, the team’s and the cover: ' + (sent ? sent.shifts.length : 'nothing sent'));
+ok(await count(p9, 'iframe.builder') === 1 && await shiftsIn() + await bf.locator('tr.othrow .cov').count() === total && /Draft/.test(await chip()), 'after Save the Builder is still open on the same rota');
+// the plain grid is one click away under More, and the choice sticks
+await p9.click('#rota-tools details.more summary'); await p9.click('#rota-tools [data-act="editor"]'); await p9.waitForSelector('table.ov.typing');
+ok(await count(p9, 'iframe.builder') === 0 && /Setup\s+Build/.test(await tools(p9)), 'More, Type on a plain grid instead: the grid editor');
+await p9.click('#rota-tools details.more summary'); await p9.click('#rota-tools [data-act="editor"]'); await p9.waitForSelector('iframe.builder');
+await p9.click('#rota-tools [data-act="done"]'); await p9.waitForSelector('#rota-tools [data-act="edit"]');
+ok(await count(p9, 'iframe.builder') === 0 && await count(p9, 'table.ov') >= 1, 'Done goes back to the rota as everyone sees it');
+ok(p9.errs.length === 0, 'no page errors: ' + p9.errs.join('; '));
+})();
 
 console.log(pass + ' passed, ' + fail + ' failed'); await b.close(); if (fail) process.exit(1);

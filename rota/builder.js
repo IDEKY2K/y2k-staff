@@ -235,7 +235,7 @@ function buildModel(){
     const o=offsetOf(c.date); if(!(o>=0&&o<N))return;
     const internal=staff.some(s=>s.name===c.who);
     if(!internal && !externalNames.includes(c.who))externalNames.push(c.who);
-    (pins[o]=pins[o]||[]).push({who:c.who,hours:+c.hours||0,internal,tm:c.tm||null});
+    (pins[o]=pins[o]||[]).push({who:c.who,hours:+c.hours||0,internal,tm:c.tm||null,id:c.id||null});
     if(c.wholeDay)standDown.add(o);
   });
   rotaClosed.forEach(d=>{const o=offsetOf(d);if(o>=0&&o<N)standDown.add(o);});
@@ -617,17 +617,20 @@ function fullWeekendOff(p,ST,M){const s=M.settings;if(!(p.avail[5]||p.avail[6]))
 
 function renderResults(M,ST,forced,W){
   const s=M.settings;let h="";
+  // H = this page is the editing screen inside the staff app's Rota tab (bridge.js): the extras below only show there
+  const H=window.Y2KB&&Y2KB.hosted?Y2KB:null, others=H?H.others():[], otherNames=new Set(others.map(x=>x.name));
+  const att=v=>xesc(v).replace(/"/g,"&quot;");
   h+=`<div class="result-head"><h2>${s.store} — ${s.season==="holiday"?"Holiday period":"Normal"} rota</h2><span class="meta">${fmt(s.start)} – ${fmt(addDays(s.start,s.N-1))} · ${ST.unfilled.length} open shift${ST.unfilled.length===1?"":"s"}</span></div>`;
   // legend
   h+=`<div class="legend">${LENGTHS.map(L=>`<span><i class="sw" style="background:${lenColor(L)};border-color:${lenColor(L)}"></i> ${L}h</span>`).join("")}<span><i class="sw cov"></i> cover</span><span><i class="sw hol"></i> H holiday</span><span><i class="sw una"></i> unavailable</span><span><i class="sw we"></i> weekend</span><span>OFF = rest day</span></div>`;
   // How to fix (actionable recommendations)
   const recs=buildRecommendations(M,ST,forced,W);
   h+=`<h3 class="block" style="margin-top:20px">How to fix</h3>`;
-  recs.forEach(r=>{h+=`<div class="note ${r.sev}"><span class="ic">${r.sev==="bad"?"!":r.sev==="ok"?"✓":r.sev==="info"?"i":"→"}</span><span><strong>${r.title}</strong>${r.detail?" — "+r.detail:""}${r.list?`<ul class="reclist">${r.list.map(x=>`<li>${x}</li>`).join("")}</ul>`:""}${r.fills?`<datalist id="teamlist">${staff.map(x=>`<option>${x.name}</option>`).join("")}</datalist><div class="fills">${r.fills.map(f=>`<div class="fillrow"><span class="fdate">${DAYS[f.o%7]} ${fmt(addDays(s.start,f.o))} · needs ${f.len}h</span><input class="fillname" list="teamlist" data-o="${f.o}" placeholder="who's covering?"><select class="filllen">${LENGTHS.map(L=>`<option value="${L}" ${L===f.len?"selected":""}>${L}h</option>`).join("")}</select><button class="fillbtn" data-o="${f.o}">Add cover</button></div>`).join("")}</div>`:""}</span></div>`;});
-  h+=`<p style="font-size:12px;color:var(--ink-soft);margin:18px 0 -6px">✋ <strong>Adjust by hand:</strong> drag a shift onto someone free to move it, or onto someone already working to swap. <strong>Double-click</strong> a shift to change its length (4→6→8h). Cover shifts drag and double-click too. On a tablet, tap a shift then tap where it goes. Use <strong>Delete shifts</strong> to turn on delete mode, then click any shift to remove it. <strong>Undo</strong> (or Ctrl/Cmd+Z) reverses your last change. Everything re-checks instantly.</p>`;
+  recs.forEach(r=>{h+=`<div class="note ${r.sev}"><span class="ic">${r.sev==="bad"?"!":r.sev==="ok"?"✓":r.sev==="info"?"i":"→"}</span><span><strong>${r.title}</strong>${r.detail?" — "+r.detail:""}${r.list?`<ul class="reclist">${r.list.map(x=>`<li>${x}</li>`).join("")}</ul>`:""}${r.fills?`<datalist id="teamlist">${staff.map(x=>`<option>${x.name}</option>`).join("")}</datalist><div class="fills">${r.fills.map((f,fi)=>`<div class="fillrow${H&&fi>=6&&!H.allFills?" hid":""}"><span class="fdate">${DAYS[f.o%7]} ${fmt(addDays(s.start,f.o))} · needs ${f.len}h</span><input class="fillname" list="teamlist" data-o="${f.o}" placeholder="who's covering?"><select class="filllen">${LENGTHS.map(L=>`<option value="${L}" ${L===f.len?"selected":""}>${L}h</option>`).join("")}</select><button class="fillbtn" data-o="${f.o}">Add cover</button>${H?`<button type="button" class="freebtn" data-whofree="${iso(addDays(s.start,f.o))}">Who's free?</button>`:""}</div>`).join("")}${H&&r.fills.length>6&&!H.allFills?`<div><button type="button" class="freebtn" data-more-fills="1">Show all ${r.fills.length}</button></div>`:""}</div>`:""}</span></div>`;});
+  h+=`<p style="font-size:12px;color:var(--ink-soft);margin:18px 0 -6px">✋ <strong>Adjust by hand:</strong> drag a shift onto someone free to move it, or onto someone already working to swap. <strong>Double-click</strong> a shift to change its length (4→6→8h). Cover shifts drag and double-click too. On a tablet, tap a shift then tap where it goes. Use <strong>Delete shifts</strong> to turn on delete mode, then click any shift to remove it. <strong>Undo</strong> (or Ctrl/Cmd+Z) reverses your last change. Everything re-checks instantly.${H?` <strong>New:</strong> click an empty day and type the shift (10-6, or just 8), with one press to fill that person's week. Click a shift and type to set its exact times. Click a red figure in the <strong>Cover</strong> row to see who's free that day.`:""}</p>`;
   // per-week grids
   for(let w=0;w<s.weeks;w++){
-    h+=`<div class="weekblock"><p class="wk-label">Week ${w+1} · commencing ${fmt(addDays(s.start,w*7))}</p><div class="scroller"><table class="rota"><thead><tr><th style="text-align:left">Staff</th>`;
+    h+=`<div class="weekblock"><p class="wk-label">Week ${w+1} · commencing ${fmt(addDays(s.start,w*7))}${H&&w<s.weeks-1?` <button type="button" class="wkbtn" data-repeat-week="${iso(addDays(s.start,w*7))}" title="Copies this week into every later week of the rota. Undo brings back what was there.">Repeat in later weeks</button>`:""}</p><div class="scroller"><table class="rota"><thead><tr><th style="text-align:left">Staff</th>`;
     for(let di=0;di<7;di++){const o=w*7+di;h+=`<th class="${di>=5?"we":""}">${DAYS[di]}<span class="dt">${fmt(addDays(s.start,o))}</span></th>`;}
     h+=`<th>Wk hrs</th></tr></thead><tbody>`;
     // real start/finish times for each day this week (regular + external cover)
@@ -649,6 +652,7 @@ function renderResults(M,ST,forced,W){
     });
     // external cover people (not on the team)
     M.externalNames.forEach(nm=>{
+      if(otherNames.has(nm))return;                 // a real person from another shop: shown under the divider below
       let wkh=0;let cells="";
       for(let di=0;di<7;di++){
         const o=w*7+di,we=di>=5;const pin=(M.pins[o]||[]).find(p=>!p.internal&&p.who===nm);
@@ -659,19 +663,39 @@ function renderResults(M,ST,forced,W){
       }
       if(wkh)h+=`<tr><td class="name">${nm} <span class="cvtag">(cover)</span></td>${cells}<td class="wk">${wkh}</td></tr>`;
     });
+    // people from other shops: their shifts here, and on every other day where they already are, so cover can be
+    // picked from the rota itself. Click a day to put them on, or their shift to change or remove it.
+    if(others.length){
+      h+=`<tr class="divrow"><td colspan="9"><b>From other shops</b> <span>click a day to put them on · their shift to change it</span></td></tr>`;
+      others.forEach(op=>{
+        let wkh=0,cells="";
+        for(let di=0;di<7;di++){
+          const o=w*7+di,we=di>=5,dt=iso(addDays(s.start,o));
+          const pin=(M.pins[o]||[]).find(p=>!p.internal&&p.who===op.name), av=op.days&&op.days[dt];
+          let inner;
+          if(pin){const tm=pin.tm||dayTimeMaps[di][op.name]||["",""];inner=`<span class="cov">${pin.hours}h<span class="tm">${tm[0]}–${tm[1]}</span></span>`;wkh+=pin.hours;}
+          else if(av)inner=`<span class="av ${av.k}"${av.title?` title="${att(av.title)}"`:""}>${xesc(av.t)}</span>`;
+          else inner=`<span class="rest" style="opacity:.4">·</span>`;
+          cells+=`<td class="cell oth ${we?"we":""}" data-other="${att(op.id)}" data-date="${dt}">${inner}</td>`;
+        }
+        h+=`<tr class="othrow"><td class="name"><a href="#" class="plink" data-pid="${att(op.id)}">${xesc(op.name)}</a></td>${cells}<td class="wk">${wkh||""}</td></tr>`;
+      });
+    }
     // cover row (accounts for cover shifts and stand-down days)
     h+=`</tbody><tfoot><tr><td class="lbl">Cover (h)</td>`;
     for(let di=0;di<7;di++){
       const o=w*7+di,we=di>=5,dayFull=DAYFULL[di];
       const pinsH=(M.pins[o]||[]).reduce((a,p)=>a+p.hours,0);
+      const dtI=iso(addDays(s.start,o)), wf=H?` data-whofree="${dtI}"`:"";
+      if(rotaClosed.includes(dtI)){h+=`<td class="closed"${wf} title="Marked closed: nobody is needed">Closed</td>`;continue;}
       if(M.standDown.has(o)){
-        h+=`<td class="cov" title="covered — team stood down">${pinsH}h cover</td>`;continue;
+        h+=`<td class="cov"${wf} title="covered — team stood down">${pinsH}h cover</td>`;continue;
       }
       const req=LENGTHS.reduce((a,L)=>a+L*((cover[s.season][dayFull]||{})[L]||0),0);
       let sched=0;staff.forEach(p=>{const sl=ST.assign[p.name].get(o);if(sl)sched+=sl.len;});
       const ext=(M.pins[o]||[]).filter(p=>!p.internal).reduce((a,p)=>a+p.hours,0);
       const total=sched+ext, short=total<req;
-      h+=`<td class="${short?"short":(we?"we":"")}" title="required ${req}h${ext?", incl. "+ext+"h cover":""}">${total}/${req}</td>`;
+      h+=`<td class="${short?"short":(we?"we":"")}"${wf} title="required ${req}h${ext?", incl. "+ext+"h cover":""}${H?" · click to see who's free":""}">${total}/${req}</td>`;
     }
     h+=`<td></td></tr></tfoot></table></div></div>`;
   }
@@ -777,7 +801,7 @@ function moveCover(person,fromO,toO){
   refreshResults();renderCoverShifts();saveState();toast(`Moved ${person} (cover) → ${DAYS[toO%7]} ${fmt(addDays(M.settings.start,toO))}`);
 }
 function tapMove(td,ref){
-  if(!picked){if(td.getAttribute("draggable")!=="true")return;picked=ref;td.classList.add('picked');}
+  if(!picked){if(td.getAttribute("draggable")!=="true"){if(window.Y2KB&&Y2KB.hosted)Y2KB.typeShift(ref.person,ref.o);return;}picked=ref;td.classList.add('picked');}
   else{const was=picked;picked=null;document.querySelectorAll('#results td.picked').forEach(x=>x.classList.remove('picked'));if(!(was.person===ref.person&&was.o===ref.o))handleMove(was,ref);}
 }
 function attachDnD(){
@@ -811,6 +835,7 @@ function insertCover(o,hours,who){
   who=(who||"").trim(); if(!who){toast("Type a name first",true);return;}
   const {M,ST}=lastRota;
   const internal=staff.some(x=>x.name===who);
+  if(!internal&&window.Y2KB&&Y2KB.hosted){Y2KB.coverFor(o,who);return;}
   if(internal&&ST.assign[who]&&ST.assign[who].get(o)){toast(`${who} already has a shift that day`,true);return;}
   snapshot();
   // persist as a cover shift so rebuilds keep it
