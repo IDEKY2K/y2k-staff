@@ -159,4 +159,41 @@ ok(/09:00.13:00/.test(await p3.locator(`td[data-edit="${freeKey}"]`).innerText()
 ok(await p3.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), 'phone: nothing wider than the screen');
 ok(p3.errs.length === 0, 'no page errors on the phone: ' + p3.errs.join('; '));
 
+// 16. people who work at more than one shop: the builder's team is the people based here. Someone who has this
+// shop as an extra place is put on by hand under the divider, and Build works around them; one of this shop's own
+// people who is down at another shop that day is left free.
+const BLW = T.groups['Brick Lane Womens'];
+const call = async (who, body) => (await fetch('http://127.0.0.1:8787/', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + T[who] }, body: JSON.stringify(body) })).json();
+await call('Sameer', { action: 'rota_save', group_id: BLW, start_date: '2027-03-01', end_date: '2027-04-04', shifts: [{ employee_id: T.ids.Dani, shift_date: '2027-03-03', start_time: '10:00', end_time: '18:00', break_minutes: 30 }] });
+const blw = await call('Sameer', { action: 'rota_get', group_id: BLW, month: '2027-03' });
+await call('Sameer', { action: 'rota_publish', period_id: blw.period.id, publish: true });
+const mc = await b.newContext({ viewport: { width: 1360, height: 900 }, acceptDownloads: true });
+await mc.route(API, async r => {
+  let body = {}; try { body = JSON.parse(r.request().postData()); } catch { /* not ours */ }
+  const x = await r.fetch({ url: 'http://127.0.0.1:8787/' });
+  if (body.action !== 'bootstrap') return r.fulfill({ response: x });
+  const j = await x.json(); j.employees.forEach(e => { if (e.id === T.ids.Mia) e.additional_locations = ['Notting Hill']; });   // Mia also works at Notting Hill
+  await r.fulfill({ response: x, body: JSON.stringify(j) });
+});
+await mc.addInitScript(([t]) => { localStorage.setItem('staff.token', t); localStorage.setItem('staff.rota.overview', 'month'); }, [T.Cam]);
+const p4 = await page(mc);
+await p4.goto('http://localhost:8123/index.html#rota?group=' + NH + '&month=2027-03'); await p4.waitForSelector('#rota-tools [data-act="edit"]:not([disabled])');
+await p4.click('[data-act="edit"]'); await p4.waitForSelector('table.ov.typing');
+ok(await count(p4, 'tr.also ~ tr [data-person="' + T.ids.Mia + '"]') === 1, 'someone with this shop as an extra place has a row under the divider');
+await p4.locator(`td[data-edit="${T.ids.Mia}|2027-03-02"]`).click(); await p4.keyboard.type('11-7'); await p4.keyboard.press('Enter'); await p4.keyboard.press('Escape');
+await p4.click('[data-act="setup"]'); await p4.waitForSelector('#rota-panel.open'); await p4.waitForFunction(() => { const f = document.querySelector('#rota-panel iframe'); return f && f.contentWindow.Y2KB && f.contentDocument.querySelectorAll('#staffBody tr').length; });
+const f4 = p4.frames().find(f => /builder\.html/.test(f.url()));
+const team = await f4.evaluate(() => [...document.querySelectorAll('#staffBody tr input[data-f="name"], #staffBody tr td:first-child input')].map(i => i.value));
+ok(team.length === 5 && !team.includes('Mia'), 'the builder’s team is the five based here, not Mia: ' + team.join(', '));
+await p4.click('#rota-panel [data-act="build"]'); await p4.waitForFunction(() => document.querySelectorAll('td[data-edit].in').length > 20);
+ok(await count(p4, `td[data-edit^="${T.ids.Mia}|"].in`) === 1 && await count(p4, `td[data-edit="${T.ids.Mia}|2027-03-02"].in`) === 1, 'Build left her one typed shift and gave her no others');
+ok(await count(p4, `td[data-edit="${T.ids.Dani}|2027-03-03"].in`) === 0 && await count(p4, `td[data-edit="${T.ids.Dani}|2027-03-03"].away`) === 1, 'Dani is at Brick Lane Womens on the 3rd, so Build left her free here');
+ok(await count(p4, `td[data-edit^="${T.ids.Dani}|"].in`) > 0, 'and still placed her on other days');
+await p4.click('details.more summary');
+const [dl] = await Promise.all([p4.waitForEvent('download'), p4.click('[data-act="csv"]')]);
+const csv = fs.readFileSync(await dl.path(), 'utf8'), line = (re) => csv.split('\n').find(l => re.test(l)) || '';
+ok(/11:00-19:00/.test(line(/^"Mia \(BL Womens\) \(cover\)"/)), 'the download lists her as cover with the times typed: ' + line(/^"Mia/).slice(0, 80));
+ok(/Cover for BL Womens 10:00.18:00/.test(line(/^"Dani"/)), 'and shows where Dani is that day');
+ok(p4.errs.length === 0, 'no page errors with multi-shop people: ' + p4.errs.join('; '));
+
 console.log(pass + ' passed, ' + fail + ' failed'); await b.close(); if (fail) process.exit(1);

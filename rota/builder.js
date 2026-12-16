@@ -24,6 +24,9 @@ let cover={normal:{},holiday:{}};   // cover[season][dayFull] = {8:n,6:n,4:n}
 let ops={};                        // ops[dayFull] = {open,close,early,earlyWho}
 let timing={preOpen:15,postClose:15,brk:30,thresh:6};  // clock buffers & unpaid break
 let coverShifts=[];                 // one-off cover: {who,date,hours,wholeDay}
+// From the rota page, never saved in the setup:
+let rotaCover=[];                   // shifts already on this rota for people based at another shop: {who,date,hours,tm:[start,end]}
+let rotaAway=[];                    // this team's shifts at another shop (published there): {who,date,hours,label,tm}
 let covSeasonTab="normal";
 let lastRota=null;
 
@@ -226,13 +229,23 @@ function buildModel(){
   });
   // one-off cover shifts: pins (fixed), stand-down days, external people
   const pins={}, standDown=new Set(), externalNames=[];
-  coverShifts.forEach(c=>{
+  coverShifts.concat(rotaCover).forEach(c=>{
     if(!c.who||!c.date)return;
-    const o=offsetOf(c.date); if(o<0||o>=N)return;
+    const o=offsetOf(c.date); if(!(o>=0&&o<N))return;
     const internal=staff.some(s=>s.name===c.who);
     if(!internal && !externalNames.includes(c.who))externalNames.push(c.who);
-    (pins[o]=pins[o]||[]).push({who:c.who,hours:+c.hours||0,internal});
+    (pins[o]=pins[o]||[]).push({who:c.who,hours:+c.hours||0,internal,tm:c.tm||null});
     if(c.wholeDay)standDown.add(o);
+  });
+  // a day at another shop: not free here, and its hours count toward the person's week
+  const away={};
+  staff.forEach(s=>{away[s.name]=new Map();});
+  rotaAway.forEach(a=>{
+    if(!away[a.who]||!a.date)return;
+    const o=offsetOf(a.date); if(!(o>=0&&o<N))return;
+    const was=away[a.who].get(o);
+    away[a.who].set(o,{hours:(was?was.hours:0)+(+a.hours||0),label:a.label||"Away",tm:was?was.tm:a.tm||null});
+    unavail[a.who].add(o);
   });
   // slots per offset (skip stand-down days; subtract cover from the requirement)
   const slots=[]; // {o,day,dayFull,len,week}
@@ -248,8 +261,20 @@ function buildModel(){
     });
     LENGTHS.forEach(L=>{for(let k=0;k<req[L];k++)slots.push({o,day:DAYS[o%7],dayFull,len:L,week:wk});});
   }
-  return {settings,holiday,unavail,prefOff,prefWork,prefLen,prefTime,avoidLen,slots,pins,standDown,externalNames};
+  return {settings,holiday,unavail,prefOff,prefWork,prefLen,prefTime,avoidLen,slots,pins,standDown,externalNames,away};
 }
+// Days at another shop go into the week's hours and days (and the run of days worked) before anything is placed here
+function seedAway(M,ST){
+  Object.keys(M.away||{}).forEach(name=>{M.away[name].forEach((a,o)=>{
+    const wk=Math.floor(o/7);
+    ST.worked[name].add(o);
+    ST.wkHours[name][wk]=(ST.wkHours[name][wk]||0)+a.hours;
+    ST.wkDays[name][wk]=(ST.wkDays[name][wk]||0)+1;
+    ST.total[name]=(ST.total[name]||0)+a.hours;
+    if(o%7>=5)ST.weekend[name]++;
+  });});
+}
+function awayText(M,name,o){const a=M.away&&M.away[name]&&M.away[name].get(o);return a?a.label+(a.tm?" "+a.tm[0]+"–"+a.tm[1]:""):"";}
 
 function planWeekendOff(M){
   const {settings}=M, forced={};
@@ -343,6 +368,7 @@ function mulberry(a){return function(){a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a
 function solveOnce(M,forced,seed){
   const rng=mulberry(seed);
   const ST=newState();
+  seedAway(M,ST);
   // fix internal cover pins first (count toward their hours/days, block other shifts that day)
   Object.keys(M.pins||{}).forEach(o=>{o=+o;(M.pins[o]).forEach(p=>{
     if(!p.internal)return;
@@ -562,6 +588,13 @@ function holidayRanges(name,M){
   if(a!==null)out.push([a,b]);
   return out.map(([x,y])=>x===y?fmt(addDays(s.start,x)):fmt(addDays(s.start,x))+"–"+fmt(addDays(s.start,y)));
 }
+// A day's start and finish times: worked out from opening hours, unless a shift carries its own (typed or uploaded)
+function timesOn(M,ST,o){
+  const map=dayTimes(DAYFULL[o%7],workedOn(M,ST,o));
+  staff.forEach(p=>{const sl=ST.assign[p.name]&&ST.assign[p.name].get(o);if(sl&&sl.tm)map[p.name]=sl.tm;});
+  (M.pins[o]||[]).forEach(p=>{if(p.tm)map[p.who]=p.tm;});
+  return map;
+}
 function workedOn(M,ST,o){
   const w=[];
   staff.forEach(p=>{const sl=ST.assign[p.name].get(o);if(sl)w.push({name:p.name,role:p.role,len:sl.len,pref:M.prefTime&&M.prefTime[p.name]});});
@@ -597,7 +630,7 @@ function renderResults(M,ST,forced,W){
     h+=`<th>Wk hrs</th></tr></thead><tbody>`;
     // real start/finish times for each day this week (regular + external cover)
     const dayTimeMaps={};
-    for(let di=0;di<7;di++){dayTimeMaps[di]=dayTimes(DAYFULL[di],workedOn(M,ST,w*7+di));}
+    for(let di=0;di<7;di++){dayTimeMaps[di]=timesOn(M,ST,w*7+di);}
     staff.forEach(p=>{
       h+=`<tr><td class="name">${p.id?`<a href="#" class="plink" data-pid="${p.id}">${p.name}</a>`:p.name}</td>`;
       for(let di=0;di<7;di++){
@@ -605,6 +638,7 @@ function renderResults(M,ST,forced,W){
         let inner;
         if(sl){const tm=sl.tm||dayTimeMaps[di][p.name]||["",""];inner=`<span class="${sl.pinned?"cov":"sh"}" ${sl.pinned?"":`style="background:${lenColor(sl.len)}"`}>${sl.len}h<span class="tm">${tm[0]}–${tm[1]}</span></span>`;}
         else if(M.holiday[p.name].has(o)&&holidayPaid(p.name,o,M))inner=`<span class="hol">H</span>`;
+        else if(awayText(M,p.name,o))inner=`<span class="una">${awayText(M,p.name,o)}</span>`;
         else if(M.unavail[p.name].has(o))inner=`<span class="una">—</span>`;
         else inner=`<span class="rest">OFF</span>`;
         h+=`<td class="cell ${we?"we":""}" data-person="${p.name}" data-o="${o}" ${sl?'draggable="true"':''}>${inner}</td>`;
@@ -923,8 +957,8 @@ $("csvBtn").onclick=()=>{
   rows.push(hdr);
   // precompute real times per day
   const tmaps={};
-  for(let o=0;o<s.N;o++)tmaps[o]=dayTimes(DAYFULL[o%7],workedOn(M,ST,o));
-  staff.forEach(p=>{let tot=0;const row=[p.name];for(let o=0;o<s.N;o++){const sl=ST.assign[p.name].get(o);if(sl){const tm=tmaps[o][p.name]||["",""];row.push(sl.len+"h "+tm[0]+"-"+tm[1]);tot+=sl.len;}else if(M.holiday[p.name].has(o))row.push("H");else if(M.unavail[p.name].has(o))row.push("U");else row.push("OFF");}row.push(tot);rows.push(row);});
+  for(let o=0;o<s.N;o++)tmaps[o]=timesOn(M,ST,o);
+  staff.forEach(p=>{let tot=0;const row=[p.name];for(let o=0;o<s.N;o++){const sl=ST.assign[p.name].get(o);if(sl){const tm=tmaps[o][p.name]||["",""];row.push(sl.len+"h "+tm[0]+"-"+tm[1]);tot+=sl.len;}else if(M.holiday[p.name].has(o))row.push("H");else if(awayText(M,p.name,o))row.push(awayText(M,p.name,o));else if(M.unavail[p.name].has(o))row.push("U");else row.push("OFF");}row.push(tot);rows.push(row);});
   (M.externalNames||[]).forEach(nm=>{let tot=0;const row=[nm+" (cover)"];for(let o=0;o<s.N;o++){const pin=(M.pins[o]||[]).find(p=>!p.internal&&p.who===nm);if(pin){const tm=tmaps[o][nm]||["",""];row.push(pin.hours+"h "+tm[0]+"-"+tm[1]);tot+=pin.hours;}else row.push("");}row.push(tot);rows.push(row);});
   // hours-worked summary for the period
   rows.push([]);rows.push(["Hours worked — summary ("+s.weeks+"-week period)"]);
@@ -1027,7 +1061,7 @@ function buildXlsx(){
   if(!lastRota)return;const {M,ST,forced}=lastRota;const s=M.settings;
   const W=buildWarnings(M,ST,forced);
   const tm={};
-  for(let o=0;o<s.N;o++){const wk=[];staff.forEach(p=>{const sl=ST.assign[p.name].get(o);if(sl)wk.push({name:p.name,role:p.role,len:sl.len});});(M.pins[o]||[]).forEach(p=>{if(!p.internal)wk.push({name:p.who,role:"Cover",len:p.hours});});tm[o]=dayTimes(DAYFULL[o%7],wk);}
+  for(let o=0;o<s.N;o++)tm[o]=timesOn(M,ST,o);
   const R=[];
   R.push([C(`${s.store} — ${s.season==="holiday"?"Holiday period":"Normal"} rota — ${fmt(s.start)} to ${fmt(addDays(s.start,s.N-1))}`,XS.title)]);
   R.push([]);
@@ -1040,6 +1074,7 @@ function buildXlsx(){
       for(let di=0;di<7;di++){const o=w*7+di;const sl=ST.assign[p.name].get(o);
         if(sl){const t=tm[o][p.name]||["",""];row.push(C(`${sl.len}h ${t[0]}–${t[1]}`,sl.pinned?XS.cov:XS.shift));}
         else if(M.holiday[p.name].has(o))row.push(C("H",XS.hol));
+        else if(awayText(M,p.name,o))row.push(C(awayText(M,p.name,o),XS.off));
         else if(M.unavail[p.name].has(o))row.push(C("U",XS.off));
         else row.push(C("OFF",XS.off));
       }

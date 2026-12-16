@@ -110,6 +110,7 @@
   function loadShifts(list) {
     readTiming();
     var M = buildModel(), forced = planWeekendOff(M), ST = newState(), skipped = 0;
+    seedAway(M, ST);
     var byId = {}; staff.forEach(function (p) { if (p.id) byId[p.id] = p; });
     (list || []).forEach(function (sh) {
       var p = byId[sh.employee_id]; if (!p) { skipped++; return; }
@@ -193,6 +194,12 @@
     });
   }
 
+  function setExtra(extra) {
+    var nameOf = {}; staff.forEach(function (p) { nameOf[p.id] = p.name; });
+    rotaCover = ((extra && extra.cover) || []).map(function (c) { return { who: c.who, date: c.date, hours: c.hours, wholeDay: false, tm: c.tm }; });
+    rotaAway = ((extra && extra.away) || []).map(function (a) { return { who: nameOf[a.employee_id], date: a.date, hours: a.hours, label: a.label, tm: a.tm }; }).filter(function (a) { return a.who; });
+  }
+
   window.Y2KB = {
     rendered: function () { if (!loading) setDirty(true); if (host) host.resize(); },
     typeShift: typeShift,
@@ -200,15 +207,21 @@
     afterImport: function () { staff = mergeStaff(staff); requests = remapRequests(requests); },
     /* For the rota page, which keeps the rota itself and uses this page as the engine behind it. */
     // Build the rota from the setup (again = another way to fill it): the shifts with their times, and the checks
-    build: function (again) {
-      if (!staff.length) return { error: 'Nobody is on this rota yet. Add people in Admin, Teams and rotas.' };
-      if (again && lastRota) $('regenerate').onclick(); else generate(false);
-      return { shifts: collect().shifts, checks: checksOut(lastRota.W), open: lastRota.ST.unfilled.length };
+    // extra = what the rota page knows and the setup doesn't: cover (people from other shops already on this rota,
+    // who count toward the day) and away (this team's days at another shop, which Build leaves free)
+    build: function (again, extra) {
+      if (!staff.length) return { error: 'Nobody is based at this shop yet, so there is no one to build for. People from other shops are put on by hand.' };
+      setExtra(extra); readTiming();
+      var M = buildModel(), forced = planWeekendOff(M), ST = again ? solveBest(M, forced, Date.now() >>> 0) : solve(M, forced), W = buildWarnings(M, ST, forced);
+      lastRota = { M: M, ST: ST, forced: forced, W: W };
+      undoStack = []; updateUndoBtn();
+      renderResults(M, ST, forced, W);
+      return { shifts: collect().shifts, checks: checksOut(W), open: ST.unfilled.length };
     },
     // The checks for shifts as they stand now (typed or moved by hand on the rota page)
-    check: function (shifts) { loadShifts(shifts); return checksOut(lastRota.W); },
-    exportAs: function (kind, shifts) {
-      loadShifts(shifts);
+    check: function (shifts, extra) { setExtra(extra); loadShifts(shifts); return checksOut(lastRota.W); },
+    exportAs: function (kind, shifts, extra) {
+      setExtra(extra); loadShifts(shifts);
       if (kind === 'xlsx') $('xlsxBtn').onclick();
       else if (kind === 'csv') $('csvBtn').onclick();
       else { document.body.classList.add('printing'); window.print(); setTimeout(function () { document.body.classList.remove('printing'); }, 500); }

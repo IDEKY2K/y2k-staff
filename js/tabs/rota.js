@@ -73,9 +73,11 @@
    * server until Save. The builder (rota/builder.html, in a frame) is the engine behind Build and the Setup
    * panel: it is fetched the first time either is used and stays off screen otherwise. */
   Y.rotaHost = {
+    // The builder's team is the people based at this shop. Anyone from another shop (it's one of their extra
+    // places, or they're covering) is put on by hand, under the divider: Build works around them, never places them.
     context: function () {
-      var g = group(), d = s.data, mem = membersOf(g);
-      return { group: g, period: d.period, members: mem, setup: d.setup, readonly: false, panel: true, shifts: shiftsNow(), timeOff: timeOff(mem) };
+      var g = group(), d = s.data, mem = homeOf(g);
+      return { group: g, period: d.period, members: mem, setup: d.setup, readonly: false, panel: true, shifts: s.draft ? teamShifts() : [], timeOff: timeOff(mem) };
     },
     saveSetup: function (cfg) {
       if (s.data) s.data.setup = cfg;
@@ -92,7 +94,27 @@
   // The shifts on screen: the draft while editing, otherwise what's saved
   function shiftsNow() { return editing() ? s.draft : (s.data && s.data.shifts) || []; }
   function plain(x) { return { employee_id: x.employee_id, shift_date: x.shift_date, start_time: hm5(x.start_time), end_time: hm5(x.end_time), break_minutes: x.break_minutes == null ? null : x.break_minutes, note: x.note || null }; }
-  function ownIds() { var o = {}; membersOf(group()).forEach(function (m) { o[m.id] = 1; }); return o; }
+  // A shop's own people: based there. (Y.membersOf also lists people who have it as an extra place.)
+  function homeOf(g) {
+    var here = g ? Y.storeName(g.store_id) : '';
+    return membersOf(g).filter(function (m) { var pp = person(m.id); return !!pp && pp.location === here; });
+  }
+  function ownIds() { var o = {}; homeOf(group()).forEach(function (m) { o[m.id] = 1; }); return o; }
+  function paidHours(x) { return Math.round(Math.max(0, mins(x.end_time) - mins(x.start_time) - (x.break_minutes || 0)) / 15) / 4; }
+  // What the builder can't know from its setup: who from another shop is already on this rota (they count toward
+  // the day's cover), and which days this shop's own people are at another shop (Build leaves those free)
+  function extraFor() {
+    var mine = ownIds(), names = {}, cover = [], away = [];
+    s.draft.forEach(function (x) {
+      var pp = person(x.employee_id); if (mine[x.employee_id] || !pp) return;
+      if (!names[pp.id]) { var n = Y.first(pp) + ' (' + (pp.location ? Y.shortPlace(pp.location) : 'cover') + ')', k = 2, base = n; while (Object.keys(names).some(function (id) { return names[id] === n; })) n = base + ' ' + k++; names[pp.id] = n; }
+      cover.push({ who: names[pp.id], date: x.shift_date, hours: paidHours(x), tm: [hm5(x.start_time), hm5(x.end_time)] });
+    });
+    (s.data.elsewhere || s.data._away || []).forEach(function (x) {
+      if (mine[x.employee_id]) away.push({ employee_id: x.employee_id, date: x.shift_date, hours: paidHours(x), label: awayLabel(x, person(x.employee_id)), tm: [hm5(x.start_time), hm5(x.end_time)] });
+    });
+    return { cover: cover, away: away };
+  }
   function sorted(list) { return list.map(plain).map(function (x) { return JSON.stringify(x); }).sort().join(); }
   function startDraft() { s.draft = (s.data.shifts || []).map(plain); s.undo = []; s.checks = null; s.built = false; s.dirty = false; }
   function pushUndo() { s.undo.push(JSON.stringify(s.draft)); if (s.undo.length > 60) s.undo.shift(); }
@@ -281,7 +303,7 @@
     s.building = true; tools();
     getEngine().then(function (B) {
       s.building = false;
-      var r = B.build(again);
+      var r = B.build(again, extraFor());
       if (r.error) { tools(); Y.toast(r.error); return; }
       var mine = ownIds();
       pushUndo();
@@ -297,12 +319,13 @@
     if (!engine || !editing()) return;
     checkTimer = setTimeout(function () {
       var pr = engine; if (!pr || !editing()) return;
-      pr.then(function (B) { if (engine !== pr || !editing()) return; s.checks = B.check(teamShifts()); checksPaint(); }).catch(function () {});
+      pr.then(function (B) { if (engine !== pr || !editing()) return; s.checks = B.check(teamShifts(), extraFor()); checksPaint(); }).catch(function () {});
     }, 500);
   }
   function teamShifts() { var mine = ownIds(); return s.draft.filter(function (x) { return mine[x.employee_id]; }); }
   function exportAs(kind) {
-    getEngine().then(function (B) { B.exportAs(kind, editing() ? teamShifts() : (s.data.shifts || []).map(plain)); }).catch(function (e) { Y.toast(e.message); });
+    if (!editing()) return;
+    getEngine().then(function (B) { B.exportAs(kind, teamShifts(), extraFor()); }).catch(function (e) { Y.toast(e.message); });
   }
   function checksHtml() {
     var list = editing() ? s.checks : null; if (!list || !list.length) return '';
