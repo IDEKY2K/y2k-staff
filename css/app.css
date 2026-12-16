@@ -347,6 +347,24 @@ body[data-tab="rota"] .view, body[data-tab="people"] .view, body[data-tab="holid
 .pdot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin: 0 5px 1px 0; vertical-align: middle; }
 /* long lists: the browser skips laying out letters that are off screen */
 #plist .lgrp { content-visibility: auto; contain-intrinsic-size: auto 240px; }
+/* ---------- people: small tidy-ups (15 Dec) ---------- */
+.bday-row { gap: 8px; }
+.bd-card { display: inline-flex; align-items: center; gap: 9px; width: auto; padding: 5px 14px 5px 5px; border-radius: 999px; }
+.bd-card .av { width: 32px; height: 32px; font-size: 11px; box-shadow: 0 0 0 2px var(--surface), 0 0 0 3.5px var(--warn); }
+.bd-t { display: grid; line-height: 1.15; }
+.bd-t b { font-size: 13.5px; }
+.bd-t span { font-size: 11.5px; color: var(--muted); }
+.people-tools .seg button { white-space: nowrap; }
+@media (max-width: 700px) {
+  .people-tools { flex-wrap: nowrap; }
+  .people-tools .seg { overflow-x: auto; scrollbar-width: none; min-width: 0; }
+  #padd { width: 38px; height: 38px; min-height: 38px; padding: 0; font-size: 22px; font-weight: 500; flex: none; margin-left: auto; }
+  #padd .lbl { display: none; }
+}
+/* profile: quick contact buttons, no empty sections, plain figures for times */
+.panel-acts .btn.quick { background: var(--accent-soft); border-color: transparent; color: var(--accent); }
+.panel .mini-tiles { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+table.prota td.mono { font-family: var(--font); font-variant-numeric: tabular-nums; }
 
 /* ---------- people: grid ---------- */
 .hint-line { margin: 0 0 8px; }
@@ -1456,22 +1474,3 @@ table.sum tr:last-child td { border-bottom: 0; }
 iframe.builder { display: block; width: 100%; min-height: 400px; border: 0; background: transparent; }
 .builder-rules { margin: 4px 0 18px; }
 @media print { .builder-rules { display: none !important; } }
-
-/* ---------- people: small tidy-ups (15 Dec) ---------- */
-.bday-row { gap: 8px; }
-.bd-card { display: inline-flex; align-items: center; gap: 9px; width: auto; padding: 5px 14px 5px 5px; border-radius: 999px; }
-.bd-card .av { width: 32px; height: 32px; font-size: 11px; box-shadow: 0 0 0 2px var(--surface), 0 0 0 3.5px var(--warn); }
-.bd-t { display: grid; line-height: 1.15; }
-.bd-t b { font-size: 13.5px; }
-.bd-t span { font-size: 11.5px; color: var(--muted); }
-.people-tools .seg button { white-space: nowrap; }
-@media (max-width: 700px) {
-  .people-tools { flex-wrap: nowrap; }
-  .people-tools .seg { overflow-x: auto; scrollbar-width: none; min-width: 0; }
-  #padd { width: 38px; height: 38px; min-height: 38px; padding: 0; font-size: 22px; font-weight: 500; flex: none; margin-left: auto; }
-  #padd .lbl { display: none; }
-}
-/* profile: quick contact buttons, no empty sections, plain figures for times */
-.panel-acts .btn.quick { background: var(--accent-soft); border-color: transparent; color: var(--accent); }
-.panel .mini-tiles { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-table.prota td.mono { font-family: var(--font); font-variant-numeric: tabular-nums; }
