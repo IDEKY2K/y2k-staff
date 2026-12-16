@@ -136,22 +136,26 @@
     return skipped;
   }
 
-  // What the floor needs and nobody is down for, for shifts typed or moved by hand (Build works these out as it goes):
-  // each shift on a day takes the needed shift closest to it in length, and what's left over is open.
+  // What the floor needs and nobody is down for, worked out from who is on right now. Build makes this list as it goes,
+  // but a shift typed, dragged, added or removed by hand has to change it too, or a day keeps asking for cover it
+  // already has. Each person on a day (the team, and cover from outside) takes the needed shift closest to theirs in
+  // length; what's left over is open. A shift a little short of the length it fills (an 8h need met by 11 to 7 with
+  // a break) still fills it.
   function openSlots(M, ST) {
-    var need = {};
-    M.slots.forEach(function (sl) { (need[sl.o] = need[sl.o] || []).push(sl); });
-    ST.unfilled = [];
-    Object.keys(need).forEach(function (o) {
-      var left = need[o].slice(), on = [];
-      staff.forEach(function (p) { var sl = ST.assign[p.name].get(+o); if (sl && !sl.pinned) on.push(sl.len); });
-      on.sort(function (a, b) { return b - a; }).forEach(function (len) {
+    var s = M.settings; ST.unfilled = [];
+    for (var o = 0; o < s.N; o++) {
+      if (M.standDown.has(o)) continue;
+      var c = cover[s.season][DAYFULL[o % 7]] || {}, left = [], on = [];
+      LENGTHS.forEach(function (L) { for (var k = 0; k < (c[L] || 0); k++) left.push(L); });
+      (M.pins[o] || []).forEach(function (pn) { if (!pn.internal) on.push(pn.hours); });
+      staff.forEach(function (p) { var sl = ST.assign[p.name] && ST.assign[p.name].get(o); if (sl) on.push(sl.len); });
+      on.sort(function (x, y) { return y - x; }).forEach(function (len) {
         var best = -1, gap = 1e9;
-        left.forEach(function (sl, i) { var g = Math.abs(sl.len - len); if (g < gap) { gap = g; best = i; } });
+        left.forEach(function (L, i) { var g = Math.abs(L - len); if (g < gap) { gap = g; best = i; } });
         if (best >= 0) left.splice(best, 1);
       });
-      left.forEach(function (sl) { ST.unfilled.push(sl); });
-    });
+      left.forEach(function (L) { ST.unfilled.push(slotAt(o, L)); });
+    }
     ST.unfilled.sort(function (a, b) { return a.o - b.o || b.len - a.len; });
   }
 
@@ -302,6 +306,7 @@
       if (host) host.resize();
     },
     typeShift: typeShift,
+    openSlots: openSlots,
     save: save,
     hosted: false,
     // the people from other shops on this rota (their shifts here, and where else they are), for the rows under the team

@@ -161,7 +161,7 @@
     (s.data.elsewhere || s.data._away || []).forEach(function (x) {
       if (mine[x.employee_id]) away.push({ employee_id: x.employee_id, date: x.shift_date, hours: paidHours(x), label: awayLabel(x, person(x.employee_id)), tm: [hm5(x.start_time), hm5(x.end_time)] });
     });
-    var out = { cover: cover, away: away, closed: (setupNow().closed || []).slice() };
+    var out = { cover: cover, away: away, closed: closedDays() };
     // In the Builder: a row each for the people from other shops who work here too (this shop is one of their extra
     // places, or they are already on this rota), with where they are on every other day: at another shop (drafts
     // included), off, free, or not known because their own shop's rota isn't made yet
@@ -967,6 +967,15 @@
   function paidMins(x) { return Math.max(0, mins(x.end_time) - mins(x.start_time) - (x.break_minutes || 0)); }
   function setupNow() { return (s.data && s.data.setup) || {}; }
   function lengths() { var l = (setupNow().lengths || []).map(Number).filter(function (x) { return x > 0; }); return (l.length ? l : [8, 6, 4]).sort(function (a, b) { return b - a; }); }
+  // Every shop is shut on these two days, every year (Sameer, 16 Dec 2026): nobody is needed and Build leaves them empty
+  var SHUT = { '12-25': 'Christmas Day', '01-01': 'New Year’s Day' };
+  function shutName(dt) { return SHUT[String(dt).slice(5)] || ''; }
+  // The days nobody is needed on this rota: the two every shop is shut, and any this shop was marked closed
+  function closedDays() {
+    var p = s.data.period, out = (setupNow().closed || []).slice();
+    days(p.start_date, p.end_date).forEach(function (dt) { if (shutName(dt) && out.indexOf(dt) < 0) out.push(dt); });
+    return out.sort();
+  }
   function needs() {
     var st = setupNow(), season = (st.settings && st.settings.season) || 'normal', cov = st.cover && st.cover[season], lens = lengths(), stand = {};
     (st.coverShifts || []).forEach(function (c) { if (c.wholeDay && c.date) stand[c.date] = 1; });
@@ -977,6 +986,7 @@
     if (oh && Object.keys(oh).length) DAYKEY.forEach(function (k, i) { if (!oh[k]) closed[i] = 1; });
     return function (dt) {
       var dw = d0(dt).getUTCDay(), c = cov && cov[DAYFULL[dw]], out = [];
+      if (shutName(dt)) return { n: 0, hours: 0, lens: [], set: !!cov, stood: true, closed: true, fixed: shutName(dt) };
       if (stand[dt]) return { n: 0, hours: 0, lens: [], set: !!cov, stood: true, closed: stand[dt] === 2 };
       if (c) lens.forEach(function (L) { for (var i = 0; i < (+c[L] || 0); i++) out.push(L); });
       else if (closed[dw]) out = [];
@@ -1125,7 +1135,7 @@
       function paint() {
         var c = coverDays()[dt], sg = suggest(dt), list = candidates(dt), can = list.filter(function (x) { return x.ok; }), no = list.filter(function (x) { return !x.ok; });
         var on = c.list.slice().sort(function (a, b) { return a.start_time < b.start_time ? -1 : 1; });
-        var needTxt = c.need.closed ? 'The shop is marked closed that day, so nobody is needed.' : c.need.stood ? 'The team is stood down that day (Setup, Cover and fixed shifts).' : 'The floor needs ' + c.need.n + (c.need.set ? ' (' + c.need.lens.map(function (L) { return L + 'h'; }).join(' + ') + ', from Setup)' : ' (the starting figure: set your own under Setup, What the floor needs each day)') + '.';
+        var needTxt = c.need.fixed ? 'Every shop is closed on ' + c.need.fixed + ', so nobody is needed.' : c.need.closed ? 'The shop is marked closed that day, so nobody is needed.' : c.need.stood ? 'The team is stood down that day (Setup, Cover and fixed shifts).' : 'The floor needs ' + c.need.n + (c.need.set ? ' (' + c.need.lens.map(function (L) { return L + 'h'; }).join(' + ') + ', from Setup)' : ' (the starting figure: set your own under Setup, What the floor needs each day)') + '.';
         var row = function (x) {
           var t = suggest(dt, null), label = Y.shiftTime(t.start, t.end);
           return '<div class="fill-row' + (x.ok ? '' : ' no') + '"><span class="who"><b>' + esc(x.m.name) + '</b><small>' + esc(x.ok ? x.notes.join(' · ') : x.why) + (x.ok && x.warn ? ' <em>' + esc(x.warn) + '</em>' : '') + '</small></span>' +
@@ -1133,6 +1143,7 @@
         };
         var mine = can.filter(function (x) { return x.home; }), other = can.filter(function (x) { return !x.home; });
         dl.querySelector('[data-x="closed"]').textContent = c.need.closed ? 'The shop is open that day' : 'The shop is closed that day';
+        dl.querySelector('[data-x="closed"]').hidden = !!c.need.fixed;
         box.innerHTML = '<h2>' + esc(niceDate(dt)) + ' at ' + esc(g.name) + '</h2>' +
           '<p class="fill-state ' + (c.short ? 'bad' : 'ok') + '">' + esc(c.short ? c.short + '.' : c.need.closed ? 'Closed.' : c.n + ' on, which covers it.') + ' <span class="muted">' + esc(needTxt) + '</span></p>' +
           (on.length ? '<p class="muted small">On so far: ' + on.map(function (x) { var pp = person(x.employee_id); return esc((pp ? Y.first(pp) : 'Someone') + ' ' + Y.shiftTime(x.start_time, x.end_time)); }).join(', ') + '</p>' : '') +
