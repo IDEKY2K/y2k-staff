@@ -196,4 +196,62 @@ ok(/11:00-19:00/.test(line(/^"Mia \(BL Womens\) \(cover\)"/)), 'the download lis
 ok(/Cover for BL Womens 10:00.18:00/.test(line(/^"Dani"/)), 'and shows where Dani is that day');
 ok(p4.errs.length === 0, 'no page errors with multi-shop people: ' + p4.errs.join('; '));
 
+// 17. building around the people from other shops: they sit at the bottom under the divider (a manager too), the
+// builder holds no hours for them, and each of their days shows where they already are, their time off, or that
+// they're free. April: Brick Lane Womens has a two-week draft; Mia and Lou also work at Notting Hill.
+for (const n of ['Mia', 'Lou']) await call('Sameer', { action: 'emp_save', id: T.ids[n], employee: { additional_locations: ['Notting Hill'] } });
+const s17 = (n, d, a, e) => ({ employee_id: T.ids[n], shift_date: d, start_time: a, end_time: e, break_minutes: 30 });
+const bl4 = await call('Sameer', { action: 'rota_save', group_id: BLW, start_date: '2027-04-05', end_date: '2027-04-18', shifts: [s17('Mia', '2027-04-06', '10:00', '18:00'), s17('Mia', '2027-04-07', '10:00', '18:00'), s17('Mia', '2027-04-10', '11:00', '19:00'), s17('Lou', '2027-04-05', '09:30', '17:30')] });
+await call('Sameer', { action: 'holiday_save', employee_id: T.ids.Mia, start_date: '2027-04-08', end_date: '2027-04-09', days: 2, type: 'holiday' });
+const APR = 'http://localhost:8123/index.html#rota?group=' + NH + '&month=2027-04', mia = (d) => `td[data-edit="${T.ids.Mia}|${d}"]`;
+const c17 = await context(false), p5 = await page(c17);
+await p5.goto(APR); await p5.waitForSelector('#rota-tools [data-act="edit"]:not([disabled])');
+const order = await p5.evaluate(([g]) => window.Y2K.membersOf(window.Y2K.state().groups.find(x => x.id === g)).map(p => (p.preferred_name || p.full_name).split(' ')[0]), [NH]);
+ok(order.slice(-2).join() === 'Lou,Mia' && order[0] === 'Cam', 'people with this shop as an extra place come last, a manager among them too: ' + order.join(', '));
+ok(await count(p5, 'td.free') === 0 && await count(p5, '.avail-key') === 0, 'reading the rota shows no availability');
+await p5.click('[data-act="edit"]'); await p5.waitForSelector('table.ov.typing');
+const rowNames = await p5.locator('table.ov tbody tr').evaluateAll(trs => trs.map(tr => tr.classList.contains('also') ? '|' : tr.classList.contains('foot') ? '' : tr.querySelector('.link').textContent).filter(Boolean));
+ok(rowNames.join(' ') === 'Cam Jo Dani Ivy Kit | Lou Mia', 'editing: own people, the divider, then the people from other shops: ' + rowNames.join(' '));
+ok(await count(p5, mia('2027-04-06') + '.away.draft') === 1 && /At BL Womens\s*10:00.18:00/.test(await p5.locator(mia('2027-04-06')).innerText()), 'a day she is down at her own shop says so, marked as a draft: ' + (await p5.locator(mia('2027-04-06')).innerText()).replace(/\s+/g, ' '));
+ok(await count(p5, mia('2027-04-05') + '.free.soft') === 1, 'a day with nothing down shows Free (so far: that rota is a draft)');
+ok(await count(p5, `td[data-tap="${T.ids.Mia}|2027-04-08"].hol`) === 1 && await count(p5, mia('2027-04-08')) === 0, 'her holiday shows and can’t be typed over');
+ok(!/off/.test(await p5.locator('table.ov tr.foot').innerText()), 'her holiday isn’t counted as one of this shop’s people off');
+ok(await count(p5, `td[data-edit^="${T.ids.Cam}|"].free`) === 0 && await count(p5, '.avail-key') === 1, 'the shop’s own people aren’t marked free; the key explains the marks');
+ok(/\+22\.5h/.test(await p5.locator(`tr:has([data-person="${T.ids.Mia}"]) td.tot`).innerText()), 'her week’s hours elsewhere show by her row');
+await p5.click('[data-gnav="1"]'); await p5.click('[data-gnav="1"]');
+ok(await count(p5, mia('2027-04-19') + '.unk') === 1 && /isn.t made yet/.test(await p5.locator(mia('2027-04-19')).getAttribute('title')), 'a week her own shop has no rota for is marked as not known, not free');
+await call('Sameer', { action: 'rota_publish', period_id: bl4.period.id, publish: true });
+await p5.click('[data-gnav="-1"]'); await p5.click('[data-gnav="-1"]'); await p5.reload(); await p5.waitForSelector('#rota-tools [data-act="edit"]:not([disabled])');
+await p5.click('[data-act="edit"]'); await p5.waitForSelector('table.ov.typing');
+ok(await count(p5, mia('2027-04-06') + '.away:not(.draft)') === 1 && await count(p5, mia('2027-04-05') + '.free:not(.soft)') === 1, 'once that rota is out, the marks are firm');
+await p5.locator(mia('2027-04-06')).click(); await p5.keyboard.type('12-8'); await p5.keyboard.press('Enter');
+ok(/Mia is already down at BL Womens 10:00 to 18:00/.test(await p5.locator('#toast').innerText()), 'typing over a day she is down elsewhere is allowed, with a word: ' + await p5.locator('#toast').innerText());
+await p5.keyboard.press('Escape');
+ok(await count(p5, mia('2027-04-06') + '.in') === 1 && /BL Womens/.test(await p5.locator(mia('2027-04-06')).innerText()), 'and the day shows both');
+await p5.click('[data-act="setup"]'); await p5.waitForSelector('#rota-panel.open'); await p5.waitForFunction(() => { const f = document.querySelector('#rota-panel iframe'); return f && f.contentWindow.Y2KB && f.contentDocument.querySelectorAll('#staffBody tr').length; });
+const f5 = p5.frames().find(f => /builder\.html/.test(f.url()));
+const team5 = await f5.evaluate(() => [...document.querySelectorAll('#staffBody tr td:first-child input')].map(i => i.value));
+ok(team5.length === 5 && !team5.includes('Mia') && !team5.includes('Lou'), 'the setup holds hours for the five based here only: ' + team5.join(', '));
+await p5.click('#rota-panel [data-act="build"]'); await p5.waitForFunction(() => document.querySelectorAll('td[data-edit].in').length > 10);
+ok(await count(p5, `td[data-edit^="${T.ids.Mia}|"].in`) === 1 && await count(p5, `td[data-edit^="${T.ids.Lou}|"].in`) === 0, 'Build places neither of them');
+const checks5 = await p5.locator('#rota-checks').innerText();
+ok(!/\b(Mia|Lou)\b/.test(checks5.replace(/Mia \(BL Womens\)/g, '')), 'and no hours rule is checked for them');
+ok(p5.errs.length === 0, 'no page errors: ' + p5.errs.join('; '));
+// the test server before this change sends none of it: the screen works it out from the company calendar
+const c18 = await b.newContext({ viewport: { width: 1360, height: 900 } });
+await c18.route(API, async r => {
+  let body = {}; try { body = JSON.parse(r.request().postData()); } catch { /* not ours */ }
+  const x = await r.fetch({ url: 'http://127.0.0.1:8787/' });
+  if (body.action !== 'rota_get') return r.fulfill({ response: x });
+  const j = await x.json(); delete j.around; delete j.other_periods; delete j.elsewhere;
+  await r.fulfill({ response: x, body: JSON.stringify(j) });
+});
+await c18.addInitScript(([t]) => { localStorage.setItem('staff.token', t); localStorage.setItem('staff.rota.overview', 'week'); }, [T.Cam]);
+const p6 = await page(c18);
+await p6.goto(APR); await p6.waitForSelector('#rota-tools [data-act="edit"]:not([disabled])');
+await p6.click('[data-act="edit"]'); await p6.waitForSelector('table.ov.typing');
+await p6.waitForSelector(mia('2027-04-06') + '.away').catch(() => {});
+ok(await count(p6, mia('2027-04-06') + '.away') === 1 && await count(p6, mia('2027-04-05') + '.free') === 1 && await count(p6, `td[data-tap="${T.ids.Mia}|2027-04-08"].hol`) === 1, 'the older server: where she is, her holiday and her free days still show');
+ok(p6.errs.length === 0, 'no page errors on the older server: ' + p6.errs.join('; '));
+
 console.log(pass + ' passed, ' + fail + ' failed'); await b.close(); if (fail) process.exit(1);

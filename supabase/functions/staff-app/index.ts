@@ -773,13 +773,17 @@ async function rotaGet(c: Ctx, body: any) {
   ]);
   if (shifts.error) throw shifts.error;
   // this rota's people working at another shop in the period (published rotas only): their own rota shows it as cover
-  const memIds = (await org(c)).members.get(g.id) || [], modes = await groupModes(c);
-  const elsewhere = !memIds.length ? [] : (await onPublished((await pages(() => db.from("rota_shifts").select(SHIFT_COLS).in("employee_id", memIds).neq("group_id", g.id)
+  const o = await org(c), memIds = o.members.get(g.id) || [], modes = await groupModes(c);
+  const here = g.store_id ? o.storeName.get(g.store_id) || "" : "";
+  const onRota = new Set<string>([...memIds, ...(shifts.data || []).map((x: any) => x.employee_id as string)]);
+  const other = !onRota.size ? [] : (await pages(() => db.from("rota_shifts").select(SHIFT_COLS).in("employee_id", [...onRota]).neq("group_id", g.id)
     .gte("shift_date", period.start_date).lte("shift_date", period.end_date).order("shift_date").order("id")))
-    .filter((x: any) => x.group_id && modes.get(x.group_id) === "shifts"))).map((x: any) => ({ ...x, note: null }));
+    .filter((x: any) => x.group_id && modes.get(x.group_id) === "shifts").map((x: any) => ({ ...x, note: null }));
+  const out = new Set<string>((await onPublished(other)).map((x: any) => x.id as string));
+  const elsewhere = other.filter((x: any) => out.has(x.id) && memIds.includes(x.employee_id));
   if (access === "published") {
     // Staff see who's on and who's on holiday on their own rota: no sickness, requests or kinds of leave.
-    const mem = new Set((await org(c)).members.get(g.id) || []);
+    const mem = new Set(memIds);
     const st = setup.data?.setup ? { ...setup.data.setup } : null;
     if (st) delete st.requests;
     return {
@@ -787,7 +791,24 @@ async function rotaGet(c: Ctx, body: any) {
       holidays: off.holidays.filter((h: any) => mem.has(h.employee_id)).map((h: any) => ({ ...h, type: leaveOf(set, h.type).allowance ? "holiday" : "day_off" })),
     };
   }
-  return { group: g, period, shifts: shifts.data || [], elsewhere, setup: setup.data?.setup || null, ...off, requests, access };
+  // For whoever builds this rota: the people on it who are based at another shop (it's one of their extra places,
+  // or they're covering) and where else they are already down in the period, other shops' drafts included, so the
+  // days they're free can be seen. other_periods says which of those shops' rotas are made and which are out.
+  const visiting = new Set([...onRota].filter((id) => { const e = o.byId.get(id); return !!e && e.location !== here; }));
+  const around = other.filter((x: any) => visiting.has(x.employee_id)).map((x: any) => ({ ...x, draft: !out.has(x.id) }));
+  let other_periods: any[] = [];
+  if (visiting.size) {
+    const { data, error } = await db.from("rota_group_periods").select("group_id,start_date,end_date,status").neq("group_id", g.id)
+      .lte("start_date", period.end_date).gte("end_date", period.start_date).limit(500);
+    if (error) throw error;
+    other_periods = (data || []).filter((p: any) => modes.get(p.group_id) === "shifts");
+  }
+  // time off: only for the people on this rota
+  const mine = (x: any) => onRota.has(x.employee_id);
+  return {
+    group: g, period, shifts: shifts.data || [], elsewhere, around, other_periods, setup: setup.data?.setup || null,
+    holidays: off.holidays.filter(mine), sickness: off.sickness.filter(mine), requests, access,
+  };
 }
 
 // An office team's month: everyone's days (set hours with changes), their set hours, the team's hours and

@@ -558,15 +558,16 @@
   function placeKind(name) { var st = state.storesAll.filter(function (x) { return x.name === name; })[0]; return st ? st.kind : ''; }
   function storeName(id) { var st = placeOf(id); return st ? st.name : ''; }
   function live(p) { return !!p && p.active !== false && p.role_status !== 'Hiring' && !!p.full_name; }
-  // Who is on a rota: a team's own list in its order; a shop's shop-floor staff (managers first), plus
-  // anyone added to it and minus anyone left out in Admin > Teams and rotas.
+  // Who is on a rota: a team's own list in its order; a shop's shop-floor staff (the people based there first,
+  // managers at the top, then the people who have it as an extra place), plus anyone added to it and minus
+  // anyone left out in Admin > Teams and rotas.
   function membersOf(g) {
     if (!g) return [];
     if (g.kind === 'team') return (g.member_ids || []).map(function (id) { return state.byId[id]; }).filter(live);
     var n = storeName(g.store_id), ex = g.exclude_ids || [];
     var list = state.employees.filter(function (p) {
       return live(p) && shopRole(p) && ex.indexOf(p.id) < 0 && (p.location === n || (p.additional_locations || []).indexOf(n) >= 0);
-    }).sort(function (a, b) { return (isManager(b) - isManager(a)) || byName(a, b); });
+    }).sort(function (a, b) { return ((b.location === n) - (a.location === n)) || (isManager(b) - isManager(a)) || byName(a, b); });
     (g.include_ids || []).forEach(function (id) { var p = state.byId[id]; if (live(p) && list.indexOf(p) < 0 && ex.indexOf(id) < 0) list.push(p); });
     return list;
   }

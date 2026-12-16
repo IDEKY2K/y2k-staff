@@ -1312,6 +1312,17 @@ table.ov td.away > span small { display: block; font-size: 11px; font-weight: 60
 table.ov td.away.cover > span { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 45%, transparent); font-weight: 600; }
 table.ov.one td.tot small { display: block; font-size: 10px; font-weight: 500; }
 
+/* building a rota: the people from other shops show where they already are, and the days they're free */
+table.ov td.free > span { color: var(--ok); background: color-mix(in srgb, var(--ok) 11%, transparent); font-weight: 600; }
+table.ov td.free.soft > span { background: transparent; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ok) 40%, transparent); font-weight: 500; }
+table.ov td.unk > span { color: var(--muted); font-weight: 400; opacity: .7; }
+table.ov td.away.draft > span { font-style: italic; opacity: .75; }
+.legend-line.avail-key { margin: 10px 0 0; }
+.legend-line.avail-key b { color: var(--fg); margin-right: 4px; }
+.legend-line.avail-key .key.free { color: var(--ok); background: color-mix(in srgb, var(--ok) 11%, transparent); }
+.legend-line.avail-key .key.away { width: auto; color: var(--muted); background: transparent; border: 1px dashed var(--line); font-weight: 500; }
+.legend-line.avail-key .key.unk { color: var(--muted); background: var(--sunk); }
+
 /* the section heading already says it */
 details.reqs.step .req-step { display: none; }
 table.ov td > span small.also-at { display: block; font-size: 10px; font-weight: 500; opacity: .8; white-space: nowrap; }

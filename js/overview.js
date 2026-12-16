@@ -222,11 +222,17 @@
     } else if (c.away && c.away.length) {
       // a shift at another shop: "At Mssy" if that's one of their places, "Cover for BL Mens" if they're only helping out
       var gg = Y.state().groups.filter(function (q) { return q.id === c.away[0].group_id; })[0], place = gg ? gg.name : 'another shop';
-      var regular = !!gg && !!c.p && (c.p.additional_locations || []).indexOf(Y.storeName(gg.store_id)) >= 0;
+      var regular = !!gg && !!c.p && (c.p.location === Y.storeName(gg.store_id) || (c.p.additional_locations || []).indexOf(Y.storeName(gg.store_id)) >= 0);
       var times = c.away.map(function (x) { return Y.shiftTime(x.start_time, x.end_time, true); }).join(', ');
-      cls += ' away' + (regular ? '' : ' cover'); title = (regular ? 'At ' : 'Cover for ') + place + ': ' + times;
+      var draft = c.away.every(function (x) { return x.draft; });
+      cls += ' away' + (regular ? '' : ' cover') + (draft ? ' draft' : ''); title = (regular ? 'At ' : 'Cover for ') + place + ': ' + times + (draft ? ' (that rota is still a draft)' : '');
       inner = week ? esc((regular ? 'At ' : 'Cover for ') + Y.shortPlace(place)) + '<small>' + esc(times) + '</small>' : '↗';
-    } else if (c.offday) { cls += ' chg offday'; inner = 'Off'; title = 'Off this day'; }
+    } else if (c.free) {
+      // someone from another shop, while this rota is being built: not down anywhere that day
+      cls += ' free' + (c.free === 'draft' ? ' soft' : ''); inner = week ? 'Free' : '•';
+      title = c.free === 'draft' ? 'Free so far: their own shop’s rota is still a draft' : 'Free: not down anywhere';
+    } else if (c.unknown) { cls += ' unk'; inner = '–'; title = c.unknown; }
+    else if (c.offday) { cls += ' chg offday'; inner = 'Off'; title = 'Off this day'; }
     else if (c.bhday) { cls += ' bhday'; inner = week ? 'Bank hol' : 'BH'; title = c.bh; }
     else if (c.usual) { cls += ' usual'; inner = week ? 'In' : '•'; title = 'Usual day in'; }
     if (c.ask && !c.off) { cls += ' ask'; title = (title ? title + '. ' : '') + 'Time off asked for'; if (!c.shifts.length && !c.usual) inner = week ? 'Asked' : '?'; }

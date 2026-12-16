@@ -189,6 +189,10 @@
       // no block, but say so: cover at another shop at the same time is what shows (and counts) that day
       var aw = did && list.length && pp ? ((s.data.elsewhere || s.data._away || []).filter(function (x) { return x.employee_id === pid && x.shift_date === dt; })) : [];
       if (aw.length && pp.location === Y.storeName(group().store_id) && Y.coveredOver(at(pid, dt), aw).length) Y.toast(Y.first(pp) + ' is at ' + awayLabel(aw[0], pp).replace(/^(At|Cover for) /, '') + ' ' + Y.shiftTime(aw[0].start_time, aw[0].end_time) + ' that day, so that shows instead');
+      else if (did && list.length && pp && pp.location !== Y.storeName(group().store_id)) {
+        var clash = Y.coveredOver(around().map[pid + '|' + dt] || [], at(pid, dt))[0];
+        if (clash) Y.toast(Y.first(pp) + ' is already down ' + awayLabel(clash, pp).replace(/^At /, 'at ').replace(/^Cover for /, 'covering ') + ' ' + Y.shiftTime(clash.start_time, clash.end_time) + ' that day');
+      }
       if (did) changed(next || key, !!next);
       else { var el = cellEl(next || key); if (el) { el.classList.remove('sel'); if (next) openEditor(el); else el.focus({ preventScroll: true }); } }
       return true;
@@ -432,7 +436,7 @@
       if (!fresh) { if (wasEdit) return; r._away = Y.cache.get(awayKey()) || undefined; s.data = r; mount(); return; }
       s.fresh = true; s.stale = false;
       if (same && s.data) { tools(); return; }
-      if (s.data && s.data._away && r.elsewhere === undefined) r._away = s.data._away;
+      if (s.data && s.data._away && r.elsewhere === undefined) { r._away = s.data._away; r._awayPeriods = s.data._awayPeriods; }
       s.data = r; mount();
     }, function (e, shown) {
       if (mine !== seq) return;
@@ -445,7 +449,7 @@
     var mine = seq, was = s.data;
     return Y.api('rota_get', { group_id: s.groupId, month: s.month }).then(function (r) {
       if (mine !== seq || s.data !== was || !view.querySelector('#rota-body')) return;
-      if (was && was._away && r.elsewhere === undefined) r._away = was._away;
+      if (was && was._away && r.elsewhere === undefined) { r._away = was._away; r._awayPeriods = was._awayPeriods; }
       Y.cache.set(Y.cacheName('rota_get', { group_id: s.groupId, month: s.month }), r);
       s.data = r;
       if (s.mode === 'edit' && !s.dirty) { var u = s.undo, c = s.checks, b = s.built; startDraft(); s.undo = u; s.checks = c; s.built = b; }
@@ -543,7 +547,11 @@
             '<span class="sk away">' + Y.esc(awayLabel(x, pp) + ' ' + Y.shiftTime(x.start_time, x.end_time)) + '</span></div>';
         });
       });
-      var off2 = offOn(x2).filter(function (z) { return z.employee_id !== me; });
+      // time off: this shop's own people, and anyone from another shop who was down here that day
+      var off2 = offOn(x2).filter(function (z) {
+        var pz = person(z.employee_id);
+        return z.employee_id !== me && (!shop || !pz || !pz.location || pz.location === hereName || (d.shifts || []).some(function (sh) { return sh.employee_id === z.employee_id && sh.shift_date === x2; }));
+      });
       if (off2.length) html += off2.map(function (o) { var w = who(o.employee_id); return '<div class="rp-row"><span class="rp-who"><button class="link" type="button" data-person="' + Y.esc(o.employee_id) + '">' + Y.esc(w.name) + '</button><small>' + Y.esc(w.title) + '</small></span><span class="sk ' + (o.kind === 'sick' ? 'sick' : Y.leave(o.type || 'holiday').allowance ? 'hol' : 'leave') + '">' + Y.esc(offLabel(o)) + '</span></div>'; }).join('');
       html += '</section><p class="muted small rp-key"><span class="sk sk-open">Opens</span> <span class="sk sk-mid">Middle</span> <span class="sk sk-close">Closes</span></p>';
     }
@@ -700,8 +708,9 @@
       Y.api('calendar_get', { from: p.start_date, to: p.end_date }).then(function (r) {
         if (mine !== seq || !s.data) return;
         var next = (r.shifts || []).filter(function (x) { return x.group_id && x.group_id !== g.id && !x.change && !x.office; }), was = JSON.stringify(s.data._away || []);
-        s.data._away = next; Y.cache.set(awayKey(), next);
-        if (JSON.stringify(next) !== was && !pop && view.querySelector('#rota-body .ov, #rota-body .rp-nav')) repaint();
+        var pers = (r.periods || []).filter(function (q) { return q.group_id !== g.id; }), wasP = JSON.stringify(s.data._awayPeriods || []);
+        s.data._away = next; s.data._awayPeriods = pers; Y.cache.set(awayKey(), next);
+        if ((JSON.stringify(next) !== was || JSON.stringify(pers) !== wasP) && !pop && view.querySelector('#rota-body .ov, #rota-body .rp-nav')) repaint();
       }).catch(function () { /* the rota still shows without them */ });
     }
     (d.elsewhere || d._away || []).forEach(function (x) { (away[x.employee_id + '|' + x.shift_date] = away[x.employee_id + '|' + x.shift_date] || []).push(x); });
@@ -718,8 +727,31 @@
   // "Cover for BL Womens" when it isn't one of their places, "At BL Womens" when it is
   function awayLabel(x, pp) {
     var gg = Y.state().groups.filter(function (q) { return q.id === x.group_id; })[0], place = gg ? Y.storeName(gg.store_id) || gg.name : '';
-    var regular = !!place && ((pp && pp.additional_locations) || []).indexOf(place) >= 0;
+    var regular = !!place && !!pp && (pp.location === place || (pp.additional_locations || []).indexOf(place) >= 0);
     return (regular ? 'At ' : 'Cover for ') + (place ? Y.shortPlace(place) : 'another shop');
+  }
+  // The people from other shops on this rota, while it's being built: where else they are already down (their own
+  // shop or a third one, drafts included) and whether their own shop's rota is made for a day, so a free day can be
+  // told from one nobody knows about yet. From the server (around, other_periods); until it sends them, from the
+  // company calendar the screen already fetched.
+  function around() {
+    var d = s.data, map = {}, weeks = {}, homes = {}, sure = d.around !== undefined;
+    var periods = (sure ? d.other_periods : d._awayPeriods) || [];
+    function per(gid, dt) { return periods.filter(function (q) { return q.group_id === gid && q.start_date <= dt && q.end_date >= dt; })[0]; }
+    var list = sure ? d.around : (d._away || []).map(function (x) { var q = per(x.group_id, x.shift_date); return q ? Object.assign({}, x, { draft: q.status !== 'published' }) : x; });
+    list.forEach(function (x) { (map[x.employee_id + '|' + x.shift_date] = map[x.employee_id + '|' + x.shift_date] || []).push(x); weeks[x.group_id + '|' + monday(x.shift_date)] = 1; });
+    Y.state().groups.forEach(function (q) { if (q.kind === 'shop' && q.rota_mode === 'shifts' && q.store_id) homes[Y.storeName(q.store_id)] = q; });
+    return {
+      map: map,
+      // 'out': their shop's rota for that day is published; 'draft': made but not out; null: not made, or they have no shop rota of their own
+      made: function (pp, dt) {
+        var hg = pp && homes[pp.location]; if (!hg) return null;
+        var q = per(hg.id, dt);
+        if (q) return q.status === 'published' ? 'out' : 'draft';
+        return !sure && weeks[hg.id + '|' + monday(dt)] ? 'draft' : null;
+      },
+      home: function (pp) { return (pp && homes[pp.location]) || null; }
+    };
   }
   function gridPaint() {
     var d = s.data, p = d.period, g = group(), mem = membersOf(g), t = Y.today(), edit = canEdit(), isOff = office();
@@ -739,6 +771,8 @@
       });
       mem = mem.filter(function (m) { return !m.extra; }).concat(mem.filter(function (m) { return m.extra; }));
     }
+    // while building: where the people from other shops already are, so their free days show
+    var ar = ed && mem.some(function (m) { return m.extra; }) ? around() : null;
     var all = days(p.start_date, p.end_date), nWeeks = Math.ceil(all.length / 7);
     if (!s.week || s.week < p.start_date || s.week > p.end_date) s.week = t >= p.start_date && t <= p.end_date ? monday(t) : p.start_date;
     var wi = Math.max(0, Math.min(nWeeks - 1, Math.floor((d0(s.week) - d0(p.start_date)) / 6048e5)));
@@ -759,14 +793,19 @@
       var pp = person(m.id), h = isOff ? hoursOf(m.id) : undefined;
       var usual = isOff && h == null && !given[m.id] ? (Y.usualDays(pp) || [1, 2, 3, 4, 5]) : null, total = 0, any = false, elsewhereMin = 0;
       var cells = dates.map(function (dt) {
-        var k = m.id + '|' + dt, list = plan[k] || [], o = m.extra && !list.length ? null : off[k], c = chg[k], dw = d0(dt).getUTCDay(), bh = Y.bankHoliday(dt);
+        var k = m.id + '|' + dt, list = plan[k] || [], o = m.extra && !list.length && !ar ? null : off[k], c = chg[k], dw = d0(dt).getUTCDay(), bh = Y.bankHoliday(dt);
         // covering another shop over a shift here: the cover stands, the shift here doesn't
         var over = !isOff && !m.extra ? Y.coveredOver(list, away[k]) : [];
         if (over.length) list = list.filter(function (x) { return over.indexOf(x) < 0; });
         // without set hours every day on the rota is a change, so none is marked as one
         if (isOff && h == null) list = list.map(function (x) { return x.change ? Object.assign({}, x, { change: false }) : x; });
         var usualDay = h ? !!h[dw] : usual ? usual.indexOf(dw) >= 0 : false;
-        var cell = { p: pp, d: dt, shifts: list, off: o ? { kind: o.kind === 'sick' ? 'sick' : 'hol', type: o.type || 'holiday', id: o.id } : null, ask: !o && !m.extra && asked[k], bh: bh, we: dw % 6 === 0, away: m.extra ? [] : (away[k] || []), flags: [] };
+        var cell = { p: pp, d: dt, shifts: list, off: o ? { kind: o.kind === 'sick' ? 'sick' : 'hol', type: o.type || 'holiday', id: o.id } : null, ask: !o && !m.extra && asked[k], bh: bh, we: dw % 6 === 0, away: m.extra ? (ar ? ar.map[k] || [] : []) : (away[k] || []), flags: [] };
+        if (ar && m.extra && !o && !list.length && !cell.away.length) {
+          var made = ar.made(pp, dt), hg = ar.home(pp);
+          if (made) cell.free = made;
+          else cell.unknown = hg ? hg.name + '’s rota for this week isn’t made yet, so it can’t be told' : 'Not on a shop rota of their own, so it can’t be told';
+        }
         if (!o) cell.away.forEach(function (x) { elsewhereMin += Math.max(0, mins(x.end_time) - mins(x.start_time) - (x.break_minutes || 0)); });
         if (!o && !list.length) {
           if (c && !c.start_time) cell.offday = true;
@@ -783,7 +822,7 @@
         if (list.length || o || cell.ask || cell.offday || cell.away.length) any = true;
         // what a tap does: change an office day, or open the time off it shows
         if (o && canBook(m.id)) cell.attrs = ' data-tap="' + Y.esc(k) + '"' + (o.kind !== 'sick' ? ' data-hol="' + Y.esc(o.id) + '"' : ' data-sick="' + Y.esc(o.id) + '"') + ' tabindex="0"';
-        else if (ed && !o) cell.attrs = ' data-edit="' + Y.esc(k) + '" tabindex="0"' + (list.length ? ' draggable="true"' : '') + ' aria-label="' + Y.esc(m.name + ' ' + niceDate(dt) + (list.length ? ', ' + list.map(function (x) { return Y.shiftTime(x.start_time, x.end_time); }).join(' and ') : ', off')) + '"';
+        else if (ed && !o) cell.attrs = ' data-edit="' + Y.esc(k) + '" tabindex="0"' + (list.length ? ' draggable="true"' : '') + ' aria-label="' + Y.esc(m.name + ' ' + niceDate(dt) + (list.length ? ', ' + list.map(function (x) { return Y.shiftTime(x.start_time, x.end_time); }).join(' and ') : cell.free ? ', free' : cell.away.length ? ', ' + awayLabel(cell.away[0], pp) + ' ' + Y.shiftTime(cell.away[0].start_time, cell.away[0].end_time) : ', off')) + '"';
         else if (!isOff && m.extra && list.length && edit && list[0].id) cell.attrs = ' data-cover="' + Y.esc(list[0].id) + '" tabindex="0" aria-label="' + Y.esc(m.name + ' ' + niceDate(dt)) + ', change or remove"';
         else if (!o && edit && isOff) cell.attrs = ' data-day="' + Y.esc(k) + '" tabindex="0" aria-label="' + Y.esc(m.name + ' ' + niceDate(dt)) + ', change this day"';
         return cell;
@@ -795,7 +834,7 @@
     var shown = rows.filter(function (r) { return quiet.indexOf(r) < 0; });
     var foot = dates.map(function (dt, i) {
       var inn = 0, out = 0, mgr = false, anyOn = false;
-      rows.forEach(function (r) { var c = r.cells[i]; if (c.working) { inn++; if (c.shifts.length && r.m.manager) mgr = true; } if (c.shifts.length) anyOn = true; if (c.off) out++; });
+      rows.forEach(function (r) { var c = r.cells[i]; if (c.working) { inn++; if (c.shifts.length && r.m.manager) mgr = true; } if (c.shifts.length) anyOn = true; if (c.off && (!r.m.extra || c.shifts.length)) out++; });   // someone from another shop on holiday isn't this shop's person off
       var f = [];
       if (!isOff && out > (pol.max_off_store || 1)) f.push(out + ' off at once');
       if (!isOff && d0(dt).getUTCDay() % 6 === 0 && anyOn && !mgr) f.push('No manager on');
@@ -819,7 +858,7 @@
       } else if (!month) sub = '<small>' + Y.esc(r.m.extra ? (r.m.cover ? 'Cover · based at ' : 'Based at ') + r.m.base : (person(r.m.id) || {}).job_title || '') + '</small>';
       html += '<tr><td class="nm"><button class="link" type="button" data-person="' + Y.esc(r.m.id) + '">' + Y.esc(r.m.name) + '</button>' + sub + '</td>' +
         r.cells.map(function (c) { return O.cell(c, !month, t, isOff ? [] : (dayList[c.d] || [])); }).join('') +
-        '<td class="tot">' + (r.total ? Y.num(r.total / 60) + 'h' : '') + (r.elsewhere ? '<small title="Hours at another shop">+' + Y.num(r.elsewhere / 60) + 'h away</small>' : '') + '</td></tr>';
+        '<td class="tot">' + (r.total ? Y.num(r.total / 60) + 'h' : '') + (r.elsewhere ? '<small title="' + (r.m.extra ? 'Hours they are down at other shops' : 'Hours at another shop') + '">+' + Y.num(r.elsewhere / 60) + 'h away</small>' : '') + '</td></tr>';
     });
     var hrs = shown.reduce(function (n, r) { return n + r.total; }, 0);
     html += '<tr class="foot"><td class="nm">In</td>' + foot.map(function (f, i) {
@@ -830,6 +869,7 @@
       var q1 = quiet.filter(function (r) { return !r.m.extra; }), q2 = quiet.filter(function (r) { return r.m.extra; });
       html += '<p class="muted small quiet">Nothing ' + (month ? 'on this rota' : 'this week') + ': ' + [q1.length ? ql(q1) : '', q2.length ? 'from other shops, ' + ql(q2) : ''].filter(Boolean).join(' · ') + '</p>';
     }
+    if (ar) html += '<p class="muted small legend-line avail-key"><b>From other shops:</b> <span class="key free">Free</span> not down anywhere that day <span class="key away">At …</span> already down at another shop (faded while that rota is a draft) <span class="key unk">–</span> their own shop’s rota isn’t made yet</p>';
     html += O.legend() + O.issues(issues.sort(function (a, b) { return a.d < b.d ? -1 : a.d > b.d ? 1 : 0; }));
     if (ed && !now0.length && mem.length) html = '<p class="muted small start-note">Nothing on this rota yet. Type the first shift into any day, press <b>Build</b> to have it filled from the setup, or use Upload under More.</p>' + html;
     body.innerHTML = (isPhone() && !isOff && !ed ? phoneSeg() : '') + html;

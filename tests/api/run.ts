@@ -502,12 +502,33 @@ globalThis.fetch = realFetch;
   // Shop One's own rota that week: Kit 10 to 6, Dani a morning
   r = await call("rota_save", { group_id: G1, start_date: w, end_date: L.addDays(w, 6), shifts: [sh("sa2", "10:00", "18:00"), sh("sa1", "09:00", "13:00")] }, ADMIN);
   ok(r.status === 200, "Shop One's rota saved");
-  await call("rota_publish", { period_id: r.body.period.id, publish: true }, ADMIN);
+  const p1 = r.body.period.id;
+  await call("rota_publish", { period_id: p1, publish: true }, ADMIN);
   // Shop Two puts Kit down as cover at the same time, and Dani for the afternoon
   r = await call("rota_save", { group_id: G2, start_date: w, end_date: L.addDays(w, 6), shifts: [sh("sa2", "11:00", "19:30"), sh("sa1", "14:00", "18:00")] }, ADMIN);
   ok(r.status === 200 && r.body.saved === 2, "a shop can put another shop's people on its rota");
   const p2 = r.body.period.id;
   const kit = async () => (await call("person_rota", { employee_id: P.sa2, from: x, to: x }, ADMIN)).body.shifts;
+  // whoever builds Shop Two's rota sees where the people from other shops already are
+  const two = async () => {
+    let q = await call("rota_get", { group_id: G2, month: w.slice(0, 7) }, ADMIN);
+    if (q.body.period.start_date !== w) q = await call("rota_get", { group_id: G2, month: L.addDays(w, 14).slice(0, 7) }, ADMIN);
+    return q.body;
+  };
+  let g2 = await two();
+  ok(g2.period.start_date === w && g2.around.some((q: any) => q.employee_id === P.sa2 && q.group_id === G1 && q.draft === false && String(q.start_time).slice(0, 5) === "10:00"),
+    "building a rota: someone from another shop shows where they are already down");
+  ok(g2.around.every((q: any) => q.group_id !== G2 && q.note === null) && g2.other_periods.some((q: any) => q.group_id === G1 && q.status === "published"), "with which other shops' rotas are out, and no notes");
+  await call("rota_publish", { period_id: p1, publish: false }, ADMIN);
+  g2 = await two();
+  ok(g2.around.some((q: any) => q.employee_id === P.sa2 && q.draft === true) && g2.other_periods.some((q: any) => q.group_id === G1 && q.status !== "published") && !g2.elsewhere.some((q: any) => q.employee_id === P.sa2),
+    "a draft at their own shop shows too, marked as a draft (and still isn't cover)");
+  await call("rota_publish", { period_id: p1, publish: true }, ADMIN);
+  {
+    const on = new Set<string>([...g2.shifts.map((q: any) => q.employee_id), ...tables.employees.filter((e: any) => e.location === "Shop Two" || (e.additional_locations || []).includes("Shop Two")).map((e: any) => e.id)]);
+    const all = tables.sickness_records.length + tables.holiday_bookings.length;
+    ok([...g2.holidays, ...g2.sickness].every((q: any) => on.has(q.employee_id)), `a rota carries time off only for the people on it (${g2.holidays.length + g2.sickness.length} of ${all} records)`);
+  }
   ok((await kit()).length === 2, "a draft cover changes nothing yet");
   await call("rota_publish", { period_id: p2, publish: true }, ADMIN);
   let ks = await kit();
