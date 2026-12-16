@@ -1415,3 +1415,18 @@ table.grid.tsa-grid tfoot th, table.grid.tsa-grid tfoot td { height: 40px; borde
 .key.tsa-k.s-ready { color: var(--warn); background: var(--warn-soft); }
 .key.tsa-k.s-going { color: var(--muted); }
 @media (max-width: 700px) { table.grid.tsa-grid th.nm { width: 96px; white-space: normal; } table.grid.tsa-grid th.r, table.grid.tsa-grid td.r.tot:last-child, table.grid.tsa-grid td.tsa b small { display: none; } table.grid.tsa-grid td.tsa, table.grid.tsa-grid th { padding: 0 2px; } table.grid.tsa-grid { min-width: 0; } table.grid.tsa-grid td.tsa .st { font-size: 11px; } }
+/* One rota, a whole month */
+.ts-weeks { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 12px; }
+.ts-weeks a.chip { text-decoration: none; }
+table.grid.ts.ts-month { table-layout: auto; min-width: 1100px; }
+table.grid.ts.ts-month th.nm { width: 140px; min-width: 120px; }
+table.grid.ts.ts-month th.r { width: 76px; }
+table.grid.ts.ts-month th:not(.nm):not(.r), table.grid.ts.ts-month td.tsd { width: 30px; min-width: 30px; }
+table.grid.tsa-grid td.tot .link { display: block; width: 100%; text-align: right; }
+table.grid.tsa-grid td.tot small { display: block; }
+table.grid.ts.ts-month td.tsd button { font-size: 12px; padding: 0 2px; min-height: 40px; }
+table.grid.ts.ts-month td.tsd.off button, table.grid.ts.ts-month td.tsd.sick button { font-size: 10px; }
+table.grid.ts.ts-month .mon { border-left: 2px solid var(--line); }
+table.grid.ts.ts-month td.tsd.none span { color: var(--muted); }
+table.grid.ts.ts-month tfoot td small { color: var(--muted); font-size: 11px; }
+@media (max-width: 700px) { table.grid.tsa-grid.mo th.r, table.grid.tsa-grid.mo td.r.tot:last-child { display: table-cell; width: 58px; } }

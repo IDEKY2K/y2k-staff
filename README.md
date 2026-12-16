@@ -74,7 +74,8 @@ clock_events, timesheet_weeks. RLS on, no policies, no grants to anon/authentica
 - **Clock in** (everyone with a shift): big clock-in button, distance from the shop, a note to the manager when away
   or with no location, saved on the phone with no signal and sent later with the time it happened.
 - **All timesheets** (anyone with more than one rota): every rota by week, or every person by week, with hours, late days,
-  what's signed, waiting or has things to check; filter, find someone, Excel; click a week to open it (`ts_all`).
+  what's signed, waiting or has things to check; Weeks or a calendar Month (weeks cut at the month end, month totals);
+  filter, find someone, Excel; click a week to open it (`ts_all`). One rota also has a Month view, every day of the month.
 - **Timesheets**: one rota, one week; one number per day, a short "to check" list with fixes, sign off, Excel.
 - **Payroll** (HR and admin): a calendar month of hours from signed weeks (weeks across months split by day),
   holiday, sick, unpaid and late days, which rotas still need signing, Excel. **Pay** is locked and empty.

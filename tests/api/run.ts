@@ -260,6 +260,7 @@ ok(r.status === 200 && r.body.weeks.length === 3 && r.body.weeks[2] === mon && r
   const sum = (a: any[], k: string) => a.reduce((n, x) => n + x[k], 0);
   ok(cell && sum(cell.people, "worked_min") === sum(one.rows, "worked_min") && sum(cell.people, "rota_min") === sum(one.rows, "rota_min"), "All timesheets: same hours as the week's timesheet");
   ok(cell.people.some((x: any) => x.employee_id === P.sa1 && x.status === "open"), "All timesheets: a reopened week shows as open");
+  ok(cell.people.every((x: any) => x.dw.length === 7 && x.dw.reduce((a: number, b: number) => a + b, 0) === x.worked_min && x.dr.reduce((a: number, b: number) => a + b, 0) === x.rota_min), "All timesheets: day by day hours add up (for month views)");
 }
 ok((await call("ts_all", { week_end: L.addDays(mon, 1) }, M1)).status === 400, "All timesheets: weeks start on a Monday");
 r = await call("ts_all", { week_end: mon, weeks: 50 }, HRT);

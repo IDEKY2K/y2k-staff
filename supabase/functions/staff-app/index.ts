@@ -2169,6 +2169,8 @@ async function tsAll(c: Ctx, body: any) {
         employee_id: r.employee_id, rota_min: r.rota_min, worked_min: r.worked_min, late_days: r.late_days, status: r.status,
         manageable: r.manageable, checks: r.days.reduce((a, d) => a + d.flags.length, 0),
         off_days: r.days.filter((d) => d.off).length,
+        // each day Monday to Sunday, so a month view can count only its own days
+        dw: r.days.map((d) => d.worked_min), dr: r.days.map((d) => d.rota_min),
       })).filter((p) => p.rota_min || p.worked_min || p.checks || p.off_days);
       cells[i] = { group_id: g.id, week_start: w, people };
     }
