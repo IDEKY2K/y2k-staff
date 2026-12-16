@@ -232,6 +232,7 @@
       cls += ' free' + (c.free === 'draft' ? ' soft' : ''); inner = week ? 'Free' : '•';
       title = c.free === 'draft' ? 'Free so far: their own shop’s rota is still a draft' : 'Free: not down anywhere';
     } else if (c.unknown) { cls += ' unk'; inner = '–'; title = c.unknown; }
+    else if (c.cant) { cls += ' cant'; inner = '—'; title = c.cant; }
     else if (c.offday) { cls += ' chg offday'; inner = 'Off'; title = 'Off this day'; }
     else if (c.bhday) { cls += ' bhday'; inner = week ? 'Bank hol' : 'BH'; title = c.bh; }
     else if (c.usual) { cls += ' usual'; inner = week ? 'In' : '•'; title = 'Usual day in'; }

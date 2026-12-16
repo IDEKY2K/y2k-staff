@@ -17,7 +17,7 @@ async function context(phone, delay) {
     if (ctx.delay) await new Promise(res => setTimeout(res, ctx.delay));
     const x = await r.fetch({ url: 'http://127.0.0.1:8787/' }); await r.fulfill({ response: x });
   });
-  await ctx.addInitScript(([t]) => { localStorage.setItem('staff.token', t); if (!localStorage.getItem('staff.rota.overview')) localStorage.setItem('staff.rota.overview', 'week'); }, [T.Cam]);
+  await ctx.addInitScript(([t]) => { localStorage.setItem('staff.token', t); if (!localStorage.getItem('staff.rota.overview')) localStorage.setItem('staff.rota.overview', 'week'); if (!localStorage.getItem('staff.rota.edit')) localStorage.setItem('staff.rota.edit', 'week'); }, [T.Cam]);
   return ctx;
 }
 async function page(ctx) {
@@ -102,7 +102,8 @@ ok(/Draft/.test(await tools(pg)), 'still a draft after saving');
 // 10. Setup is a side panel over the same rota; a change in it is saved as it closes
 await pg.click('[data-act="setup"]'); await pg.waitForSelector('#rota-panel.open');
 const fr = pg.frames().find(f => /builder\.html/.test(f.url()));
-ok(await fr.evaluate(() => document.getElementById('setup').open && getComputedStyle(document.getElementById('results')).display === 'none' && getComputedStyle(document.querySelector('.actions')).display === 'none'), 'the panel shows the setup only');
+ok(await fr.evaluate(() => document.getElementById('setup').open && getComputedStyle(document.getElementById('results')).display === 'none' && getComputedStyle(document.getElementById('generate')).display === 'none' && getComputedStyle(document.getElementById('saveRota')).display === 'none'), 'the panel shows the setup, not the old results or its Build and Save buttons');
+ok(await fr.evaluate(() => getComputedStyle(document.getElementById('clearBtn')).display !== 'none' && getComputedStyle(document.getElementById('loadCfg').parentNode).display !== 'none'), 'Import setup file and Clear requests and cover are in the panel');
 ok(await count(pg, 'table.ov.typing') === 1, 'the rota is still there behind it');
 await fr.fill('#maxConsec', '6'); await fr.dispatchEvent('#maxConsec', 'change'); await pg.waitForTimeout(600);
 const before = named('setup_save').length;
@@ -175,7 +176,7 @@ await mc.route(API, async r => {
   const j = await x.json(); j.employees.forEach(e => { if (e.id === T.ids.Mia) e.additional_locations = ['Notting Hill']; });   // Mia also works at Notting Hill
   await r.fulfill({ response: x, body: JSON.stringify(j) });
 });
-await mc.addInitScript(([t]) => { localStorage.setItem('staff.token', t); localStorage.setItem('staff.rota.overview', 'month'); }, [T.Cam]);
+await mc.addInitScript(([t]) => { localStorage.setItem('staff.token', t); localStorage.setItem('staff.rota.overview', 'month'); localStorage.setItem('staff.rota.edit', 'month'); }, [T.Cam]);
 const p4 = await page(mc);
 await p4.goto('http://localhost:8123/index.html#rota?group=' + NH + '&month=2027-03'); await p4.waitForSelector('#rota-tools [data-act="edit"]:not([disabled])');
 await p4.click('[data-act="edit"]'); await p4.waitForSelector('table.ov.typing');
@@ -246,12 +247,140 @@ await c18.route(API, async r => {
   const j = await x.json(); delete j.around; delete j.other_periods; delete j.elsewhere;
   await r.fulfill({ response: x, body: JSON.stringify(j) });
 });
-await c18.addInitScript(([t]) => { localStorage.setItem('staff.token', t); localStorage.setItem('staff.rota.overview', 'week'); }, [T.Cam]);
+await c18.addInitScript(([t]) => { localStorage.setItem('staff.token', t); localStorage.setItem('staff.rota.overview', 'week'); localStorage.setItem('staff.rota.edit', 'week'); }, [T.Cam]);
 const p6 = await page(c18);
 await p6.goto(APR); await p6.waitForSelector('#rota-tools [data-act="edit"]:not([disabled])');
 await p6.click('[data-act="edit"]'); await p6.waitForSelector('table.ov.typing');
 await p6.waitForSelector(mia('2027-04-06') + '.away').catch(() => {});
 ok(await count(p6, mia('2027-04-06') + '.away') === 1 && await count(p6, mia('2027-04-05') + '.free') === 1 && await count(p6, `td[data-tap="${T.ids.Mia}|2027-04-08"].hol`) === 1, 'the older server: where she is, her holiday and her free days still show');
 ok(p6.errs.length === 0, 'no page errors on the older server: ' + p6.errs.join('; '));
+
+
+// 18. What the old Builder and Planner did, on the grid: every week on one screen, days that need cover flagged with
+//     who's free, several days at once, and the summary cards. Notting Hill, May 2027 (starts empty).
+const c19 = await b.newContext({ viewport: { width: 1360, height: 900 }, acceptDownloads: true });
+await c19.route(API, async r => { let body = {}; try { body = JSON.parse(r.request().postData()); } catch { /* not ours */ } calls.push(body); const x = await r.fetch({ url: 'http://127.0.0.1:8787/' }); await r.fulfill({ response: x }); });
+await c19.addInitScript(([t]) => { localStorage.setItem('staff.token', t); }, [T.Cam]);
+const p7 = await page(c19);
+const may = (await call('Sameer', { action: 'rota_get', group_id: NH, month: '2027-05' })).period;
+const D = (n) => { const d = new Date(may.start_date + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+const nWeeks = Math.round((Date.parse(may.end_date) - Date.parse(may.start_date)) / 864e5 + 1) / 7;
+const cell = (who, n) => `td[data-edit="${T.ids[who]}|${D(n)}"]`;
+const type = async (who, n, text) => { await p7.locator(cell(who, n)).click(); await p7.waitForSelector('.cell-edit'); await p7.locator('.cell-edit input').fill(text); await p7.keyboard.press('Enter'); await p7.keyboard.press('Escape'); };
+const on = (who) => count(p7, `td[data-edit^="${T.ids[who]}|"].in`);
+await p7.goto('http://localhost:8123/index.html#rota?group=' + NH + '&month=2027-05'); await p7.waitForSelector('#rota-tools [data-act="edit"]:not([disabled])');
+await p7.click('[data-act="edit"]'); await p7.waitForSelector('table.ov.typing');
+ok(await count(p7, '.wk-block') === nWeeks && await p7.locator('[data-gm="all"]').getAttribute('aria-pressed') === 'true', 'editing opens on every week of the rota, one under another: ' + await count(p7, '.wk-block') + ' of ' + nWeeks);
+ok(await count(p7, '.need-cover') === 0, 'an empty rota is not one long list of warnings');
+await type('Cam', 0, '9-5');
+ok(/1\s*\/\s*\d/.test(await p7.locator(`tr.foot td[data-fill="${D(0)}"]`).innerText()) && await count(p7, `tr.foot td.short[data-fill="${D(0)}"]`) === 1, 'the day shows who is on against what it needs, in red while short: ' + (await p7.locator(`tr.foot td[data-fill="${D(0)}"]`).innerText()).replace(/\s+/g, ' '));
+ok(await count(p7, '.need-cover') === 1 && /days need cover/.test(await p7.locator('.need-cover').innerText()) && await count(p7, `.need-cover [data-fill="${D(1)}"]`) === 1, 'the days that need cover are listed above the grid');
+// several days at once: Shift+click picks a run of days, and what is typed goes into all of them
+await p7.locator(cell('Cam', 1)).click(); await p7.keyboard.press('Escape');
+await p7.locator(cell('Cam', 4)).click({ modifiers: ['Shift'] });
+ok(await count(p7, 'td[data-edit].sel') === 4, 'Shift+click picked four days: ' + await count(p7, 'td[data-edit].sel'));
+await p7.keyboard.type('9'); await p7.waitForSelector('.cell-edit'); await p7.keyboard.type('-5'); await p7.keyboard.press('Enter');
+ok(await on('Cam') === 5, 'one typing filled all four: Cam has ' + await on('Cam'));
+await p7.click('[data-act="undo"]');
+ok(await on('Cam') === 1, 'one Undo takes all four back');
+await p7.click('[data-act="undo"]'); await p7.keyboard.press('Escape');
+// a person's week in one go
+await p7.locator(cell('Jo', 0)).click(); await p7.waitForSelector('.cell-edit'); await p7.locator('.cell-edit input').fill('10-6'); await p7.click('.cell-edit [data-fillw="5"]');
+ok(await on('Jo') === 5 && await count(p7, cell('Jo', 5) + '.in') === 0, 'Same for Mon to Fri filled Jo’s week: ' + await on('Jo'));
+// copy a run of days and paste it on someone else
+await p7.keyboard.press('Escape'); await p7.locator(cell('Jo', 0)).click(); await p7.keyboard.press('Escape'); await p7.locator(cell('Jo', 4)).click({ modifiers: ['Shift'] });
+await p7.keyboard.press('Control+c');
+await p7.locator(cell('Dani', 0)).click(); await p7.keyboard.press('Escape'); await p7.keyboard.press('Control+v');
+ok(await on('Dani') === 5 && /10:00.18:00/.test(await p7.locator(cell('Dani', 2)).innerText()), 'copy and paste put Jo’s week on Dani: ' + await on('Dani'));
+// repeat the week in every later week
+await p7.locator('[data-repeat]').first().click();
+ok(await on('Jo') === 5 * nWeeks && await on('Dani') === 5 * nWeeks, 'Repeat in later weeks: Jo has ' + await on('Jo') + ' over ' + nWeeks + ' weeks');
+await p7.click('[data-act="undo"]');
+ok(await on('Jo') === 5, 'and one Undo takes the repeat back');
+await p7.locator('[data-repeat]').first().click();
+// the 18 December case: a rota that is filled apart from one blank day
+await p7.locator(cell('Jo', 9)).click(); await p7.keyboard.press('Escape'); await p7.locator(cell('Dani', 9)).click({ modifiers: ['Shift'] }); await p7.keyboard.press('Delete');
+ok(await count(p7, cell('Jo', 9) + '.in') + await count(p7, cell('Dani', 9) + '.in') === 0, 'Delete cleared the days picked');
+ok(await count(p7, `tr.foot td.short[data-fill="${D(9)}"]`) === 1 && /Nobody on/.test(await p7.locator(`tr.foot td[data-fill="${D(9)}"]`).innerText()), 'a blank day says Nobody on, in red, under the day itself');
+ok(/nobody on/.test(await p7.locator(`.need-cover [data-fill="${D(9)}"]`).innerText()), 'and is named in the list above the grid: ' + (await p7.locator(`.need-cover [data-fill="${D(9)}"]`).innerText()).replace(/\s+/g, ' '));
+await p7.waitForSelector('#rota-checks .card.fix');
+await p7.waitForFunction((d) => !!document.querySelector('#rota-checks .rec-fills [data-fill="' + d + '"]'), D(9));
+ok(/Get cover for/.test(await p7.locator('#rota-checks .card.fix').innerText()), 'How to fix is back under the grid, with the dated shifts that need someone');
+ok(/Couldn’t fill/.test(await p7.locator('#rota-checks .checks').innerText()), 'the warnings list has the days it is short, for a rota typed by hand too');
+// who's free: the team first, each with their hours that week, and one click adds them
+await p7.locator(`.need-cover [data-fill="${D(9)}"]`).click(); await p7.waitForSelector('dialog[open] .fill-row');
+const dlg = p7.locator('dialog[open]');
+ok(/Nobody on/.test(await dlg.locator('.fill-state').innerText()) && /this week of/.test(await dlg.innerText()), 'Who’s free says what the day is short of and each person’s hours that week');
+ok(await dlg.locator('.fill-row [data-add]').count() >= 3, 'people who could take it: ' + await dlg.locator('.fill-row [data-add]').count());
+const firstWho = await dlg.locator('.fill-row [data-add]').first().getAttribute('data-add');
+await dlg.locator('.fill-row [data-add]').first().click();
+ok(await count(p7, `td[data-edit="${firstWho}|${D(9)}"].in`) === 1 && await dlg.locator(`.fill-row [data-add="${firstWho}"]`).count() === 0, 'Add put them on that day, and the list moved on');
+ok(/1 on/.test(await dlg.locator('.fill-state').innerText()), 'the box now says one is on: ' + await dlg.locator('.fill-state').innerText());
+// a day the shop is shut needs nobody: marked from the same box, kept with the setup, and it can be undone there
+await dlg.locator('[data-x="closed"]').click();
+ok(/Closed/.test(await dlg.locator('.fill-state').innerText()) && /open that day/.test(await dlg.locator('[data-x="closed"]').innerText()), 'the day can be marked closed');
+ok(await count(p7, `tr.foot td.short[data-fill="${D(9)}"]`) === 0 && /Closed/i.test(await p7.locator(`tr.foot td[data-fill="${D(9)}"]`).innerText()) && await count(p7, `.need-cover [data-fill="${D(9)}"]`) === 0, 'a closed day is no longer asked for');
+await p7.waitForTimeout(300);
+ok((named('setup_save').slice(-1)[0].setup.closed || []).indexOf(D(9)) >= 0, 'closed days are kept with the shop’s setup');
+await dlg.locator('[data-x="closed"]').click();
+ok(await count(p7, `tr.foot td.short[data-fill="${D(9)}"]`) === 1, 'and opened again');
+await dlg.locator('button[value="close"]').click();
+// the smaller things: a shift's length by double-click, plain hours, delete by clicking, move by clicking
+const len0 = (await p7.locator(cell('Jo', 0)).innerText()).replace(/\s+/g, ' ');
+await p7.locator(cell('Jo', 0)).dblclick();
+const len1 = (await p7.locator(cell('Jo', 0)).innerText()).replace(/\s+/g, ' ');
+ok(len0 !== len1 && await count(p7, cell('Jo', 0) + '.in') === 1, 'double-click changed the shift’s length: ' + len0 + ' to ' + len1);
+await p7.keyboard.press('Escape');
+await type('Kit', 5, '6');
+ok(await count(p7, cell('Kit', 5) + '.in') === 1 && /6h/.test(await p7.locator('.wk-block').first().locator('tbody tr', { hasText: 'Kit' }).locator('td.tot').innerText()), 'typing just the hours makes a shift that long');
+await p7.click('#rota-tools details.more summary'); await p7.click('#rota-tools [data-act="del"]');
+await p7.locator(cell('Kit', 5)).click();
+ok(await count(p7, cell('Kit', 5) + '.in') === 0 && await count(p7, '.cell-edit') === 0, 'with delete on, a click removes the shift');
+await p7.click('#rota-tools > [data-act="del"]');
+await p7.locator(cell('Dani', 0)).click(); await p7.waitForSelector('.cell-edit'); await p7.click('.cell-edit [data-move]'); await p7.locator(cell('Dani', 5)).click();
+ok(await count(p7, cell('Dani', 0) + '.in') === 0 && await count(p7, cell('Dani', 5) + '.in') === 1, 'Move, then a click on the day it goes to');
+await p7.keyboard.press('Escape');
+// the Planner's rules: seven days in a row is flagged, and the rule can be switched off
+await p7.locator(cell('Kit', 14)).click(); await p7.waitForSelector('.cell-edit'); await p7.locator('.cell-edit input').fill('9-5'); await p7.click('.cell-edit [data-fillw="7"]'); await p7.keyboard.press('Escape');
+ok(await count(p7, `td[data-edit^="${T.ids.Kit}|"].flag`) > 0 && /days in a row/.test(await p7.locator('#rota-body .issues').innerText()), 'seven days in a row is flagged on the days and listed under the grid');
+const nSetup = named('setup_save').length;
+await p7.locator('.rules-row [data-rule="run"]').uncheck();
+ok(await count(p7, `td[data-edit^="${T.ids.Kit}|"].flag`) === 0, 'with the rule off the flags go');
+await p7.waitForTimeout(300);
+const lastSetup = named('setup_save').slice(-1)[0];
+ok(named('setup_save').length > nSetup && lastSetup.setup.planner.checks.run.on === false, 'the rules are kept with the shop’s setup, saved on the tick');
+await p7.locator('.rules-row [data-rule="run"]').check(); await p7.waitForTimeout(300);
+ok(named('setup_save').slice(-1)[0].setup.planner.checks.run.on === true && !!named('setup_save').slice(-1)[0].setup.cover, 'ticked again and saved, with the rest of the setup untouched');
+// "h" in a day opens the holiday form for that person and day
+await p7.locator(cell('Ivy', 20)).click(); await p7.waitForSelector('.cell-edit'); await p7.locator('.cell-edit input').fill('h'); await p7.keyboard.press('Enter');
+await p7.waitForSelector('dialog[open] [name="a"]');
+ok(await p7.locator('dialog[open] [name="a"]').inputValue() === D(20) && await p7.locator('dialog[open] [name="who"]').inputValue() === T.ids.Ivy, 'typing h opens Add time off for that person and day');
+await p7.keyboard.press('Escape');
+// staff summary and budget
+await p7.waitForSelector('#rota-checks [data-sum]');
+await p7.locator('#rota-checks [data-sum] summary').click();
+ok(await p7.locator('#rota-checks [data-sum] tbody tr').count() === 5 && /longest run/i.test(await p7.locator('#rota-checks [data-sum]').innerText()), 'Staff summary is back: a row a person');
+await p7.locator('#rota-checks [data-bud] summary').click();
+ok(await p7.locator('#rota-checks [data-bud] tbody tr').count() === nWeeks, 'Budget is back: a row a week');
+ok(p7.errs.length === 0, 'no page errors: ' + p7.errs.join('; '));
+
+// 19. Download Excel and CSV: the file comes from the page itself, straight from the click
+for (const kind of ['xlsx', 'csv']) {
+  await p7.click('#rota-tools details.more summary');
+  const [dl] = await Promise.all([p7.waitForEvent('download', { timeout: 8000 }).catch(() => null), p7.click('#rota-tools [data-act="' + kind + '"]')]);
+  const path = dl ? await dl.path() : null, size = path ? fs.statSync(path).size : 0;
+  ok(!!dl && new RegExp('^Notting-Hill-rota-' + may.start_date + '\\.' + kind + '$').test(dl.suggestedFilename()) && size > 500, kind + ' downloaded: ' + (dl ? dl.suggestedFilename() + ', ' + size + ' bytes' : 'nothing'));
+  if (kind === 'csv' && path) { const txt = fs.readFileSync(path, 'utf8'); ok(txt.charCodeAt(0) === 0xFEFF && /Jo/.test(txt) && /10:00-18:00/.test(txt), 'the CSV has the people and the typed times'); }
+}
+// pressed before the builder has loaded (straight after Edit rota), the file is offered as a link to press
+const p8 = await page(c19);
+await p8.goto('http://localhost:8123/index.html#rota?group=' + NH + '&month=2027-02'); await p8.waitForSelector('#rota-tools [data-act="edit"]:not([disabled])');
+await p8.click('[data-act="edit"]'); await p8.waitForSelector('table.ov.typing');
+await p8.evaluate(() => { document.querySelector('#rota-tools details.more').open = true; document.querySelector('#rota-tools [data-act="xlsx"]').click(); });
+const link = p8.locator('dialog[open] a[data-dl]');
+const direct = await Promise.race([link.waitFor({ timeout: 8000 }).then(() => false), p8.waitForEvent('download', { timeout: 8000 }).then(() => true)]).catch(() => null);
+if (direct === false) { const [dl2] = await Promise.all([p8.waitForEvent('download', { timeout: 8000 }).catch(() => null), link.click()]); ok(!!dl2 && /\.xlsx$/.test(dl2.suggestedFilename()), 'the link in the box downloads the file'); }
+else ok(direct === true, 'the file downloaded');
+ok(p8.errs.length === 0, 'no page errors: ' + p8.errs.join('; '));
 
 console.log(pass + ' passed, ' + fail + ' failed'); await b.close(); if (fail) process.exit(1);
