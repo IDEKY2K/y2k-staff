@@ -186,10 +186,8 @@ table.prota tr.now td { font-weight: 700; }
 }
 
 /* rota: the Rota Builder sits in a frame */
-iframe.builder { display: block; width: 100%; min-height: 400px; border: 0; background: transparent; }
 .namemap tr.off td:first-child { color: var(--muted); }
 .rota-tools .grow { flex: 1; }
-.rota-tools .seg.tool button { padding: 4px 12px; font-size: 13px; }
 
 /* days-only rota (stock team) */
 .daynote { margin: 0 0 10px; }
@@ -576,6 +574,7 @@ table.ov td sup { font-size: 9px; margin-left: 1px; }
 table.ov td.we { background: color-mix(in srgb, var(--sunk) 65%, transparent); }
 table.ov td.now { background: color-mix(in srgb, var(--accent) 7%, transparent); }
 table.ov td.in > span { background: var(--accent-soft); color: var(--fg); }
+table.ov td.away > span { background: transparent; color: var(--muted); border: 1px dashed var(--line); font-weight: 500; }
 table.ov td.usual > span { color: var(--accent); box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--accent) 45%, transparent); }
 table.ov td.hol > span { background: var(--warn-soft); color: var(--warn); }
 table.ov td.leave > span { background: var(--leave-soft); color: var(--leave); }
@@ -1190,6 +1189,7 @@ table.ov td.in.sk-mid > span, .legend-line .key.sk-mid, .sk.sk-mid { background:
 table.ov td.in.sk-close > span, .legend-line .key.sk-close, .sk.sk-close { background: var(--close-bg); color: var(--close-fg); }
 .sk { display: inline-block; border-radius: 8px; padding: 3px 9px; font-weight: 600; font-size: 13px; white-space: nowrap; background: var(--accent-soft); color: var(--fg); font-variant-numeric: tabular-nums; }
 .sk.off { background: var(--sunk); color: var(--muted); }
+.sk.away { background: none; color: var(--ink-2, var(--muted)); border: 1px dashed var(--line-strong, var(--line)); }
 .sk.hol { background: var(--leave-soft); color: var(--leave); }
 .sk.sick { background: var(--sick-soft); color: var(--danger); }
 /* My page: next shift first, then a one-line holiday summary */
@@ -1244,3 +1244,144 @@ table.ov td.in.sk-close > span, .legend-line .key.sk-close, .sk.sk-close { backg
   .me-next, .demobar { background: #6b2a30; color: #f4ede8; }
   .me-next .mn-btn, .demobar .btn { background: #f4ede8; color: #6b2a30; border-color: #f4ede8; }
 }
+
+/* every rota grid (a shop, an office team) uses the overview's table: same cells, same key */
+table.ov.one th.tot, table.ov.one td.tot { min-width: 56px !important; font-variant-numeric: tabular-nums; color: var(--muted); font-weight: 600; font-size: 12px; box-shadow: -1px 0 0 var(--line); }
+table.ov.one thead th.tot { vertical-align: middle; }
+table.ov .nm .hrs { display: block; font-size: 11px; font-weight: 500; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 160px; text-align: left; }
+table.ov .nm button.hrs { border: 0; background: none; padding: 0; min-height: 0; height: auto; width: auto; cursor: pointer; text-decoration: underline dotted; text-underline-offset: 2px; }
+table.ov .nm .hrs.warn { color: var(--warn); font-weight: 600; }
+table.ov td.chg > span { box-shadow: inset 0 0 0 1.5px var(--accent); }
+table.ov td.chg.offday > span { background: transparent; color: var(--accent); }
+table.ov td[tabindex] { cursor: pointer; }
+@media (hover: hover) { table.ov.editing td[data-day]:hover, table.ov td[data-tap]:hover, table.ov td[data-cover]:hover { background-color: var(--accent-soft); } }
+table.ov td[tabindex]:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.quiet { margin: 8px 2px 0; }
+details.card.reqs > summary { list-style: none; cursor: pointer; }
+details.card.reqs > summary::-webkit-details-marker { display: none; }
+details.card.reqs > summary h2::after { content: 'Show'; margin-left: auto; font-size: 12px; font-weight: 600; color: var(--accent); }
+details.card.reqs[open] > summary h2::after { content: 'Hide'; }
+details.card.reqs:not([open]) { padding-bottom: 10px; }
+.sk.hol { background: var(--warn-soft); color: var(--warn); }
+.sk.leave { background: var(--leave-soft); color: var(--leave); }
+@media (max-width: 700px) { .ov-bar > .muted.small { display: none; } }
+@media (max-width: 700px) {
+  /* phones: the rota picker and month on one line, the week controls on one line */
+  .rota-bar { flex-wrap: nowrap; margin-bottom: 10px; }
+  .rota-bar select { flex: 1 1 auto; min-width: 0; }
+  .rota-bar .monthnav b { font-size: 13px; white-space: nowrap; }
+  .ov-bar { flex-wrap: nowrap; gap: 6px; }
+  .ov-bar .seg button { padding: 4px 9px; font-size: 13px; }
+  .ov-bar .monthnav { gap: 2px; min-width: 0; }
+  .ov-bar .monthnav b { font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ov-bar > .btn.small { display: none; } /* Today: the week opens on today anyway */
+  .rota-tools { margin-bottom: 8px; }
+  .wk-of { display: none; }
+}
+.flag-more { margin: 2px 0 4px; }
+.flag-more > summary { cursor: pointer; font-size: 12px; font-weight: 600; color: var(--accent); list-style: none; }
+.flag-more > summary::-webkit-details-marker { display: none; }
+.flag-more[open] > summary { display: none; }
+.me-tbc { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding: 10px 12px; border: 1px dashed var(--line); border-radius: var(--r); margin-bottom: 10px; }
+details.me-rules > summary { cursor: pointer; list-style: none; }
+details.me-rules > summary::-webkit-details-marker { display: none; }
+details.me-rules > summary h2 { display: inline-flex; align-items: center; gap: 8px; }
+details.me-rules > summary h2::after { content: 'Show'; font-size: 12px; font-weight: 600; color: var(--accent); }
+details.me-rules[open] > summary h2::after { content: 'Hide'; }
+
+/* timesheet: days with no clock-in show the rota's hours, faded; the list to check is one line a person */
+td.tsd.miss button { color: var(--danger); background: color-mix(in srgb, var(--danger) 7%, transparent); font-weight: 500; font-style: italic; }
+.legend-line .key.miss { color: var(--danger); background: color-mix(in srgb, var(--danger) 7%, transparent); font-style: italic; }
+.ts-checks h2 { display: flex; align-items: center; gap: 8px; }
+.ts-checks h2 .grow { flex: 1; }
+.need.ts-miss { display: block; padding-right: 0; }
+.need.ts-miss > details > summary { display: flex; align-items: center; gap: 12px; list-style: none; cursor: pointer; }
+.need.ts-miss > details > summary::-webkit-details-marker { display: none; }
+.need.ts-miss > details[open] .ts-more { background: var(--sunk); }
+.need.ts-miss > details > .need-list { margin: 8px 0 0 4px; }
+.need.ts-miss .ts-more { pointer-events: none; }
+@media (max-width: 700px) { .need.ts-miss > details > summary { flex-wrap: wrap; } }
+@media (max-width: 700px) { .rota-bar.ts-bar { flex-wrap: wrap; } .rota-bar.ts-bar select { flex: 1 1 100%; } }
+
+/* a shop's rota: its own people, then people based at another shop who also work there */
+table.ov tr.also td { text-align: left; height: 30px !important; padding: 6px 10px 4px; background: var(--sunk); border-top: 2px solid var(--line); position: static; max-width: none; box-shadow: none; }
+table.ov tr.also td span { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .06em; color: var(--fg); position: sticky; left: 10px; }
+table.ov tr.also td small { display: inline; margin-left: 8px; font-size: 11px; font-weight: 400; text-transform: none; letter-spacing: 0; color: var(--muted); }
+table.ov td.away > span { line-height: 1.15; padding: 2px 7px; }
+table.ov td.away > span small { display: block; font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; }
+table.ov td.away.cover > span { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 45%, transparent); font-weight: 600; }
+table.ov.one td.tot small { display: block; font-size: 10px; font-weight: 500; }
+
+/* building a rota: the people from other shops show where they already are, and the days they're free */
+table.ov td.free > span { color: var(--ok); background: color-mix(in srgb, var(--ok) 11%, transparent); font-weight: 600; }
+table.ov td.free.soft > span { background: transparent; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ok) 40%, transparent); font-weight: 500; }
+table.ov td.unk > span { color: var(--muted); font-weight: 400; opacity: .7; }
+table.ov td.away.draft > span { font-style: italic; opacity: .75; }
+.legend-line.avail-key { margin: 10px 0 0; }
+.legend-line.avail-key b { color: var(--fg); margin-right: 4px; }
+.legend-line.avail-key .key.free { color: var(--ok); background: color-mix(in srgb, var(--ok) 11%, transparent); }
+.legend-line.avail-key .key.away { width: auto; color: var(--muted); background: transparent; border: 1px dashed var(--line); font-weight: 500; }
+.legend-line.avail-key .key.unk { color: var(--muted); background: var(--sunk); }
+
+/* the section heading already says it */
+details.reqs.step .req-step { display: none; }
+table.ov td > span small.also-at { display: block; font-size: 10px; font-weight: 500; opacity: .8; white-space: nowrap; }
+
+/* ---------- editing a shop's rota: the grid itself is the editor ---------- */
+/* one bar that stays in reach while the rota scrolls */
+.rota-tools.editing { position: sticky; top: 57px; z-index: 4; background: var(--bg); padding: 8px 0; margin: 0 0 8px; box-shadow: 0 1px 0 var(--line); }
+.rota-tools details.more { position: relative; }
+.rota-tools details.more > summary { list-style: none; }
+.rota-tools details.more > summary::-webkit-details-marker { display: none; }
+.rota-tools details.more > summary::after { content: " ▾"; color: var(--muted); }
+.more-menu { position: absolute; right: 0; top: calc(100% + 6px); z-index: 8; min-width: 220px; padding: 6px; display: grid; gap: 1px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); box-shadow: 0 12px 30px rgba(0,0,0,.14); }
+.more-menu button { text-align: left; padding: 8px 10px; border: 0; background: transparent; border-radius: 8px; font-size: 14px; white-space: nowrap; }
+.more-menu button:hover, .more-menu button:focus-visible { background: var(--accent-soft); }
+.more-menu hr { border: 0; border-top: 1px solid var(--line); margin: 4px 0; width: 100%; }
+/* days you can type into */
+table.ov.typing td[data-edit] { cursor: cell; }
+table.ov.typing td[data-edit][draggable] > span { cursor: grab; }
+@media (hover: hover) { table.ov.typing td[data-edit]:hover { background-color: var(--accent-soft); } }
+table.ov.typing td[data-edit]:focus, table.ov.typing td.sel { outline: 2px solid var(--accent); outline-offset: -2px; }
+table.ov.typing td.drop { background-color: var(--accent-soft); outline: 2px dashed var(--accent); outline-offset: -2px; }
+.start-note { margin: 0 0 10px; }
+/* the box that opens under a day to type its times */
+.cell-edit { position: absolute; z-index: 30; width: 232px; padding: 10px; display: grid; gap: 7px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); box-shadow: 0 12px 30px rgba(0,0,0,.18); }
+.cell-edit label { display: grid; gap: 4px; }
+.cell-edit label span { font-size: 12px; font-weight: 600; color: var(--muted); }
+.cell-edit input { width: 100%; padding: 8px 10px; font-size: 16px; font-variant-numeric: tabular-nums; border: 1.5px solid var(--accent); border-radius: 8px; background: var(--surface); }
+.cell-edit input:focus { outline: 0; box-shadow: 0 0 0 3px var(--accent-soft); }
+.ce-quick { display: flex; flex-wrap: wrap; gap: 5px; }
+.ce-quick button { padding: 4px 8px; font-size: 12.5px; font-weight: 600; font-variant-numeric: tabular-nums; border: 1px solid var(--line); border-radius: 7px; background: var(--sunk); }
+.ce-quick button:hover { border-color: var(--accent); }
+.ce-quick .ce-clear { background: transparent; color: var(--muted); font-weight: 500; }
+.cell-edit .err { margin: 0; font-size: 12.5px; }
+.cell-edit .err:empty { display: none; }
+.cell-edit small { font-size: 11.5px; }
+/* Setup: a panel at the side, the rota stays where it is */
+.rota-panel { position: fixed; z-index: 19; top: 0; right: 0; bottom: 0; width: min(820px, 100vw); display: flex; flex-direction: column; background: var(--bg); border-left: 1px solid var(--line); box-shadow: -10px 0 30px rgba(0,0,0,.1); transform: translateX(105%); visibility: hidden; transition: transform .18s ease, visibility 0s .18s; }
+.rota-panel.open { transform: none; visibility: visible; transition: transform .18s ease; }
+.rota-panel > header, .rota-panel > footer { display: flex; align-items: center; gap: 10px; padding: 12px 16px; background: var(--surface); }
+.rota-panel > header { justify-content: space-between; border-bottom: 1px solid var(--line); }
+.rota-panel > header small { display: block; }
+.rota-panel > footer { border-top: 1px solid var(--line); }
+.rota-panel .grow { flex: 1; }
+.rp-frame { flex: 1; min-height: 0; }
+.rp-frame iframe { display: block; width: 100%; height: 100%; border: 0; background: transparent; }
+@media (prefers-reduced-motion: reduce) { .rota-panel, .rota-panel.open { transition: none; } }
+/* the builder's checks, one line a person */
+details.checks > summary { list-style: none; cursor: pointer; }
+details.checks > summary::-webkit-details-marker { display: none; }
+details.checks > summary h2::before { content: "▸"; color: var(--muted); font-size: 12px; }
+details.checks[open] > summary h2::before { content: "▾"; }
+details.checks li.lv2 { color: var(--muted); }
+details.checks > p { margin: 8px 0 0; }
+@media (max-width: 700px) {
+  .rota-tools.editing { top: 49px; gap: 6px; }
+  .rota-tools.editing > .muted.small { display: none; }
+  .rota-tools.editing .btn.small { padding: 6px 10px; }
+  .rota-panel > header small { display: none; }
+}
+@media print { .rota-panel, .cell-edit { display: none !important; } }
+details.checks li > span { display: block; }
+details.checks li > span:first-of-type { display: inline; }

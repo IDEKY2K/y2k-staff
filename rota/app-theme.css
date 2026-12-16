@@ -128,3 +128,7 @@ table.rota td.cell.over input { color: var(--danger); }
 .card > h3.block:first-child { margin-top: 0; }
 table.rota thead .namecol, table.rota tfoot .namecol { padding-left: 10px !important; }
 table.rota thead th:first-child { text-align: left; }
+
+/* cover shifts and the cover legend: the app's teal, not the tool's own purple */
+table.rota td .cov, .sw.cov { background: #2f6b6b !important; border-color: #2f6b6b !important; }
+table.rota tfoot td.cov { background: var(--sunk) !important; color: var(--fg) !important; }
