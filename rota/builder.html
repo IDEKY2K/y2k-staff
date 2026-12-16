@@ -211,7 +211,10 @@
   body.readonly #results > :not(.weekblock):not(.result-head):not(.legend){display:none!important}
   body.readonly table.rota td.cell{cursor:default}
   /* inside the rota page's Setup panel: only the setup shows; the rota itself lives on the page around it */
-  body.panel .actions, body.panel #results, body.panel #feedback, body.panel footer.tips, body.panel details.setup>summary{display:none!important}
+  body.panel #results, body.panel #feedback, body.panel footer.tips, body.panel details.setup>summary{display:none!important}
+  /* of the old button row the panel keeps the two that belong to the setup */
+  body.panel .actions{margin:8px 12px 0;gap:8px;position:static;background:none;border:0;padding:0;box-shadow:none}
+  body.panel .actions>:not(label):not(#clearBtn){display:none!important}
   body.panel .param.fixed{display:none}
   body.panel .wrap{padding:0 0 24px}
   body.panel details.setup[open]{padding:0 12px 8px}

@@ -1346,7 +1346,7 @@ table.ov.typing td[data-edit]:focus, table.ov.typing td.sel { outline: 2px solid
 table.ov.typing td.drop { background-color: var(--accent-soft); outline: 2px dashed var(--accent); outline-offset: -2px; }
 .start-note { margin: 0 0 10px; }
 /* the box that opens under a day to type its times */
-.cell-edit { position: absolute; z-index: 30; width: 232px; padding: 10px; display: grid; gap: 7px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); box-shadow: 0 12px 30px rgba(0,0,0,.18); }
+.cell-edit { position: absolute; z-index: 30; width: 272px; padding: 10px; display: grid; gap: 7px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); box-shadow: 0 12px 30px rgba(0,0,0,.18); }
 .cell-edit label { display: grid; gap: 4px; }
 .cell-edit label span { font-size: 12px; font-weight: 600; color: var(--muted); }
 .cell-edit input { width: 100%; padding: 8px 10px; font-size: 16px; font-variant-numeric: tabular-nums; border: 1.5px solid var(--accent); border-radius: 8px; background: var(--surface); }
@@ -1385,3 +1385,64 @@ details.checks > p { margin: 8px 0 0; }
 @media print { .rota-panel, .cell-edit { display: none !important; } }
 details.checks li > span { display: block; }
 details.checks li > span:first-of-type { display: inline; }
+
+/* Rota editor: days that need cover, who's free, several days at once, and what the old Builder showed under the grid */
+.need-cover { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin: 0 0 10px; padding: 10px 12px; border: 1.5px solid var(--danger); border-radius: var(--r); background: color-mix(in srgb, var(--danger) 7%, var(--surface)); }
+.need-cover > b { color: var(--danger); margin-right: 4px; }
+.nc { padding: 4px 9px; font-size: 12.5px; border: 1px solid color-mix(in srgb, var(--danger) 45%, var(--line)); border-radius: 999px; background: var(--surface); color: var(--fg); cursor: pointer; }
+.nc b { font-weight: 700; }
+.nc:hover { border-color: var(--danger); background: color-mix(in srgb, var(--danger) 10%, var(--surface)); }
+table.ov tr.foot td.short { color: var(--danger); background: color-mix(in srgb, var(--danger) 10%, var(--sunk)); box-shadow: inset 0 0 0 2px var(--danger); font-weight: 700; }
+table.ov tr.foot td[data-fill] { cursor: pointer; }
+@media (hover: hover) { table.ov tr.foot td[data-fill]:hover { background: var(--accent-soft); } }
+table.ov tr.foot td i { font-style: normal; font-weight: 500; opacity: .75; }
+.wk-block { margin: 0 0 14px; }
+.wk-label { display: flex; align-items: center; gap: 8px; margin: 0 0 5px; font-size: 13px; }
+.wk-label .btn { margin-left: auto; }
+table.ov td.cant > span { color: var(--muted); opacity: .75; }
+table.ov tr.setup-cover td.in > span { background: var(--sunk); color: var(--fg); box-shadow: inset 0 0 0 1px var(--line); font-weight: 600; }
+table.ov tr.setup-cover td.nm b { font-weight: 600; }
+table.ov.typing td.sel { background-color: var(--accent-soft); }
+table.ov.typing.deleting td[data-edit][draggable] { cursor: not-allowed; }
+table.ov.typing.deleting td[data-edit][draggable] > span { cursor: not-allowed; box-shadow: inset 0 0 0 1.5px var(--danger); }
+.rules-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; margin: 8px 0 12px; padding: 9px 12px; border: 1px solid var(--line); border-radius: var(--r); background: var(--surface); font-size: 13px; }
+.rules-row > b { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+.rules-row .rule { display: inline-flex; align-items: center; gap: 6px; }
+.rules-row .rule input[type="checkbox"] { width: 16px; height: 16px; min-height: 0; margin: 0; padding: 0; flex: none; accent-color: var(--accent); }
+.rules-row .rule { white-space: nowrap; }
+.rules-row .rule input[type="number"] { width: 52px; padding: 3px 6px; font-size: 13px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--fg); }
+.cell-edit .ce-fill { display: flex; flex-wrap: wrap; gap: 5px; }
+.cell-edit .ce-fill button { padding: 4px 8px; font-size: 12px; border: 1px dashed var(--line); border-radius: 7px; background: transparent; color: var(--fg); }
+.cell-edit .ce-fill button:hover { border-color: var(--accent); border-style: solid; }
+.ce-quick button.ce-len { background: transparent; }
+.fill-dlg h2 { margin: 0 0 6px; font-size: 18px; }
+.fill-dlg h3 { margin: 14px 0 4px; font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+.fill-state { margin: 0 0 6px; font-weight: 600; }
+.fill-state.bad { color: var(--danger); } .fill-state.ok { color: var(--ok); }
+.fill-state .muted { font-weight: 400; }
+.fill-row { display: flex; align-items: center; gap: 10px; padding: 7px 0; border-bottom: 1px solid var(--line); }
+.fill-row .who { flex: 1; min-width: 0; display: grid; }
+.fill-row .who small { color: var(--muted); font-size: 12px; }
+.fill-row .who em { font-style: normal; color: var(--warn); font-weight: 600; }
+.fill-row.no { opacity: .7; }
+.fill-no { margin-top: 10px; } .fill-no summary { cursor: pointer; font-size: 13px; color: var(--muted); }
+.card.fix { padding: 14px 16px; margin-top: 14px; }
+.card.fix h2 { margin: 0 0 8px; font-size: 16px; }
+.rec { display: flex; gap: 10px; padding: 8px 0; border-top: 1px solid var(--line); font-size: 13.5px; line-height: 1.45; }
+.rec:first-of-type { border-top: 0; }
+.rec .ic { flex: none; width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; font-weight: 700; font-size: 12px; background: var(--warn-soft); color: var(--warn); }
+.rec.bad .ic { background: color-mix(in srgb, var(--danger) 14%, transparent); color: var(--danger); }
+.rec.ok .ic { background: color-mix(in srgb, var(--ok) 15%, transparent); color: var(--ok); }
+.rec.info .ic { background: var(--sunk); color: var(--muted); }
+.rec-fills { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.card.sumcard { padding: 12px 16px; margin-top: 12px; }
+.card.sumcard summary { cursor: pointer; }
+.card.sumcard summary h2 { display: inline; margin: 0; font-size: 16px; }
+.card.sumcard summary h2 small { font-size: 12.5px; font-weight: 400; margin-left: 6px; }
+.sum-wrap { overflow-x: auto; margin-top: 10px; }
+table.sum { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+table.sum th { text-align: left; font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); padding: 6px 10px 6px 0; border-bottom: 1px solid var(--line); white-space: nowrap; }
+table.sum td { padding: 7px 10px 7px 0; border-bottom: 1px solid var(--line); white-space: nowrap; }
+table.sum tr:last-child td { border-bottom: 0; }
+@media (max-width: 700px) { .need-cover { padding: 8px 10px; } .rules-row { gap: 6px 12px; } .wk-label .btn { display: none; } }
+@media print { .need-cover, .rules-row, .card.fix, .card.sumcard { display: none !important; } }
