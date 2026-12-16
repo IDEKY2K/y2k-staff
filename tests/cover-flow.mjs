@@ -9,7 +9,7 @@ const b = await chromium.launch();
 async function open(who, hash, phone) {
   const ctx = await b.newContext(phone ? { viewport:{width:390,height:844}, isMobile:true, hasTouch:true } : { viewport:{width:1360,height:900} });
   await ctx.route(API, async r => { const x = await r.fetch({ url:'http://127.0.0.1:8787/' }); await r.fulfill({ response:x }); });
-  await ctx.addInitScript(([t]) => { localStorage.setItem('staff.token', t); localStorage.setItem('staff.rota.overview', 'month'); }, [T[who]]);
+  await ctx.addInitScript(([t]) => { localStorage.setItem('staff.token', t); if (!localStorage.getItem('staff.rota.editor')) localStorage.setItem('staff.rota.editor', 'grid'); localStorage.setItem('staff.rota.overview', 'month'); }, [T[who]]);
   const pg = await ctx.newPage(); pg.errs = []; pg.on('pageerror', e => pg.errs.push(e.message)); pg.on('dialog', d => d.accept());
   await pg.goto('http://localhost:8123/index.html' + hash); await pg.waitForLoadState('networkidle'); await pg.waitForTimeout(500);
   return pg;

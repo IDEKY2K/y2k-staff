@@ -215,12 +215,37 @@
   /* of the old button row the panel keeps the two that belong to the setup */
   body.panel .actions{margin:8px 12px 0;gap:8px;position:static;background:none;border:0;padding:0;box-shadow:none}
   body.panel .actions>:not(label):not(#clearBtn){display:none!important}
-  body.panel .param.fixed{display:none}
   body.panel .wrap{padding:0 0 24px}
   body.panel details.setup[open]{padding:0 12px 8px}
   body.panel.printing details.setup{display:none!important}
   body.panel.printing #results{display:block!important}
   body.panel.printing #results > :not(.weekblock):not(.result-head):not(.legend){display:none!important}
+  /* as the editing screen of the Rota tab: the page around it sets the shop and dates and has the one Save */
+  .param.fixed{display:none}
+  .wkbtn,.freebtn{border:1px solid var(--line-strong);background:var(--surface);color:var(--ink);border-radius:999px;padding:3px 11px;font:inherit;font-size:11.5px;font-weight:600;letter-spacing:0;text-transform:none;cursor:pointer;margin-left:10px}
+  .freebtn{margin-left:0;padding:5px 12px;font-size:12.5px}
+  .wkbtn:hover,.freebtn:hover{border-color:var(--brand);color:var(--brand)}
+  table.rota tfoot td[data-whofree]{cursor:pointer}
+  table.rota tfoot td[data-whofree]:hover{outline:2px solid var(--brand);outline-offset:-2px}
+  table.rota tfoot td.short[data-whofree]{text-decoration:underline dotted}
+  table.rota tfoot td.closed{background:#EEF2F6;color:var(--ink-soft);font-weight:700}
+  table.rota tr.divrow td{text-align:left;padding:5px 9px;font-size:10.5px;letter-spacing:.06em;text-transform:uppercase;color:var(--ink-soft);background:#F7F8F6;border-top:2px solid var(--line-strong)}
+  table.rota tr.divrow td span{text-transform:none;letter-spacing:0;font-weight:400;margin-left:8px}
+  table.rota td.cell.oth{cursor:pointer}
+  table.rota td.cell.oth:hover{outline:2px dashed var(--brand);outline-offset:-2px}
+  table.rota td .av{display:block;font-size:9.5px;line-height:1.2;color:var(--ink-soft);margin:3px;padding:3px 2px;border-radius:5px;border:1px solid transparent}
+  table.rota td .av.free{border-color:var(--ok);color:var(--ok);font-weight:600}
+  table.rota td .av.free.soft{border-style:dashed;opacity:.8}
+  table.rota td .av.at{border:1px dashed var(--line-strong)}
+  table.rota td .av.at.draft{font-style:italic;opacity:.7}
+  table.rota td .av.off{background:var(--hol-bg);color:var(--hol)}
+  #results.delmode td.cell[draggable="true"],#results.delmode td.cell.oth{cursor:pointer}
+  .fillrow.hid{display:none}
+  .typein>div{display:block}
+  .typein .tf{display:flex;gap:6px;margin-top:6px}
+  .typein .tf button{border:1px solid var(--line-strong);background:var(--surface);color:var(--ink);border-radius:999px;padding:3px 10px;font:inherit;font-size:11.5px;cursor:pointer}
+  .typein .tf button:hover{border-color:var(--brand);color:var(--brand)}
+  @media print{ .wkbtn,.freebtn{display:none!important} }
 </style>
 <link rel="stylesheet" href="/rota/app-theme.css">
 </head>
