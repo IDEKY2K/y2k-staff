@@ -17,7 +17,9 @@
     return Y.rank() >= 2 ? all : all.filter(function (g) { return (me.manage || []).indexOf(g.id) >= 0; });
   }
   function person(id) { return Y.state().byId[id]; }
-  function pname(id) { var p = person(id); return p ? Y.name(p) : 'Someone'; }
+  // Timesheets are a pay record, so they use full names, not preferred names (Sameer, 15 Dec).
+  function pname(id) { var p = person(id); return p ? p.full_name || Y.name(p) : 'Someone'; }
+  function byFull(a, b) { return pname(a.employee_id).localeCompare(pname(b.employee_id), 'en-GB'); }
   function dayName(str) { return ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'][Y.dow(str)]; }
   function nice(str) { var d = Y.d0(str); return d.getUTCDate() + ' ' + Y.MONTHS[d.getUTCMonth()]; }
 
@@ -63,12 +65,12 @@
     if (flags.indexOf('no_out') >= 0 || flags.indexOf('no_in') >= 0) return { t: '?', cls: 'q', title: flags.indexOf('no_out') >= 0 ? 'No clock-out' : 'No clock-in' };
     if (x.open) return { t: 'in', cls: 'open', title: 'Clocked in now' };
     if (x.worked_min) return { t: String(hrs(x.worked_min)), cls: (x.late_min ? 'late' : '') + (flags.indexOf('away') >= 0 || flags.indexOf('noloc') >= 0 ? ' away' : ''), title: x.late_min ? x.late_min + ' min late' : '' };
-    if (flags.indexOf('missing') >= 0) return { t: '0', cls: 'miss', title: 'On the rota, no clock-in' };
+    if (flags.indexOf('missing') >= 0) return { t: String(hrs(x.rota_min)), cls: 'miss', title: 'On the rota' + (x.shifts && x.shifts.length ? ' ' + x.shifts.map(function (z) { return z.start + ' to ' + z.end; }).join(', ') : '') + ', no clock-in' };
     if (x.rota_min && x.date >= t) return { t: String(hrs(x.rota_min)), cls: 'plan', title: 'On the rota' };
     return { t: '–', cls: 'none' };
   }
   function paint() {
-    var d = s.data, t = Y.today(), rows = d.rows.slice().sort(function (a, b) { return Y.byName(person(a.employee_id) || {}, person(b.employee_id) || {}); });
+    var d = s.data, t = Y.today(), rows = d.rows.slice().sort(byFull);
     var dates = []; for (var i = 0; i < 7; i++) dates.push(Y.addDays(d.week_start, i));
     var rota = 0, worked = 0, late = 0;
     rows.forEach(function (r) { rota += r.rota_min; worked += r.worked_min; late += r.late_days; });
@@ -78,15 +80,15 @@
     var html = '<div class="ts-head"><div><h1>' + esc(d.group.name) + ' timesheet</h1><p class="muted">Week of ' + esc(nice(d.week_start) + ' to ' + nice(d.week_end)) + '</p></div>' +
       (signed ? '<span class="chip ok">Signed off</span>' : '') + '</div>' +
       '<div class="tiles ts-tiles">' + tile(hrs(rota), 'hours on the rota') + tile(hrs(worked), 'hours worked') + tile(late, late === 1 ? 'late arrival' : 'late arrivals', late ? 'warn' : '') + '</div>';
-    if (checks.length) {
-      html += '<section class="card ts-checks"><h2>To check <span class="chip warn">' + checks.length + '</span></h2><ul class="need-list">' + checks.map(checkHtml).join('') + '</ul></section>';
-    }
+    // people with nothing that week (not on the rota, no hours, no time off) fold into one line
+    var quiet = rows.filter(function (r) { return !r.rota_min && !r.worked_min && !r.days.some(function (x) { return x.off || x.flags.length || x.open; }); });
+    var shown = rows.filter(function (r) { return quiet.indexOf(r) < 0; });
     html += '<section class="card ts-table"><div class="scroll"><table class="grid ts"><thead><tr><th class="nm">Name</th>' + dates.map(function (x) {
       return '<th class="' + (x === t ? 'now' : '') + (Y.dow(x) % 6 === 0 ? ' we' : '') + '">' + Y.DAY3[Y.dow(x)] + '<small>' + +x.slice(8) + '</small></th>';
     }).join('') + '<th class="r">Hours</th></tr></thead><tbody>' +
-      rows.map(function (r) {
+      shown.map(function (r) {
         var p = person(r.employee_id);
-        return '<tr><td class="nm"><button class="link" type="button" data-person="' + esc(r.employee_id) + '">' + esc(p ? Y.name(p) : 'Someone') + '</button>' +
+        return '<tr><td class="nm"><button class="link" type="button" data-person="' + esc(r.employee_id) + '">' + esc(pname(r.employee_id)) + '</button>' +
           (r.status === 'signed_off' ? ' <span class="tick" title="Signed off by ' + esc(r.signed_by || '') + '">✓</span>' : '') + (!r.manageable ? ' <span class="muted small">someone else signs</span>' : '') + '</td>' +
           r.days.map(function (x) {
             var c = cell(x, t);
@@ -94,7 +96,9 @@
           }).join('') +
           '<td class="r tot"><b>' + hrs(r.worked_min) + '</b><small>of ' + hrs(r.rota_min) + '</small></td></tr>';
       }).join('') + '</tbody></table></div>' +
-      '<p class="muted small legend-line"><span class="key late">8.5</span> late by more than 5 minutes <span class="key away">8.5</span> away from the shop or no location <span class="key q">?</span> missing a clock-in or out · click any day for the times · only published rotas count</p></section>';
+      (quiet.length ? '<p class="muted small quiet">Not on this week: ' + quiet.map(function (r) { return '<button class="link" type="button" data-person="' + esc(r.employee_id) + '">' + esc(pname(r.employee_id)) + '</button>'; }).join(', ') + '</p>' : '') +
+      '<p class="muted small legend-line"><span class="key miss">8</span> on the rota, no clock-in <span class="key q">?</span> a clock-in or out is missing <span class="key late">8.5</span> late <span class="key away">8.5</span> away from the shop · click a day for its times</p></section>';
+    if (checks.length) html += checksHtml(checks);
     if (!rows.length) html += '<div class="empty-note">Nobody was on this rota that week.</div>';
     // signing
     var ended = d.week_end < t;
@@ -111,6 +115,39 @@
     }
     html += '</div>';
     view.querySelector('#ts-body').innerHTML = html;
+  }
+  // What needs a look before signing. Days on the rota with no clock-in are grouped by person (one line each, the
+  // days one tap away) with "Use rota times", so a week where nobody clocked in is a short list, not a page of rows.
+  function checksHtml(checks) {
+    var other = checks.filter(function (c) { return c.kind !== 'missing'; }), miss = checks.filter(function (c) { return c.kind === 'missing'; });
+    var by = {}, order = [];
+    miss.forEach(function (c) { if (!by[c.employee_id]) { by[c.employee_id] = []; order.push(c.employee_id); } by[c.employee_id].push(c); });
+    var canAll = miss.filter(function (c) { return c.manageable && c.shift; }).length && !Y.viewing();
+    var html = '<section class="card ts-checks"><h2>To check <span class="chip warn">' + checks.length + '</span>' +
+      (order.length > 1 && canAll ? '<span class="grow"></span><button class="btn small" type="button" data-rota="*">Use rota times for all ' + miss.length + '</button>' : '') + '</h2><ul class="need-list">' + other.map(checkHtml).join('');
+    order.forEach(function (id) {
+      var list = by[id], can = list[0].manageable && !Y.viewing();
+      html += '<li class="need ts-miss"><details><summary><span class="need-main"><span><b>' + esc(pname(id)) + '</b> didn’t clock in on ' + (list.length === 1 ? dayName(list[0].date) : list.length + ' rota days') + '</span>' +
+        '<small class="muted">' + esc(list.map(function (c) { return Y.DAY3[Y.dow(c.date)] + (c.shift ? ' ' + c.shift.start + ' to ' + c.shift.end : ''); }).join(' · ')) + '</small></span>' +
+        '<span class="need-act">' + (can && list.some(function (c) { return c.shift; }) ? '<button class="btn small" type="button" data-rota="' + esc(id) + '">Use rota times</button>' : '') + '<span class="btn small ghost ts-more">Day by day</span></span></summary>' +
+        '<ul class="need-list">' + list.map(checkHtml).join('') + '</ul></details></li>';
+    });
+    return html + '</ul></section>';
+  }
+  // "They worked their rota": adds each missing day's clock-in and out at the rota's times, logged like any manager fix.
+  function useRota(who, b) {
+    var list = s.data.checks.filter(function (c) { return c.kind === 'missing' && c.manageable && c.shift && (who === '*' || c.employee_id === who); });
+    if (!list.length) return;
+    if (!window.confirm('Use the rota’s times for ' + (list.length === 1 ? 'this day' : 'these ' + list.length + ' days') + '? Each one is saved as worked exactly as on the rota, with your name on it.')) return;
+    b.disabled = true;
+    var i = 0, reason = 'No clock-in: rota times used';
+    (function next() {
+      if (i >= list.length) { Y.toast(list.length === 1 ? 'Saved' : list.length + ' days saved'); load(); return; }
+      var c = list[i++]; b.textContent = 'Saving ' + i + ' of ' + list.length + '…';
+      var base = { employee_id: c.employee_id, date: c.date, reason: reason };
+      Y.api('ts_fix', Object.assign({ kind: 'in', time: c.shift.start }, base)).then(function () { return Y.api('ts_fix', Object.assign({ kind: 'out', time: c.shift.end }, base)); })
+        .then(next, function (x) { Y.toast(x.message); load(); });
+    })();
   }
   function tile(big, label, cls) { return '<div class="tile ' + (cls || '') + '"><b>' + esc(String(big)) + '</b><span class="muted small">' + esc(label) + '</span></div>'; }
   function checkHtml(c) {
@@ -138,7 +175,8 @@
 
   /* ---------- clicks ---------- */
   function onBody(e) {
-    var b = e.target.closest('[data-fix],[data-fine],[data-sickday],[data-day],[data-x]'); if (!b) return;
+    var b = e.target.closest('[data-rota],[data-fix],[data-fine],[data-sickday],[data-day],[data-x]'); if (!b) return;
+    if (b.hasAttribute('data-rota')) { e.preventDefault(); useRota(b.getAttribute('data-rota'), b); return; }
     if (b.hasAttribute('data-fix')) {
       var x = b.getAttribute('data-fix').split('|');
       Y.fixTime({ kind: x[0], employee_id: x[1], date: x[2], time: x[3], end: x[4], reason: x[0] === 'out' ? 'Forgot to clock out' : x[0] === 'in' ? 'Forgot to clock in' : 'Phone not working' }, load);
@@ -225,7 +263,7 @@
       var X = window.XLSX, dates = [];
       for (var i = 0; i < 7; i++) dates.push(Y.addDays(d.week_start, i));
       var head = ['Name'].concat(dates.map(function (x) { return Y.niceDay(x); })).concat(['Worked hours', 'Rota hours', 'Late days', 'Signed off by', 'Signed off on']);
-      var rows = d.rows.slice().sort(function (a, b) { return Y.byName(person(a.employee_id) || {}, person(b.employee_id) || {}); }).map(function (r) {
+      var rows = d.rows.slice().sort(byFull).map(function (r) {
         return [pname(r.employee_id)].concat(r.days.map(function (x) {
           if (x.off) return x.off === 'sick' ? 'Sick' : Y.leave(x.off).label;
           if (x.flags.some(function (f) { return f.kind === 'no_out' || f.kind === 'no_in'; })) return 'Missing time';

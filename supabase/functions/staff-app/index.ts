@@ -53,6 +53,8 @@ function cors(req: Request) {
     "Access-Control-Allow-Origin": ok ? o : "https://y2k-staff.vercel.app",
     "Access-Control-Allow-Headers": "authorization, content-type, apikey, x-client-info",
     "Access-Control-Allow-Methods": "POST, OPTIONS",
+    // the browser's pre-check before each call: remembered for two hours (the most Chrome allows) instead of asked again every time
+    "Access-Control-Max-Age": "7200",
     "Vary": "Origin",
     "Cache-Control": "no-store",
   };
@@ -183,7 +185,7 @@ type Ctx = {
   group_ids: string[];                       // the rotas they look after
   pay: boolean;
   tokenHash: string;
-  _org?: Org; _scope?: Scope; _set?: Settings; _modes?: Map<string, string>;
+  _org?: Org; _scope?: Scope; _set?: Settings; _modes?: Map<string, string>; _below?: Set<string>;
 };
 
 const displayName = (e: any) => String(e.preferred_name && e.full_name && !e.full_name.startsWith(e.preferred_name)
@@ -285,6 +287,21 @@ async function canManage(c: Ctx, id: string) {
   if (c.rank < RANK.manager) return false;
   return (await scope(c)).people.has(id);
 }
+// Time off requests go up the reporting line only (Sameer, 15 Dec 2026): the people above someone can see and
+// decide their requests, nobody else (running their rota isn't enough). "direct": it waits for you and you're
+// told (their own manager; HR and the admin when nobody is set as their manager). "above": you're further up the
+// line, or HR or the admin: you can open it and step in, but it isn't in your list to do.
+async function leaveAbove(c: Ctx, id: string): Promise<false | "direct" | "above"> {
+  if (!id) return false;
+  if (id === c.employee_id) return c.rank >= RANK.admin ? "above" : false;
+  if (c.rank < RANK.manager) return false;
+  const o = await org(c), lm: string[] = (o.byId.get(id)?.line_manager_ids || []).filter((m: string) => o.byId.has(m));
+  if (c.employee_id && lm.includes(c.employee_id)) return "direct";
+  if (c.rank >= RANK.hr) return lm.length ? "above" : "direct";
+  if (!c.employee_id) return false;
+  if (!c._below) c._below = L.reportTree(o.emps, c.employee_id);
+  return c._below.has(id) ? "above" : false;
+}
 async function mustManage(c: Ctx, id: string) {
   if (!(await canManage(c, id))) throw new Http(403, id === c.employee_id ? "Someone else needs to do this for you." : "That person isn't in your team.");
 }
@@ -326,7 +343,7 @@ const POLICY_DEFAULTS = {
   blackout_from: "12-20",     // shops: no holiday from this day...
   blackout_to: "01-07",       // ...to this day (MM-DD), across the new year
   max_off_store: 1,           // people off at one shop at the same time
-  max_off_retail: 1,          // shop staff off across all shops at the same time
+  max_off_retail: 0,          // shop staff off across all shops at once (0 = no limit; Sameer 14 Dec: per shop only)
   decide_within_days: 7,      // reply to a request within this many days
   office_bank_holidays: true,  // bank holidays on an office worker's usual days come out of their allowance (decided 11 Dec 2026)
   blackout_name: "Christmas blackout", // what the blackout is called on the page
@@ -691,7 +708,15 @@ async function planned(c: Ctx, from: string, to: string, ids?: string[] | null, 
   });
   // an office team's old "days" rota (from before set hours) isn't used any more
   const shopRows = rows.filter((x: any) => !(x.group_id && modes.has(x.group_id) && modes.get(x.group_id) !== "shifts"));
-  const shop = drafts ? shopRows : await onPublished(shopRows);
+  const pub = await onPublished(shopRows);
+  // cover wins: a published shift at another shop takes the place of an overlapping one at their own shop
+  let shop = drafts ? shopRows : pub;
+  if (pub.length > 1) {
+    const o = await org(c), homeByPlace = new Map<string, string>();
+    for (const g of o.groups) if (g.kind === "shop" && g.store_id && g.rota_mode === "shifts") homeByPlace.set(o.storeName.get(g.store_id) || "", g.id);
+    const gone = L.coveredOver(pub, (id) => homeByPlace.get(o.byId.get(id)?.location || ""));
+    if (gone.size) shop = shop.filter((x: any) => !gone.has(x.id));
+  }
   return [...shop, ...await officePlan(c, from, to, ids, shop)];
 }
 
@@ -748,17 +773,43 @@ async function rotaGet(c: Ctx, body: any) {
     access === "published" ? Promise.resolve([]) : pendingIn(period.start_date, period.end_date, c),
   ]);
   if (shifts.error) throw shifts.error;
+  // this rota's people working at another shop in the period (published rotas only): their own rota shows it as cover
+  const o = await org(c), memIds = o.members.get(g.id) || [], modes = await groupModes(c);
+  const here = g.store_id ? o.storeName.get(g.store_id) || "" : "";
+  const onRota = new Set<string>([...memIds, ...(shifts.data || []).map((x: any) => x.employee_id as string)]);
+  const other = !onRota.size ? [] : (await pages(() => db.from("rota_shifts").select(SHIFT_COLS).in("employee_id", [...onRota]).neq("group_id", g.id)
+    .gte("shift_date", period.start_date).lte("shift_date", period.end_date).order("shift_date").order("id")))
+    .filter((x: any) => x.group_id && modes.get(x.group_id) === "shifts").map((x: any) => ({ ...x, note: null }));
+  const out = new Set<string>((await onPublished(other)).map((x: any) => x.id as string));
+  const elsewhere = other.filter((x: any) => out.has(x.id) && memIds.includes(x.employee_id));
   if (access === "published") {
     // Staff see who's on and who's on holiday on their own rota: no sickness, requests or kinds of leave.
-    const mem = new Set((await org(c)).members.get(g.id) || []);
+    const mem = new Set(memIds);
     const st = setup.data?.setup ? { ...setup.data.setup } : null;
     if (st) delete st.requests;
     return {
-      group: g, period, shifts: shifts.data || [], setup: st, sickness: [], requests: [], access,
+      group: g, period, shifts: shifts.data || [], elsewhere, setup: st, sickness: [], requests: [], access,
       holidays: off.holidays.filter((h: any) => mem.has(h.employee_id)).map((h: any) => ({ ...h, type: leaveOf(set, h.type).allowance ? "holiday" : "day_off" })),
     };
   }
-  return { group: g, period, shifts: shifts.data || [], setup: setup.data?.setup || null, ...off, requests, access };
+  // For whoever builds this rota: the people on it who are based at another shop (it's one of their extra places,
+  // or they're covering) and where else they are already down in the period, other shops' drafts included, so the
+  // days they're free can be seen. other_periods says which of those shops' rotas are made and which are out.
+  const visiting = new Set([...onRota].filter((id) => { const e = o.byId.get(id); return !!e && e.location !== here; }));
+  const around = other.filter((x: any) => visiting.has(x.employee_id)).map((x: any) => ({ ...x, draft: !out.has(x.id) }));
+  let other_periods: any[] = [];
+  if (visiting.size) {
+    const { data, error } = await db.from("rota_group_periods").select("group_id,start_date,end_date,status").neq("group_id", g.id)
+      .lte("start_date", period.end_date).gte("end_date", period.start_date).limit(500);
+    if (error) throw error;
+    other_periods = (data || []).filter((p: any) => modes.get(p.group_id) === "shifts");
+  }
+  // time off: only for the people on this rota
+  const mine = (x: any) => onRota.has(x.employee_id);
+  return {
+    group: g, period, shifts: shifts.data || [], elsewhere, around, other_periods, setup: setup.data?.setup || null,
+    holidays: off.holidays.filter(mine), sickness: off.sickness.filter(mine), requests, access,
+  };
 }
 
 // An office team's month: everyone's days (set hours with changes), their set hours, the team's hours and
@@ -1007,7 +1058,7 @@ async function pendingCount(c: Ctx) {
   if (c.rank < RANK.manager) return 0;
   const { data } = await db.from("holiday_bookings").select("employee_id").eq("status", "requested").limit(2000);
   let n = 0;
-  for (const r of data || []) if (await canManage(c, r.employee_id)) n++;
+  for (const r of data || []) if ((await leaveAbove(c, r.employee_id)) === "direct") n++;
   return n;
 }
 
@@ -1020,7 +1071,7 @@ async function pendingIn(from: string | null, to: string | null, c: Ctx) {
   const { data, error } = await q;
   if (error) throw error;
   const list: any[] = [], set = await settings(c);
-  for (const r of kinds(data)) if (await canManage(c, r.employee_id)) list.push(r);
+  for (const r of kinds(data)) { const v = await leaveAbove(c, r.employee_id); if (v) list.push({ ...r, mine: v === "direct" }); }
   if (!list.length) return [];
   const ids = [...new Set(list.map((r: any) => r.employee_id))];
   const years = [...new Set(list.map((r: any) => Number(r.start_date.slice(0, 4))))];
@@ -1036,6 +1087,9 @@ async function pendingIn(from: string | null, to: string | null, c: Ctx) {
       .in("status", ["approved", "requested"]).lte("start_date", hi).gte("end_date", lo).order("id")).then(kinds),
   ]);
   if (al.error) throw al.error;
+  // other people's requests only count (and show) when they're in this person's line too
+  const seeAsk = new Set<string>();
+  for (const x of ov) if (x.status === "requested" && !seeAsk.has(x.employee_id) && await leaveAbove(c, x.employee_id)) seeAsk.add(x.employee_id);
   return list.map((r: any) => {
     const y = Number(r.start_date.slice(0, 4));
     const a = (al.data || []).find((x: any) => x.employee_id === r.employee_id && x.year === y);
@@ -1043,7 +1097,7 @@ async function pendingIn(from: string | null, to: string | null, c: Ctx) {
     return {
       ...r, allowance: a && a.days != null ? Number(a.days) : null,
       used: usedInYear(ap.filter((x: any) => x.employee_id === r.employee_id), y, set), shift_days: onRota.size,
-      others: ov.filter((x: any) => x.id !== r.id && x.employee_id !== r.employee_id && x.start_date <= r.end_date && x.end_date >= r.start_date),
+      others: ov.filter((x: any) => x.id !== r.id && x.employee_id !== r.employee_id && x.start_date <= r.end_date && x.end_date >= r.start_date && (x.status !== "requested" || seeAsk.has(x.employee_id))),
     };
   });
 }
@@ -1275,7 +1329,7 @@ async function holidayDecide(c: Ctx, body: any) {
   const note = String(body.note || "").trim().slice(0, 300) || null;
   const { data: h } = await db.from("holiday_bookings").select(HOL_COLS).eq("id", id).maybeSingle();
   if (!h) throw new Http(404, "That request doesn't exist any more.");
-  await mustManage(c, h.employee_id);
+  if (!(await leaveAbove(c, h.employee_id))) throw new Http(403, h.employee_id === c.employee_id ? "Someone else needs to do this for you." : "Only the managers above them can decide this.");
   if (h.status !== "requested") throw new Http(409, "That request has already been dealt with.");
   if (approve) {
     const { data: cl } = await db.from("holiday_bookings").select("id").eq("employee_id", h.employee_id).eq("status", "approved").neq("id", id)
@@ -1846,10 +1900,12 @@ async function calendarGet(c: Ctx, body: any) {
   ]);
   if (periods.error) throw periods.error;
   const ppl = (x: any) => sc.all || sc.people.has(x.employee_id);
+  const asks: any[] = [];
+  for (const r of reqs) if (r.employee_id === c.employee_id || await leaveAbove(c, r.employee_id)) asks.push(r);
   return {
     from, to, shifts: shifts.filter((x: any) => sc.all || sc.manage.has(x.group_id) || sc.people.has(x.employee_id) || (x.office && sc.member.has(x.group_id))),
     periods: (periods.data || []).filter((p: any) => modes.get(p.group_id) === "shifts" && (sc.all || sc.manage.has(p.group_id) || sc.member.has(p.group_id))),
-    holidays: off.holidays.filter(ppl), sickness: off.sickness.filter(ppl), requests: reqs.filter(ppl),
+    holidays: off.holidays.filter(ppl), sickness: off.sickness.filter(ppl), requests: asks,
   };
 }
 
@@ -2100,7 +2156,15 @@ function weekStartOf(v: unknown) {
 async function weekRows(c: Ctx, g: any, ws: string) {
   const we = L.addDays(ws, 6), o = await org(c), nowIso = new Date().toISOString(), ck = (await settings(c)).clock;
   const { data: gsh } = isOffice(g) ? { data: [] } : await db.from("rota_shifts").select("employee_id,group_id,shift_date").eq("group_id", g.id).gte("shift_date", ws).lte("shift_date", we).limit(3000);
-  const ids = [...new Set([...(o.members.get(g.id) || []), ...(await onPublished(gsh || [])).map((x: any) => x.employee_id)])];
+  // A shop's timesheet: the people based there, plus anyone on its published rota that week. Someone who can
+  // also work here (an extra place) but is based at another shop is on that shop's timesheet unless they worked here.
+  let mem: string[] = o.members.get(g.id) || [];
+  if (!isOffice(g)) {
+    const shopNames = new Set(o.groups.filter((x: any) => x.kind === "shop" && x.store_id).map((x: any) => o.storeName.get(x.store_id)));
+    const here = o.storeName.get(g.store_id);
+    mem = mem.filter((id) => { const loc = o.byId.get(id)?.location; return loc === here || !shopNames.has(loc); });
+  }
+  const ids = [...new Set([...mem, ...(await onPublished(gsh || [])).map((x: any) => x.employee_id)])];
   if (!ids.length) return [];
   const [shifts, evs, hol, sick, tsw] = await Promise.all([
     planned(c, ws, we, ids),
@@ -2294,10 +2358,11 @@ async function notify(ids: string[], n: { kind: string; title: string; body?: st
 // or who are their line manager.
 async function managersOf(c: Ctx, employee_id: string) {
   const o = await org(c), e = o.byId.get(employee_id);
-  const groups = new Set(o.groups.filter((g) => (o.members.get(g.id) || []).includes(employee_id)).map((g) => g.id));
-  const lm = new Set<string>(e?.line_manager_ids || []);
-  const { data } = await db.from("staff_accounts").select("employee_id,group_ids").eq("status", "active").in("level", ["manager", "hr", "admin"]);
-  return (data || []).filter((a: any) => a.employee_id !== employee_id && (lm.has(a.employee_id) || (a.group_ids || []).some((g: string) => groups.has(g)))).map((a: any) => a.employee_id);
+  const lm = new Set<string>((e?.line_manager_ids || []).filter((m: string) => o.byId.has(m)));
+  const { data } = await db.from("staff_accounts").select("employee_id,level").eq("status", "active").in("level", ["manager", "hr", "admin"]);
+  const acc = (data || []).filter((a: any) => a.employee_id && a.employee_id !== employee_id);
+  const direct = acc.filter((a: any) => lm.has(a.employee_id));
+  return (direct.length ? direct : acc.filter((a: any) => a.level !== "manager")).map((a: any) => a.employee_id);
 }
 async function notesList(c: Ctx) {
   if (!c.employee_id) return { notes: [], unread: 0 };

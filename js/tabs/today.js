@@ -129,7 +129,7 @@
     var today = Y.today(), y = +today.slice(0, 4), years = [y];
     if (Y.addDays(today, 28).slice(0, 4) !== String(y)) years.push(y + 1);   // late December: January's too
     Promise.all(years.map(function (yr) { return Y.api('holidays_get', { year: yr }); })).then(function (rs) {
-      s.reqs = rs[0].pending || []; Y.setPending(s.reqs.length);
+      s.reqs = Y.mineOnly(rs[0].pending); Y.setPending(s.reqs.length);
       s.hols = []; rs.forEach(function (r) { s.hols = s.hols.concat(r.holidays || []); });
       if (s.data) paintTeam();
     }).catch(function () { s.reqs = []; s.hols = []; });

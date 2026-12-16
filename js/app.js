@@ -83,7 +83,61 @@
     try { if (viewAs) sessionStorage.setItem(KEY('staff.viewas'), JSON.stringify(viewAs)); else sessionStorage.removeItem(KEY('staff.viewas')); } catch (e) { /* private mode */ }
   }
 
+  /* ---------- the last copy, kept on this device ----------
+   * What the server last sent for a screen (the start-up call, a rota) is kept in this browser so the screen can
+   * show at once and refresh behind. Only for the person signed in on this device: kept under their sign-in, read
+   * for at most 12 hours, a dozen entries and about 2 MB at most, and wiped on sign-out or when the sign-in is no longer good.
+   * Never used in demo mode (its "server" is already in the tab). */
+  var CACHE = 'staff.cache.', CACHE_MS = 12 * 3600e3;
+  function cacheName(action, data) { return action + ':' + JSON.stringify(data || {}); }
+  function cacheKey(name) { var t = token(); return t ? CACHE + t.slice(-10) + (viewAs ? '.' + viewAs.id + '.' + (viewAs.level || '') : '') + '.' + name : ''; }
+  function cacheIndex() { try { return JSON.parse(localStorage.getItem(CACHE + 'index') || '[]'); } catch (e) { return []; } }
+  function cacheGet(name) {
+    if (DEMO) return null;
+    try {
+      var k = cacheKey(name), x = k && JSON.parse(localStorage.getItem(k) || 'null');
+      return x && Date.now() - x.t < CACHE_MS ? x.v : null;
+    } catch (e) { return null; }
+  }
+  function cacheSet(name, v) {
+    if (DEMO) return;
+    try {
+      var k = cacheKey(name); if (!k) return;
+      var idx = cacheIndex().filter(function (e) { return e[0] !== k; }), now = Date.now(), text = JSON.stringify({ t: now, v: v });
+      if (text.length > 600000) { localStorage.removeItem(k); localStorage.setItem(CACHE + 'index', JSON.stringify(idx)); return; }
+      idx.push([k, now, text.length]);
+      // out with anything too old to be read, then the oldest until it's a dozen and about 2 MB at most
+      var size = function () { return idx.reduce(function (n, e) { return n + (e[2] || 0); }, 0); };
+      while (idx.length > 1 && (idx.length > 12 || size() > 2e6 || now - idx[0][1] > CACHE_MS)) localStorage.removeItem(idx.shift()[0]);
+      localStorage.setItem(k, text);
+      localStorage.setItem(CACHE + 'index', JSON.stringify(idx));
+    } catch (e) { cacheClear(); }   // storage full or switched off: carry on without
+  }
+  function cacheClear() {
+    try {
+      Object.keys(localStorage).forEach(function (k) { if (k.indexOf(CACHE) === 0) localStorage.removeItem(k); });
+    } catch (e) { /* private mode */ }
+  }
+  // Show the kept copy at once (fresh = false), then the server's (fresh = true; same = it's what was shown).
+  function swr(action, data, onData, onError) {
+    var name = cacheName(action, data), kept = cacheGet(name), was = kept == null ? null : JSON.stringify(kept);
+    if (kept != null) onData(kept, false, false);
+    return api(action, data).then(function (r) {
+      cacheSet(name, r);
+      onData(r, true, was != null && was === JSON.stringify(r));
+    }, function (e) { if (onError) onError(e, kept != null); });
+  }
+  // A call sent ahead of the screen that will ask for it (the rota named in the address, while the app starts)
+  var ahead = {};
+  function prefetch(action, data) {
+    var k = cacheName(action, data), pr = ahead[k] = api(action, data);
+    pr.catch(function () {});
+    setTimeout(function () { if (ahead[k] === pr) delete ahead[k]; }, 10000);
+  }
+
   function api(action, data) {
+    var early = ahead[cacheName(action, data)];
+    if (early) { delete ahead[cacheName(action, data)]; return early; }
     var body = Object.assign({ action: action }, data || {});
     if (viewAs && OPEN.indexOf(action) < 0 && action !== 'lock') { body.view_as = viewAs.id; if (viewAs.level) body.view_level = viewAs.level; }
     var headers = { 'Content-Type': 'application/json' };
@@ -222,6 +276,7 @@
 
   function lockNow(silent) {
     var had = token();
+    cacheClear();
     setToken(''); setViewAs(null);
     state = blank(state.loaded);
     $('view').innerHTML = ''; closePanel(true);
@@ -503,15 +558,16 @@
   function placeKind(name) { var st = state.storesAll.filter(function (x) { return x.name === name; })[0]; return st ? st.kind : ''; }
   function storeName(id) { var st = placeOf(id); return st ? st.name : ''; }
   function live(p) { return !!p && p.active !== false && p.role_status !== 'Hiring' && !!p.full_name; }
-  // Who is on a rota: a team's own list in its order; a shop's shop-floor staff (managers first), plus
-  // anyone added to it and minus anyone left out in Admin > Teams and rotas.
+  // Who is on a rota: a team's own list in its order; a shop's shop-floor staff (the people based there first,
+  // managers at the top, then the people who have it as an extra place), plus anyone added to it and minus
+  // anyone left out in Admin > Teams and rotas.
   function membersOf(g) {
     if (!g) return [];
     if (g.kind === 'team') return (g.member_ids || []).map(function (id) { return state.byId[id]; }).filter(live);
     var n = storeName(g.store_id), ex = g.exclude_ids || [];
     var list = state.employees.filter(function (p) {
       return live(p) && shopRole(p) && ex.indexOf(p.id) < 0 && (p.location === n || (p.additional_locations || []).indexOf(n) >= 0);
-    }).sort(function (a, b) { return (isManager(b) - isManager(a)) || byName(a, b); });
+    }).sort(function (a, b) { return ((b.location === n) - (a.location === n)) || (isManager(b) - isManager(a)) || byName(a, b); });
     (g.include_ids || []).forEach(function (id) { var p = state.byId[id]; if (live(p) && list.indexOf(p) < 0 && ex.indexOf(id) < 0) list.push(p); });
     return list;
   }
@@ -528,7 +584,11 @@
     var placed = {}, take = function (list) { return list.filter(function (p) { if (placed[p.id]) return false; placed[p.id] = 1; return true; }); };
     var mk = function (g) { return { id: g.id, name: g.name, kind: g.kind, group: g, people: [] }; };
     var teams = state.groups.filter(function (g) { return g.kind === 'team'; }).map(function (g) { var x = mk(g); x.people = take(membersOf(g)); return x; });
-    var shops = state.groups.filter(function (g) { return g.kind === 'shop'; }).map(function (g) { var x = mk(g); x.people = take(membersOf(g)); return x; });
+    // shops: everyone under their home shop first, then anyone only on a shop as an extra place
+    var shopGs = state.groups.filter(function (g) { return g.kind === 'shop'; }), home = {};
+    shopGs.forEach(function (g) { take(membersOf(g).filter(function (p) { return storeName(g.store_id) === p.location; })).forEach(function (p) { home[p.id] = g.id; }); });
+    shopGs.forEach(function (g) { take(membersOf(g)).forEach(function (p) { home[p.id] = g.id; }); });
+    var shops = shopGs.map(function (g) { var x = mk(g); x.people = membersOf(g).filter(function (p) { return home[p.id] === g.id; }); return x; });
     var out = shops.concat(teams);
     var rest = state.employees.filter(function (p) { return live(p) && !placed[p.id]; }).sort(byName);
     if (rest.length) out.push({ id: 'other', name: 'Everyone else', kind: 'other', group: null, people: rest });
@@ -691,17 +751,21 @@
 
   // One waiting request with the checks a manager needs and Approve / Decline buttons (data-decide="<id>:1" or ":0").
   // r comes from the server with allowance, used, shift_days and others (who else is off).
+  function fl(f) { return '<li class="' + f.lvl + '">' + esc(f.text) + '</li>'; }
   function requestHtml(r, secs) {
     var p = state.byId[r.employee_id], type = typeOf(r);
     var flags = requestFlags(r, secs);
     var order = { bad: 0, warn: 1, info: 2, ok: 3 };
     flags.sort(function (a, b) { return order[a.lvl] - order[b.lvl]; });
-    return '<div class="req" data-req="' + esc(r.id) + '">' + avatar(p) +
+    return '<div class="req" data-req="' + esc(r.id) + '"' + (r.mine === false ? ' data-step="1"' : '') + '>' + avatar(p) +
       '<div class="req-main"><div><b>' + (p ? personLink(p) : 'Someone') + '</b>' + (p && p.location ? ' <span class="muted small">' + esc(p.job_title ? p.job_title + ', ' + p.location : p.location) + '</span>' : '') + '</div>' +
       '<div><span class="muted">' + esc(leave(type).label) + '</span> <b>' + esc(niceRange(r.start_date, r.end_date)) + '</b> <span class="chip">' + esc(days1(r.days)) + '</span>' +
       (r.requested_at ? ' <span class="muted small">asked ' + esc(ago(r.requested_at)) + '</span>' : '') + '</div>' +
       (r.note ? '<div class="req-note">“' + esc(r.note) + '”</div>' : '') +
-      '<ul class="flags">' + flags.map(function (f) { return '<li class="' + f.lvl + '">' + esc(f.text) + '</li>'; }).join('') + '</ul></div>' +
+      (r.mine === false ? '<div class="muted small req-step">Their own manager decides this. You can step in.</div>' : '') +
+      // the two that matter most, the rest one tap away, so a list of requests stays short
+      '<ul class="flags">' + flags.slice(0, 2).map(fl).join('') + '</ul>' +
+      (flags.length > 2 ? '<details class="flag-more"><summary>' + (flags.length - 2) + ' more</summary><ul class="flags">' + flags.slice(2).map(fl).join('') + '</ul></details>' : '') + '</div>' +
       '<div class="req-acts"><button class="btn small" type="button" data-decide="' + esc(r.id) + ':0">Decline</button>' +
       '<button class="btn small primary" type="button" data-decide="' + esc(r.id) + ':1">Approve</button></div></div>';
   }
@@ -730,7 +794,7 @@
     var btns = b.parentNode.querySelectorAll('button');
     Array.prototype.forEach.call(btns, function (z) { z.disabled = true; });
     api('holiday_decide', { id: id, approve: ok, note: note }).then(function (r) {
-      toast(ok ? 'Approved' : 'Declined'); bumpPending(-1);
+      toast(ok ? 'Approved' : 'Declined'); if (!b.closest('[data-step]')) bumpPending(-1);
       then(r.holiday, ok);
     }).catch(function (err) {
       Array.prototype.forEach.call(btns, function (z) { z.disabled = false; });
@@ -800,6 +864,8 @@
   function emit(evt) { (listeners[evt] || []).forEach(function (fn) { try { fn(); } catch (e) { /* a tab that isn't showing */ } }); }
 
   function setWorkOne(id, w) { if (w) state.work[id] = Object.assign({ employee_id: id }, w); else delete state.work[id]; }
+  // The requests waiting for this person: their direct reports'. Ones further down the line they can step in on.
+  function mineOnly(list) { return (list || []).filter(function (r) { return r.mine !== false; }); }
   function setPending(n) { state.pending = Math.max(0, n || 0); paintBadge(); }
   function bumpPending(d) { setPending(state.pending + d); }
   function setFormCount(n) { state.formCount = Math.max(0, n || 0); paintBadge(); }
@@ -1036,6 +1102,7 @@
     var was = lastLoad;
     lastLoad = Date.now();
     api('bootstrap').then(function (r) {
+      cacheSet('bootstrap', r);
       // photo links last an hour, so redraw at least that often
       if (signature(r) === sig && Date.now() - was < 45 * 60000) { setUnread(r.unread || 0); state.pending = r.pending_count || 0; state.formCount = r.form_count || 0; return; }
       if (busy()) { lastLoad = was; return; }
@@ -1048,19 +1115,35 @@
 
   function start() {
     $('gate').hidden = true; $('app').hidden = false;
-    $('view').innerHTML = '<div class="loading">Loading…</div>';
     paintDemoBar();
+    // The last copy kept on this device paints the app at once; the server's follows, and the screen is drawn
+    // again only if something in it changed (or the kept copy is old enough for its photo links to have run out).
+    var kept = cacheGet('bootstrap'), keptAt = 0, started = false;
+    function show(r) {
+      load(r); paintChrome(); lastRoute = ''; route();
+      if (!started && window.Y2K.afterStart) window.Y2K.afterStart();
+      started = true;
+    }
+    if (kept) {
+      try { keptAt = JSON.parse(localStorage.getItem(cacheKey('bootstrap'))).t; } catch (e) { keptAt = 0; }
+      show(kept); lastLoad = 0;
+    } else {
+      $('view').innerHTML = '<div class="loading">Loading…</div>';
+      // a rota named in the address is asked for alongside, not after
+      var q = /^#rota\?group=([0-9a-f-]{36})&month=(\d{4}-\d{2})/.exec(location.hash);
+      if (q && !DEMO) prefetch('rota_get', { group_id: q[1], month: q[2] });
+    }
     api('bootstrap').then(function (r) {
       // picking yourself in "View as" gives you your own admin view back, so drop the preview
       if (viewAs && r.me && r.me.via === 'passcode') { setViewAs(null); toast('That’s you: full admin view'); }
-      load(r);
-      paintChrome();
-      lastRoute = '';
-      route();
-      if (window.Y2K.afterStart) window.Y2K.afterStart();
+      cacheSet('bootstrap', r);
+      if (!kept) { show(r); return; }
+      if (signature(r) === sig && Date.now() - keptAt < 45 * 60000) { load(r); return; }
+      if (busy()) return;   // in the middle of something: the next quiet refresh brings it in
+      show(r);
     }).catch(function (err) {
       if (err.status === 404 && viewAs) { setViewAs(null); start(); return; }   // the person they looked as has gone
-      if (err.status !== 401) $('view').innerHTML = '<p class="err">' + esc(err.message) + '</p>';
+      if (err.status !== 401 && !kept) $('view').innerHTML = '<p class="err">' + esc(err.message) + '</p>';
     });
   }
 
@@ -1083,6 +1166,15 @@
     return 'mid';
   }
   var KIND_NAME = { open: 'Opening', mid: 'Middle shift', close: 'Closing' };
+  // A shop's name short enough for a rota cell: "Brick Lane Mens" is "BL Mens", "Notting Hill" is "NH".
+  // Cover wins: a shift at their own shop that overlaps a shift they have at another shop that day doesn't stand
+  // (they can't be in both). Shifts that don't overlap (morning here, afternoon there) both stand.
+  function coveredOver(here, away) {
+    return (here || []).filter(function (h) {
+      return (away || []).some(function (c) { return String(c.start_time).slice(0, 5) < String(h.end_time).slice(0, 5) && String(h.start_time).slice(0, 5) < String(c.end_time).slice(0, 5); });
+    });
+  }
+  function shortPlace(n) { var w = String(n || '').trim().split(/\s+/); return w.length < 2 ? w[0] || '' : (w[0][0] + w[1][0]).toUpperCase() + (w.length > 2 ? ' ' + w.slice(2).join(' ') : ''); }
 
   /* ---------- a colour for each shop and office: set in Admin, Shops and offices; until then each shop's own
    * logo colour (the same as the sold items app), so "that's Brick Lane" shows before you read it ---------- */
@@ -1230,10 +1322,11 @@
     setPolicy: function (p) { state.policy = p; },
     setBankHolidays: setBankHolidays,
     setWork: function (list) { state.work = {}; list.forEach(function (w) { state.work[w.employee_id] = w; }); },
-    setWorkOne: setWorkOne, setPending: setPending, bumpPending: bumpPending, setFormCount: setFormCount,
+    setWorkOne: setWorkOne, setPending: setPending, mineOnly: mineOnly, coveredOver: coveredOver, bumpPending: bumpPending, setFormCount: setFormCount,
     rank: rank, me: function () { return state.me || {}; }, viewing: function () { return !!viewAs; }, mySections: mySections,
-    hhmm: hhmm, shiftTime: shiftTime, shiftKind: shiftKind, KIND_NAME: KIND_NAME, placeColour: placeColour, groupColour: groupColour, swatch: swatch,
-    since: since, setUnread: setUnread, icon: icon, API: API, token: token, fixTime: fixTime, clockFine: clockFine, far: far
+    hhmm: hhmm, shiftTime: shiftTime, shiftKind: shiftKind, KIND_NAME: KIND_NAME, shortPlace: shortPlace, placeColour: placeColour, groupColour: groupColour, swatch: swatch,
+    since: since, setUnread: setUnread, icon: icon, API: API, token: token, fixTime: fixTime, clockFine: clockFine, far: far,
+    swr: swr, cacheName: cacheName, cache: { get: cacheGet, set: cacheSet }
   };
 
   var firstInvite = /^#invite=([A-Za-z0-9_-]+)/.exec(location.hash);

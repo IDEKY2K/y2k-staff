@@ -210,6 +210,14 @@
   body.readonly details.setup, body.readonly .actions, body.readonly footer.tips{display:none!important}
   body.readonly #results > :not(.weekblock):not(.result-head):not(.legend){display:none!important}
   body.readonly table.rota td.cell{cursor:default}
+  /* inside the rota page's Setup panel: only the setup shows; the rota itself lives on the page around it */
+  body.panel .actions, body.panel #results, body.panel #feedback, body.panel footer.tips, body.panel details.setup>summary{display:none!important}
+  body.panel .param.fixed{display:none}
+  body.panel .wrap{padding:0 0 24px}
+  body.panel details.setup[open]{padding:0 12px 8px}
+  body.panel.printing details.setup{display:none!important}
+  body.panel.printing #results{display:block!important}
+  body.panel.printing #results > :not(.weekblock):not(.result-head):not(.legend){display:none!important}
 </style>
 <link rel="stylesheet" href="/rota/app-theme.css">
 </head>
