@@ -423,6 +423,7 @@ async function bootstrap(c: Ctx) {
     me_id: c.employee_id, policy: set.policy, bank_holidays: bh.data || [], settings: pageSettings(set), presets: PRESETS,
     work: (work.data || []).filter((w: any) => sc.all || sc.people.has(w.employee_id)),
     pending_count: await pendingCount(c),
+    form_count: await formCount(c),
     unread: (unread as any).count || 0,
     me: {
       level: c.level, via: c.via, name: c.actor, employee_id: c.employee_id, pay: c.pay,
@@ -1427,6 +1428,65 @@ async function saveFields(c: Ctx, id: string, fields: Record<string, unknown>) {
   if (error) throw error;
   const action = changed.length === 1 && changed[0] === "active" ? (fields.active ? "restored" : "marked as leaver") : "edit";
   await db.from("employee_changes").insert({ employee_id: id, changed_by: c.actor, action, fields: changed });
+}
+
+/* ---------- form updates ----------
+ * The Zite new-starter form never overwrites an HR field on an existing profile (a database trigger holds it
+ * back: supabase/migrations/20261216_form_protected_fields.sql). Each held-back answer is a suggestion here,
+ * and every new starter the form adds gets one "check" item. Admin and HR accept or keep each one. */
+const FORM_FIELDS = ["full_name", "job_title", "function", "sub_function", "seniority", "location", "additional_locations",
+  "line_manager_ids", "start_date", "employment_type", "working_pattern", "work_email", "probation_end_date",
+  "last_role_change_date", "role_status", "active"];   // = public.employee_protected_fields()
+const FORM_COLS = "id,employee_id,field,form_value,record_value,source,status,created_at";
+
+async function formCount(c: Ctx) {
+  if (c.rank < RANK.hr) return 0;
+  const { count } = await db.from("employee_form_suggestions").select("id", { count: "exact", head: true }).eq("status", "pending");
+  return count || 0;
+}
+
+async function formList() {
+  const { data, error } = await db.from("employee_form_suggestions").select(FORM_COLS).eq("status", "pending").order("created_at").limit(500);
+  if (error) throw error;
+  const ids = [...new Set((data || []).map((x: any) => x.employee_id))];
+  const { data: emps, error: e2 } = ids.length ? await db.from("employees").select(LIST_COLS).in("id", ids) : { data: [], error: null };
+  if (e2) throw e2;
+  return { items: data || [], employees: emps || [], fields: FORM_FIELDS };
+}
+
+// choice: "accept" (the form's answer goes on the record), "keep" (the record stays), "checked" (a new starter looked at).
+async function formDecide(c: Ctx, body: any) {
+  const id = String(body.id || ""), choice = String(body.choice || "");
+  if (!UUID.test(id)) throw new Http(400, "Bad item.");
+  if (!["accept", "keep", "checked"].includes(choice)) throw new Http(400, "Pick accept or keep.");
+  const { data: x, error } = await db.from("employee_form_suggestions").select(FORM_COLS).eq("id", id).maybeSingle();
+  if (error) throw error;
+  if (!x) throw new Http(404, "That form update has gone.");
+  if (x.status !== "pending") throw new Http(409, "Someone has already dealt with that one.");
+  const starter = x.field === "new_starter";
+  if (starter !== (choice === "checked")) throw new Http(400, starter ? "Mark a new starter as checked." : "Pick accept or keep.");
+  if (choice === "accept") {
+    if (!FORM_FIELDS.includes(x.field)) throw new Http(400, "That field can't be changed from here.");
+    const [{ data: stores }, { data: was }] = await Promise.all([
+      db.from("staff_stores").select("name"),
+      db.from("employees").select("location,additional_locations").eq("id", x.employee_id).maybeSingle(),
+    ]);
+    if (!was) throw new Http(404, "That person isn't in the directory.");
+    const names = [...(stores || []).map((s: any) => s.name), was.location, ...(was.additional_locations || [])].filter(Boolean);
+    let fields: Record<string, unknown>;
+    if (x.field === "line_manager_ids") {
+      const ids = Array.isArray(x.form_value) ? x.form_value.map(String).filter((v: string) => UUID.test(v) && v !== x.employee_id) : [];
+      fields = { line_manager_ids: ids };
+    } else fields = cleanEmployee({ [x.field]: x.form_value }, names);
+    if (!(x.field in fields)) throw new Http(400, "That field can't be changed from here.");
+    await saveFields(c, x.employee_id, fields);
+  }
+  const status = choice === "accept" ? "accepted" : choice === "keep" ? "kept" : "checked";
+  const { error: e2 } = await db.from("employee_form_suggestions").update({ status, decided_at: new Date().toISOString(), decided_by: c.actor })
+    .eq("id", id).eq("status", "pending");
+  if (e2) throw e2;
+  await audit(c.actor, `form update ${status}`, "employees", x.employee_id, [x.field]);
+  return formList();
 }
 
 async function empSave(c: Ctx, body: any) {
@@ -2531,6 +2591,8 @@ const ACTIONS: Record<string, [number | "passcode", H]> = {
   ts_reopen: [M, tsReopen],
   people_grid: [HR, () => peopleGrid()],
   emp_save: [HR, empSave],
+  form_list: [HR, () => formList()],
+  form_decide: [HR, formDecide],
   emp_photo_url: [HR, (_c, b) => photoUrl(String(b.id || ""), b)],
   emp_photo_set: [HR, (c, b) => photoSet(c, String(b.id || ""), b)],
   allowance_save: [HR, allowanceSave],
@@ -2553,7 +2615,7 @@ const ACTIONS: Record<string, [number | "passcode", H]> = {
 };
 // While the passcode is looking as someone else, only reading (and a preview request) is allowed.
 const VIEW_OK = new Set(["bootstrap", "get", "me_get", "rota_get", "person_rota", "calendar_get", "rota_board", "holidays_get",
-  "team_today", "ts_get", "clock_status", "notes_list", "payroll_get", "people_grid", "groups_all", "holiday_request", "lock"]);
+  "team_today", "ts_get", "clock_status", "notes_list", "payroll_get", "people_grid", "groups_all", "form_list", "holiday_request", "lock"]);
 
 Deno.serve(async (req) => {
   const headers = { ...cors(req), "Content-Type": "application/json" };

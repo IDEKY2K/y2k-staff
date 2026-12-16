@@ -52,7 +52,7 @@
     { id: 'timesheets', label: 'Timesheets', min: 1 },
     { id: 'payroll', label: 'Payroll', min: 2 },
     { id: 'pay', label: 'Pay', pay: true },
-    { id: 'admin', label: 'Admin', min: 3 }
+    { id: 'admin', label: 'Admin', min: 2 }   // HR see Form updates only
   ];
   // The phone's bottom menu for each level; any other tabs go under More.
   var PHONE = [['me', 'rota', 'clock', 'holiday', 'people'], ['me', 'team', 'rota', 'clock', 'holiday'], ['today', 'me', 'rota', 'holiday'], ['today', 'me', 'rota', 'holiday', 'people']];
@@ -868,6 +868,7 @@
   function mineOnly(list) { return (list || []).filter(function (r) { return r.mine !== false; }); }
   function setPending(n) { state.pending = Math.max(0, n || 0); paintBadge(); }
   function bumpPending(d) { setPending(state.pending + d); }
+  function setFormCount(n) { state.formCount = Math.max(0, n || 0); paintBadge(); }
 
   /* ---------- tabs: the header on a computer, a bottom menu on a phone ---------- */
   function rank() { return state.me ? RANK[state.me.level] || 0 : 0; }
@@ -895,6 +896,7 @@
   function icon(id) { return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="' + ICON[id] + '" fill="currentColor"/></svg>'; }
   var activeTab = '';
   function badgeFor(id) {
+    if (id === 'admin') return state.formCount && rank() >= 2 ? '<span class="badge" title="Form updates to check">' + state.formCount + '</span>' : '';
     return id === 'holiday' && state.pending && rank() >= 1 ? '<span class="badge" title="Requests waiting">' + state.pending + '</span>' : '';
   }
   function paintTabs(active) {
@@ -1067,6 +1069,7 @@
     setBankHolidays(r.bank_holidays || []);
     state.work = {}; (r.work || []).forEach(function (w) { state.work[w.employee_id] = w; });
     state.pending = r.pending_count || 0;
+    state.formCount = r.form_count || 0;
     setUnread(r.unread || 0);
     sig = signature(r); lastLoad = Date.now();
   }
@@ -1087,7 +1090,7 @@
   var lastLoad = 0, sig = '', REFRESH_MS = 4 * 60000;
   function signature(r) {
     var people = (r.employees || []).map(function (e) { var x = {}; Object.keys(e).forEach(function (k) { if (k !== 'photo_url') x[k] = e[k]; }); return x; });
-    return JSON.stringify([people, r.stores, r.groups, r.policy, r.settings, r.bank_holidays, r.work, r.pending_count, r.me]);
+    return JSON.stringify([people, r.stores, r.groups, r.policy, r.settings, r.bank_holidays, r.work, r.pending_count, r.form_count, r.me]);
   }
   function busy() {
     if (document.querySelector('dialog[open]') || !$('panel').hidden || window.Y2K.leaving) return true;
@@ -1101,7 +1104,7 @@
     api('bootstrap').then(function (r) {
       cacheSet('bootstrap', r);
       // photo links last an hour, so redraw at least that often
-      if (signature(r) === sig && Date.now() - was < 45 * 60000) { setUnread(r.unread || 0); state.pending = r.pending_count || 0; return; }
+      if (signature(r) === sig && Date.now() - was < 45 * 60000) { setUnread(r.unread || 0); state.pending = r.pending_count || 0; state.formCount = r.form_count || 0; return; }
       if (busy()) { lastLoad = was; return; }
       load(r); paintChrome();
       lastRoute = ''; route();
@@ -1319,7 +1322,7 @@
     setPolicy: function (p) { state.policy = p; },
     setBankHolidays: setBankHolidays,
     setWork: function (list) { state.work = {}; list.forEach(function (w) { state.work[w.employee_id] = w; }); },
-    setWorkOne: setWorkOne, setPending: setPending, mineOnly: mineOnly, coveredOver: coveredOver, bumpPending: bumpPending,
+    setWorkOne: setWorkOne, setPending: setPending, mineOnly: mineOnly, coveredOver: coveredOver, bumpPending: bumpPending, setFormCount: setFormCount,
     rank: rank, me: function () { return state.me || {}; }, viewing: function () { return !!viewAs; }, mySections: mySections,
     hhmm: hhmm, shiftTime: shiftTime, shiftKind: shiftKind, KIND_NAME: KIND_NAME, shortPlace: shortPlace, placeColour: placeColour, groupColour: groupColour, swatch: swatch,
     since: since, setUnread: setUnread, icon: icon, API: API, token: token, fixTime: fixTime, clockFine: clockFine, far: far,

@@ -22,6 +22,7 @@ const DEFAULTS: Record<string, () => Row> = {
   timesheet_weeks: () => ({ status: "open" }),
   staff_notifications: () => ({ created_at: now(), read_at: null }),
   staff_audit: () => ({ at: now() }), staff_login_attempts: () => ({ at: now() }), staff_account_attempts: () => ({ at: now() }),
+  employee_form_suggestions: () => ({ status: "pending", source: "Zite form", created_at: now() }),
   employee_changes: () => ({ changed_at: now() }), staff_account_sessions: () => ({ created_at: now() }), staff_sessions: () => ({ created_at: now() }),
   employees: () => ({ active: true, created_at: now(), updated_at: now(), line_manager_ids: [], additional_locations: [] }),
   rota_groups: () => ({ member_ids: [], include_ids: [], exclude_ids: [], active: true, rota_mode: "shifts", sort: 0 }),
